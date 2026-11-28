@@ -400,9 +400,35 @@ def check_native_status(c, deployment, manifest):
         major, minor = map(int, row[2].split(":"))
         assert mount["mount_id"] == int(row[0]) and mount["device"] == {"major": major, "minor": minor}, mount
         assert mount["filesystem"] == "ext4" and mount["read_only"] is False, mount
+        blocks, fragment_size, inodes = map(int, c.run(f"stat -f -c '%b %S %c' {target}").split())
+        capacity = mount["capacity"]
+        assert capacity["total_bytes"] == blocks * fragment_size, capacity
+        assert capacity["total_inodes"] == inodes, capacity
+        assert 0 <= capacity["available_bytes"] <= capacity["free_bytes"] <= capacity["total_bytes"], capacity
+        assert 0 <= capacity["free_inodes"] <= inodes, capacity
     assert status["storage"]["home"]["device"] == status["storage"]["operator_home"]["device"]
     assert status["storage"]["state"]["device"] != status["storage"]["home"]["device"]
     return status
+
+
+def check_home_capacity(c):
+    def capacity():
+        storage = json.loads(c.run("psiosctl native-status"))["storage"]
+        assert storage["home"]["capacity"] == storage["operator_home"]["capacity"], storage
+        return storage["home"]["capacity"]
+
+    before = capacity()
+    try:
+        c.run("dd if=/dev/zero of=capacity-proof bs=64K count=8 conv=fsync 2>/dev/null")
+        written = capacity()
+        assert before["free_bytes"] - written["free_bytes"] >= 512 * 1024, (before, written)
+        assert before["available_bytes"] - written["available_bytes"] >= 512 * 1024, (before, written)
+        assert written["free_inodes"] == before["free_inodes"] - 1, (before, written)
+    finally:
+        c.run("rm -f capacity-proof && sync -f .")
+    restored = capacity()
+    assert restored["free_bytes"] - written["free_bytes"] >= 512 * 1024, (written, restored)
+    assert restored["free_inodes"] == before["free_inodes"], (before, restored)
 
 
 def check_runtime_directory(c):
@@ -728,9 +754,16 @@ def exercise(args, work):
             "psiosctl --token-file /run/missing-credential native-status"))
         assert offline.pop("core_socket") == "Absent", offline
         assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
+        for kind, mount in offline["storage"].items():
+            observed = mount.pop("capacity")
+            initial = native["storage"][kind].pop("capacity")
+            assert observed["total_bytes"] == initial["total_bytes"], observed
+            assert observed["total_inodes"] == initial["total_inodes"], observed
         assert offline == {key: value for key, value in native.items() if key not in ("core_socket", "boottime_ms")}
         assert c.run("test -S /run/psios/api.sock && psiosctl whoami >/dev/null") == ""
         print("PASS native diagnostics match Linux mounts and remain available without Core access", flush=True)
+        check_home_capacity(c)
+        print("PASS native storage reports actual space and inode use after write and release", flush=True)
         payload = ("/bin/psiosd", "/bin/psiosctl", "/psios-source", "/psios-init",
                    "/psios-disk-uuid", "/psios-home-uuid", "/psios-shutdown", "/psios-dhcp", "/psios-dhcp-event",
                    "/psios-ipv4", "/psios-ipv6", "/psios-static", "/psios-storage", "/psios-storage-layout",

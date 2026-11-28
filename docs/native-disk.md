@@ -31,6 +31,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 `psiosctl native-status` 在本机控制台从当前 Linux 启动读取诊断，无需 Core 套接字或令牌。输出包含启动 ID、内核版本、单调经过时间、部署清单摘要、清单中预期的卷 UUID，以及当前命名空间中实际挂载的状态分区和主目录。可将 `deployment_manifest_sha256` 的十六进制部分与安装回执比对。`core_socket` 记录套接字路径的观测结果。需核验 Core 是否响应时，再运行 `psiosctl whoami`。`secure_boot_required` 表示部署清单要求的固件策略。固件签名执行情况由独立的启动验收核验。[原生诊断与重启验收](../tests/native_disk.py)
 
+`core_endpoint` 将部署清单中的账户布局和 Linux 当前显示的套接字属性并列报告。`Observed` 表示 UID、GID 和权限符合预期，`Absent` 表示运行目录有效且套接字缺失，`Invalid` 表示类型、目录归属或权限有偏差。采样不可读或文件在采样期间切换时报告 `Unavailable`，其他账户布局报告 `Unsupported`。本机读数直接取自 Linux 文件元数据，离线可用。[原生端点验收](../tests/native_disk.py)
+
 状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
 
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。

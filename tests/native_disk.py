@@ -392,6 +392,9 @@ def check_native_status(c, deployment, manifest):
     assert status["boottime_ms"] > 0 and status["firmware"] == "UEFI", status
     assert status["secure_boot_required"] is False and status["core_socket"] == "Present", status
     assert status["core_cgroup"] == {"status": "NotConfigured"}, status
+    endpoint = {"uid": 1000, "gid": 1000, "mode": "0660"}
+    assert status["core_endpoint"] == {"profile": "Default", "status": "Observed",
+                                        "expected": endpoint, "socket": endpoint}, status
     assert status["deployment_manifest_sha256"] == "sha256:" + deployment["deployment_manifest_sha256"]
     assert status["core_source_commit"] == deployment["source_commit"]
     assert status["expected_filesystems"] == manifest["required_filesystems"]
@@ -754,13 +757,20 @@ def exercise(args, work):
             "trap 'mv \"$socket.held\" \"$socket\"' EXIT; "
             "psiosctl --token-file /run/missing-credential native-status"))
         assert offline.pop("core_socket") == "Absent", offline
+        assert offline.pop("core_endpoint") == {"profile": "Default", "status": "Absent",
+                                                 "expected": native["core_endpoint"]["expected"]}, offline
         assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
         for kind, mount in offline["storage"].items():
             observed = mount.pop("capacity")
             initial = native["storage"][kind].pop("capacity")
             assert observed["total_bytes"] == initial["total_bytes"], observed
             assert observed["total_inodes"] == initial["total_inodes"], observed
-        assert offline == {key: value for key, value in native.items() if key not in ("core_socket", "boottime_ms")}
+        assert offline == {key: value for key, value in native.items()
+                           if key not in ("core_socket", "core_endpoint", "boottime_ms")}
+        invalid = json.loads(c.run("set -eu; socket=/run/psios/api.sock; chmod 0666 \"$socket\"; "
+                                   "trap 'chmod 0660 \"$socket\"' EXIT; psiosctl native-status"))
+        assert invalid["core_socket"] == "Present" and invalid["core_endpoint"]["status"] == "Invalid", invalid
+        assert invalid["core_endpoint"]["socket"]["mode"] == "0666", invalid
         assert c.run("test -S /run/psios/api.sock && psiosctl whoami >/dev/null") == ""
         print("PASS native diagnostics match Linux mounts and remain available without Core access", flush=True)
         check_home_capacity(c)

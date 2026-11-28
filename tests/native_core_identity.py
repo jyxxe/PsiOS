@@ -53,12 +53,27 @@ def exercise(args, work):
     with tempfile.TemporaryDirectory(prefix="installer-profile-", dir=work) as directory:
         validate_factory = """
 import sys
+import hashlib
+import json
 from pathlib import Path
 from install_source import stage_image
 
 folder, image, receipt = map(Path, sys.argv[1:4])
 _, facts = stage_image(folder, image, receipt, sys.argv[4])
 assert facts['core_service_identity'] == 'SeparateOwnerV1'
+inconsistent = json.loads(receipt.read_bytes())
+del inconsistent['core_service_identity']
+bad_receipt = folder / 'inconsistent.json'
+payload = json.dumps(inconsistent).encode()
+bad_receipt.write_bytes(payload)
+fresh = folder / 'bad-install'
+fresh.mkdir()
+try:
+    stage_image(fresh, image, bad_receipt, hashlib.sha256(payload).hexdigest())
+except ValueError as error:
+    assert 'missing from the build receipt' in str(error), error
+else:
+    raise AssertionError('installer accepted a profile absent from its receipt')
 """
         subprocess.run([sys.executable, "-B", "-c", validate_factory, directory, source, receipt, sha(receipt)],
                        cwd=args.installer.resolve().parent, check=True, timeout=120)

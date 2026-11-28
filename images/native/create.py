@@ -971,6 +971,8 @@ def read_root_file(work, fs, member, limit, modes):
 
 def validate_core_service(work, state, receipt, config):
     separate_core = "core_service_identity" in receipt
+    if not separate_core and config.get("owner_client") == SEPARATE_OWNER_CONFIG["owner_client"]:
+        raise ValueError("separate native Core service is missing from the build receipt")
     if "core_limits" in receipt or separate_core:
         inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
         daemon = LIMITED_SERVICE if "core_limits" in receipt else SEPARATE_CORE_SERVICE

@@ -19,7 +19,12 @@ use std::{
 };
 use tokio::net::UnixStream;
 
-const TOOLS: [&str; 3] = ["node.inventory", "node.devices", "system.status"];
+const TOOLS: &[&str] = &[
+    "node.inventory",
+    "node.devices",
+    "node.oci_runtime",
+    "system.status",
+];
 const CONTEXT_LIMIT: usize = 128 * 1024;
 const BODY_LIMIT: usize = 256 * 1024;
 const DELIVERY_MARGIN: Duration = Duration::from_millis(100);
@@ -450,6 +455,26 @@ mod tests {
         assert_eq!(
             model.request_body(&second).unwrap_err().code,
             "PreconditionFailed"
+        );
+    }
+
+    #[test]
+    fn oci_runtime_is_available_only_within_the_inventory_skill() {
+        let (model, mut context) = first_turn();
+        context["permitted_tools"] = json!(["node.oci_runtime"]);
+        let (body, tools) = model.request_body(&context).unwrap();
+        let request = parse(&body).unwrap();
+        let tool_schema = &request["response_format"]["json_schema"]["schema"]["oneOf"][0];
+        assert_eq!(
+            tool_schema["properties"]["tool"]["enum"],
+            json!(["node.oci_runtime"])
+        );
+        assert!(matches!(tools, [tool] if tool == "node.oci_runtime"));
+
+        context["permitted_tools"] = json!(["node.oci_runtime", "volume.write"]);
+        assert_eq!(
+            model.request_body(&context).unwrap_err().code,
+            "UnsupportedCapability"
         );
     }
 

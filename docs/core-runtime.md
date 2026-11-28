@@ -45,7 +45,7 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 向当前 Node 显式授予 `node.oci_runtime`、`task.submit` 和 `task.read`，使用空输入 `{}` 提交只读 Task。成功的观测制品记录本次 Linux 启动和采样时间。引擎可以提供本机适配器要求的 CPU、内存、swap、PID 和内置 seccomp 时，状态为 `Available`，并报告 cgroup 版本。连接或读取失败时返回 `Unavailable`。必需控制或 Core 的非 root 执行条件缺失时返回 `Unsupported`。制品省略引擎 ID、套接字路径和引擎的原始输出。应用实际启动时仍需按所选 Release 独立检查权限、限额与进程状态。
 
-格式 152 登记此观测工具，升级后的现有委托继续使用原授权范围。[无引擎与权限验收](../tests/test_oci_runtime_observation.py) · [实际引擎验收](../tests/oci.py)
+本地清单模型支持通过 Skill 调用此工具，调用主体继续使用当前 Node 的显式授权。格式 152 登记此观测工具，升级后的现有委托继续使用原授权范围。[无引擎与权限验收](../tests/test_oci_runtime_observation.py) · [实际引擎验收](../tests/oci.py)
 
 ### 块设备代次与布局核对
 

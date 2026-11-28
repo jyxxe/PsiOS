@@ -51,6 +51,7 @@ pub struct FileWrite {
     pub id: String,
     pub expected_resource_version: String,
     pub name: String,
+    pub expected_file_revision: Option<String>,
     pub content: String,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -293,6 +294,13 @@ impl Action {
             Self::VolumeUsage(query) => query.validate()?,
             Self::Write(f) => {
                 storage::filename(&f.name)?;
+                require(
+                    f.expected_file_revision
+                        .as_deref()
+                        .is_none_or(psios_api::VolumeFileChunkQuery::valid_file_revision),
+                    "InvalidArgument",
+                    "invalid volume file revision",
+                )?;
                 require(
                     f.content.len() <= 64 * 1024,
                     "QuotaExceeded",

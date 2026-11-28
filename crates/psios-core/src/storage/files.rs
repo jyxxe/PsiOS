@@ -3,6 +3,8 @@ use super::*;
 use crate::host::Target;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{Seek, SeekFrom};
+// Older writers cannot interpret the conditional input in durable Write Tasks.
+pub(crate) const CONDITIONAL_WRITE_FORMAT: u32 = crate::node::usb::FORMAT + 1;
 const CHUNK: usize = 96 * 1024;
 const FILE_MAX: u64 = 256 * 1024 * 1024;
 const MIN_PAGE_BYTES: usize = 4 * 1024;
@@ -241,13 +243,10 @@ fn list(root: &File, p: &Page) -> Result<Value> {
     }
     Ok(page)
 }
-fn read(root: &File, p: &ReadChunk) -> Result<Value> {
-    let mut f = child(root, &p.path, OFlags::RDONLY)?;
-    let m = f.metadata()?;
-    regular(&m)?;
-    let revision = sha256(&canonical(&json!([
+fn revision(path: &str, m: &fs::Metadata) -> String {
+    sha256(&canonical(&json!([
         "psios/volume-file-revision/1",
-        p.path,
+        path,
         m.dev(),
         m.ino(),
         m.mode(),
@@ -259,7 +258,25 @@ fn read(root: &File, p: &ReadChunk) -> Result<Value> {
         m.mtime_nsec(),
         m.ctime(),
         m.ctime_nsec()
-    ])));
+    ])))
+}
+
+pub(super) fn require_revision(root: &File, path: &str, expected: &str) -> Result<()> {
+    let metadata = child(root, path, OFlags::PATH)
+        .and_then(|entry| Ok(entry.metadata()?))
+        .map_err(|_| err("Conflict", "previewed volume file is no longer accessible"))?;
+    require(
+        regular(&metadata).is_ok() && revision(path, &metadata) == expected,
+        "Conflict",
+        "volume file revision changed",
+    )
+}
+
+fn read(root: &File, p: &ReadChunk) -> Result<Value> {
+    let mut f = child(root, &p.path, OFlags::RDONLY)?;
+    let m = f.metadata()?;
+    regular(&m)?;
+    let revision = revision(&p.path, &m);
     require(
         p.expected_file_revision
             .as_ref()

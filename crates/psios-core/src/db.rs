@@ -192,7 +192,7 @@ fn witness_bytes(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>> {
     )?;
     Ok(bytes)
 }
-pub(super) const CURRENT_FORMAT: u32 = crate::node::usb::FORMAT;
+pub(super) const CURRENT_FORMAT: u32 = crate::storage::files::CONDITIONAL_WRITE_FORMAT;
 struct CheckedHead {
     version: u32,
     head: String,

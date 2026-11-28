@@ -79,7 +79,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       previewText.textContent = text;
       const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
       if (editAllowed && path === "" && result.eof && !hasBom && editableText(text)) {
-        editable = { name: entry.name, volume_version: volumeVersion };
+        editable = { name: entry.name, volume_version: volumeVersion, file_revision: result.file_revision };
         edit.hidden = false;
       }
       message(previewStatus, !result.eof ? "显示文件开头最多 6 KiB。" : text ? "" : "文件为空。");

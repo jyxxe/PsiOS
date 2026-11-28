@@ -42,12 +42,14 @@ pub(super) struct Edit {
     key: String,
     name: String,
     volume_version: String,
+    file_revision: String,
     content: String,
 }
 
 impl Edit {
     pub(super) fn valid(&self) -> bool {
         uuid::Uuid::parse_str(&self.key).is_ok_and(|id| !id.is_nil() && id.to_string() == self.key)
+            && VolumeFileChunkQuery::valid_file_revision(&self.file_revision)
             && self.content.len() <= 6 * 1024
             && self
                 .content
@@ -63,6 +65,7 @@ impl Edit {
     ) -> ApiResult<Value> {
         let input = json!({
             "id":access.volume,"expected_resource_version":self.volume_version,
+            "expected_file_revision":self.file_revision,
             "name":self.name,"content":self.content,
         });
         let prepared = client.call(
@@ -149,6 +152,9 @@ impl Preview {
             || result["offset"] != 0
             || !result["data_base64"].is_string()
             || !result["eof"].is_boolean()
+            || !result["file_revision"]
+                .as_str()
+                .is_some_and(VolumeFileChunkQuery::valid_file_revision)
         {
             return Err(ApiError::new("RecoveryRequired", "invalid file preview result").into());
         }

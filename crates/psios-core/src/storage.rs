@@ -23,7 +23,9 @@ pub(crate) mod transfer;
 pub(crate) mod usage;
 pub(crate) mod xattrs;
 use crate::{
-    config::{Config, MAX_BACKUP_ENTRIES as MAX_ENTRIES, new_file, private_dir, replace},
+    config::{
+        Config, MAX_BACKUP_ENTRIES as MAX_ENTRIES, new_file, private_dir, replace, replace_checked,
+    },
     db::{Db, Doc},
     host::{Action, Work},
     policy, *,
@@ -42,7 +44,7 @@ use std::{
     fs::{self, File, Permissions},
     io::{Read, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, AsRawFd},
         unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
@@ -1407,6 +1409,31 @@ pub fn perform(w: &Work) -> Result<Value> {
             Ok(json!({"name":f.name,"content":text}))
         }
         Action::Write(f) => {
+            let digest = || json!({"name":f.name,"digest":sha256(f.content.as_bytes())});
+            if let Some(expected) = &f.expected_file_revision {
+                let directory = file_integrity::volume_root(&w.cfg, &w.target)?;
+                files::require_revision(&directory, &f.name, expected)?;
+                w.cfg.check_managed_space(
+                    &directory,
+                    std::iter::once(f.content.len() as u64),
+                    1,
+                )?;
+                let path =
+                    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(&f.name);
+                replace_checked(&path, f.content.as_bytes(), || {
+                    let current = file_integrity::volume_root(&w.cfg, &w.target)
+                        .map_err(|_| err("Conflict", "previewed volume is no longer accessible"))?;
+                    files::require_revision(&current, &f.name, expected)
+                })
+                .map_err(|error| {
+                    if error.0.code == "Conflict" {
+                        error
+                    } else {
+                        unknown(error)
+                    }
+                })?;
+                return Ok(digest());
+            }
             let root = w.data.as_ref().unwrap();
             let directory = File::open(root)?;
             registered_root(&w.target, &directory.metadata()?)?;
@@ -1419,7 +1446,7 @@ pub fn perform(w: &Work) -> Result<Value> {
             w.cfg
                 .check_managed_space(&directory, std::iter::once(f.content.len() as u64), 1)?;
             replace(&path, f.content.as_bytes()).map_err(unknown)?;
-            Ok(json!({"name": f.name, "digest": sha256(f.content.as_bytes())}))
+            Ok(digest())
         }
         _ => Err(err(
             "UnsupportedCapability",

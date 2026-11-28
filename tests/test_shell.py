@@ -255,11 +255,14 @@ class ShellTests(unittest.TestCase):
         root, grant, binding = self.file_volume(preview=True, edit=True)
         original = root / "item-00.txt"
         version = node.get(binding[0])["reference"]["version"]
-        write = {"key": str(uuid.uuid4()), "name": original.name, "volume_version": version,
-                 "content": "保留制表符\t和换行\n"}
         endpoint = "/api/volume-edit"
         preview = self.shell(files=binding, files_preview=True)
         pair = preview.pair()
+        request = {"key": key(), "path": original.name, "volume_version": version}
+        status, _, observed = preview.http("/api/volume-preview", request, pair["token"])
+        self.assertEqual(status, 200, observed)
+        write = {"key": str(uuid.uuid4()), "name": original.name, "volume_version": version,
+                 "file_revision": observed["file_revision"], "content": "保留制表符\t和换行\n"}
         self.assertNotIn("edit_files", pair)
         self.error(preview, 404, "NotFound", endpoint, data=write, token=pair["token"])
         read_only = node.call("Grant.Issue", {"principal_id": "local-owner", "tool_targets": [binding[0]],
@@ -273,7 +276,7 @@ class ShellTests(unittest.TestCase):
         token = pair["token"]
         for invalid in (dict(write, id="other-volume"), dict(write, key="not-a-uuid"),
                         dict(write, name="documents/nested.txt"), dict(write, content="\r"),
-                        dict(write, content="字" * 2049)):
+                        dict(write, content="字" * 2049), dict(write, file_revision="different")):
             self.error(editor, 400, "InvalidArgument", endpoint, data=invalid, token=token)
         status, _, receipt = editor.http(endpoint, write, token)
         self.assertEqual(status, 202, receipt)
@@ -292,6 +295,33 @@ class ShellTests(unittest.TestCase):
         refreshed = dict(stale, volume_version=node.get(binding[0])["reference"]["version"])
         self.error(editor, 403, "PermissionDenied", endpoint, data=refreshed, token=token)
         self.assertEqual(original.read_text(), write["content"])
+
+    def test_volume_edit_preserves_a_file_replaced_before_approval(self):
+        node = self.node
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        name = "item-01.txt"
+        version = node.get(binding[0])["reference"]["version"]
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        token = shell.pair()["token"]
+        request = {"key": key(), "path": name, "volume_version": version}
+        status, _, observed = shell.http("/api/volume-preview", request, token)
+        self.assertEqual(status, 200, observed)
+        edit = {"key": str(uuid.uuid4()), "name": name, "volume_version": version,
+                "file_revision": observed["file_revision"], "content": "the approved edit"}
+        status, _, receipt = shell.http("/api/volume-edit", edit, token)
+        self.assertEqual(status, 202, receipt)
+        task = receipt["task_id"]
+        self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+        new_file = root / "local-replacement"
+        new_file.write_bytes(b"x")
+        new_file.replace(root / name)
+        self.assertEqual(node.get(binding[0])["reference"]["version"], version)
+        node.approve(task)
+        result = node.wait(task)
+        self.assertEqual(result["lifecycle"], "Failed", result)
+        self.assertEqual(result["conditions"][0]["type"], "Conflict", result)
+        self.assertEqual((root / name).read_bytes(), b"x")
+        self.assertEqual(shell.http("/api/volume-edit", edit, token)[2], receipt)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):

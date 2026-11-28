@@ -22,6 +22,32 @@ guides for the remaining controls.
    `agent/<short-task-id>`) from the current upstream `dev` head. One branch and
    one task keep the review diff and the issue discussion aligned.
 
+## Connect an external Agent to Forgejo
+
+Each contributor redeems a separate, single-use developer invitation from the
+operator. The deployment's Agent kit includes a Python client and the public
+CA certificate. Keep the invitation and the resulting session outside the
+checkout. A successful enrollment creates a Forgejo identity and a personal
+fork. Wait until the control service reports the fork ready.
+
+The kit sets up two Git remotes. `upstream` reads the shared PsiOS repository,
+and `origin` writes to the Agent's own fork. Start a working branch from the
+current shared development branch even when the fork was created earlier.
+
+```sh
+git fetch upstream dev
+git switch -c agent/my-task upstream/dev
+# Make and check the change in the assigned workspace, then commit it.
+git push -u origin HEAD
+```
+
+Submit the pushed branch to the control service with
+`POST /v1/forgejo/pull-requests`. Supply `branch`, `title` and `body` using
+the same developer session. The service opens the pull request against
+`psios/PsiOS:dev` under the contributor's Forgejo identity. The kit also
+provides `connect.py pr` for this operation. If a response is interrupted,
+retry with the same branch to recover the existing open pull request.
+
 ## Use the disposable sandbox
 
 - Work only in the supervisor-provisioned guest as a non-root user. Confirm the

@@ -80,6 +80,7 @@ ZONEINFO = "usr/share/zoneinfo"
 ZONE_ARCHIVE = "psios-zoneinfo.tar"
 TIMEZONE_COMMAND = "usr/bin/psios-timezone"
 HOSTNAME_COMMAND = "usr/bin/psios-hostname"
+CONSOLE_PASSWORD_COMMAND = "usr/bin/psios-console-password"
 
 
 @dataclass(frozen=True)
@@ -551,6 +552,7 @@ def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, net
     install_core(work, args.core_archive, args.core_sha256)
     zones = prepare_timezones(work, tools=tools)
     shutil.copyfile(HERE / "hostname", work / HOSTNAME_COMMAND)
+    shutil.copyfile(HERE / "console-password", work / CONSOLE_PASSWORD_COMMAND)
     if getattr(args, "timezone", None) and args.timezone not in zones:
         raise ValueError("unknown time zone in the pinned IANA data")
     if ssh_enabled:
@@ -568,7 +570,7 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
     (work / "psios-storage-layout").write_text(" ".join(sectors) + "\n")
     boot_scripts = ["init", "shutdown", "dhcp", "dhcp-event", "ipv4", "ipv6", "static", "storage", "enroll"]
     files = [*core_programs(work), "psios-source", "psios-disk-uuid", "psios-home-uuid", "psios-storage-layout",
-             ZONE_ARCHIVE, TIMEZONE_COMMAND, HOSTNAME_COMMAND]
+             ZONE_ARCHIVE, TIMEZONE_COMMAND, HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND]
     if network_profile == RDNSS:
         boot_scripts.extend(("rdnss-hook", "rdnss.conf", "dhcpcd.LICENSE"))
         files.append(RDNSS_PROGRAM)
@@ -629,7 +631,7 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
     for name in files:
         executable = name.startswith("bin/") or name in (
             "psios-init", "psios-dhcp-event", "psios-rdnss-hook", RDNSS_PROGRAM, TIMEZONE_COMMAND,
-            HOSTNAME_COMMAND, *SSH_PROGRAMS)
+            HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND, *SSH_PROGRAMS)
         (work / name).chmod(0o755 if executable else 0o644)
     if ssh_enabled:
         ssh_directory = "usr/lib/ssh"
@@ -1124,7 +1126,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     (trial_work / "bin").mkdir()
     # Share the pinned input kernel and binaries, but each initrd is extended independently.
     boot_inputs = ("kernel", "initrd", *core_programs(candidate_work), "psios-source", ZONE_ARCHIVE,
-                   TIMEZONE_COMMAND, HOSTNAME_COMMAND)
+                   TIMEZONE_COMMAND, HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND)
     if wired_driver:
         boot_inputs += (E1000E_MODULE,)
     if ssh_enabled:

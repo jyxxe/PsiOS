@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import unittest
 
@@ -58,6 +59,34 @@ class OciRuntimeObservation(unittest.TestCase):
             submit(node, delegation)
         self.assertEqual(revoked.exception.code, "PermissionDenied")
         self.assertEqual(node.call("Node.Get", {})["reference"], baseline["reference"])
+
+    def test_reports_non_socket_and_disconnected_socket_as_unavailable(self):
+        node = Node()
+        self.addCleanup(node.close)
+        node_id = node.call("Node.Get", {})["reference"]["resource_id"]
+        _, delegation = grant_observation(node, node_id)
+        settings = json.loads(node.config.read_text())
+        broken = node.base / "disconnected.sock"
+        node.stop()
+        node.config.write_text(json.dumps(dict(settings, docker_socket=str(broken))))
+        broken.write_text("regular file")
+        node.start()
+
+        def report():
+            task = node.wait(submit(node, delegation))
+            self.assertEqual(task["lifecycle"], "Succeeded")
+            evidence, = task["result"]["artifact_refs"]
+            return node.call("Artifact.Read", {"reference": evidence})
+
+        wanted = ("Unsupported", "NonRootCoreRequired") if os.geteuid() == 0 else (
+            "Unavailable", "EngineInformationUnavailable")
+        regular_file = report()
+        self.assertEqual((regular_file["status"], regular_file["reason"]), wanted)
+        broken.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(broken))
+        disconnected = report()
+        self.assertEqual((disconnected["status"], disconnected["reason"]), wanted)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_OCI_RUNTIME_PRIOR_BIN_DIR"), "requires exact format 151 binaries")
     def test_registers_observation_without_changing_existing_scope_on_upgrade(self):

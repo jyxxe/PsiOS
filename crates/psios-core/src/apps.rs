@@ -7,7 +7,7 @@ use crate::{
 use psios_api::{VERSION, id};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, process::Command};
+use std::{collections::BTreeMap, os::unix::fs::FileTypeExt, process::Command};
 
 pub(crate) mod artifact_install;
 pub(crate) mod attached_read;
@@ -512,6 +512,14 @@ impl Engine<'_> {
         Ok(inspection)
     }
     fn check_engine(&self) -> Result<EngineProfile> {
+        require(
+            self.0
+                .docker_socket
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_socket()),
+            "DependencyUnavailable",
+            "local OCI engine socket unavailable",
+        )?;
         let out = self.command(&["info", "--format", "{{json .}}"].map(String::from), false)?;
         require(
             !out.truncated,
@@ -520,6 +528,10 @@ impl Engine<'_> {
         )?;
         let v: Value = serde_json::from_slice(&out.stdout)
             .map_err(|_| err("DependencyUnavailable", "cannot inspect engine limits"))?;
+        let engine = v["ID"]
+            .as_str()
+            .filter(|id| (16..=128).contains(&id.len()))
+            .ok_or_else(|| err("DependencyUnavailable", "engine identity unavailable"))?;
         require(
             v["OSType"] == "linux"
                 && v["MemoryLimit"] == true
@@ -542,10 +554,6 @@ impl Engine<'_> {
             "UnsupportedCapability",
             "OCI runtime requires the built-in Docker seccomp profile",
         )?;
-        let engine = v["ID"]
-            .as_str()
-            .filter(|id| (16..=128).contains(&id.len()))
-            .ok_or_else(|| err("UnsupportedCapability", "engine identity unavailable"))?;
         let unified_cgroups = match v["CgroupVersion"].as_str() {
             Some("1") => false,
             Some("2") => {

@@ -1886,3 +1886,47 @@ class ShellTests(unittest.TestCase):
             self.assertIsNone(headers["Content-Disposition"])
             self.assertEqual(shell.process.wait(timeout=5), 0)
             self.assertFalse(select.select([listener], [], [], 0)[0], "download submitted a Core Task after logout")
+
+
+@unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_PRIOR_BIN_DIR"), "requires exact prior Core binaries")
+class ShellEditMigrationTests(unittest.TestCase):
+    def test_pending_write_approvals_keep_their_inputs_after_upgrade_and_restart(self):
+        previous = Path(os.environ["PSIOS_TEST_SHELL_PRIOR_BIN_DIR"]).resolve()
+        current = Path(os.environ["PSIOS_TEST_BIN_DIR"]).resolve()
+        node = Node(previous)
+        self.addCleanup(node.close)
+        volume = node.perform("volume.create", {"name": "text-edit-upgrade"})["resource_id"]
+        identity = node.call("Node.Get", {})["reference"]
+        initial = {"name": "draft.txt", "content": "legacy", **target(node.get(volume)["reference"])}
+        legacy = node.submit("volume.write", initial)
+        self.assertEqual(node.wait(legacy)["lifecycle"], "WaitingApproval")
+
+        node.stop()
+        prior_daemon = node.daemon.copy()
+        node.daemon[0] = str(current / "psiosd")
+        rehearsal = json.loads(subprocess.check_output([*node.daemon, "verify", "--rehearse-migration"], timeout=40))
+        self.assertEqual(rehearsal["database_format"], 151)
+        self.assertTrue(rehearsal["migration_required"])
+        destination = rehearsal["migration_rehearsal"]["target_format"]
+        self.assertGreaterEqual(destination, 152)
+        node.start()
+        self.assertEqual(node.call("Node.Get", {})["reference"], identity)
+        node.approve(legacy)
+        self.assertEqual(node.wait(legacy)["lifecycle"], "Succeeded")
+
+        ref = node.get(volume)["reference"]
+        observation = node.perform("volume.read_chunk", {"target": target(ref), "path": initial["name"],
+                                                         "offset": 0, "limit": 6144})
+        edit = dict(initial, expected_resource_version=ref["version"],
+                    expected_file_revision=observation["file_revision"], content="after approval")
+        pending = node.submit("volume.write", edit)
+        self.assertEqual(node.wait(pending)["lifecycle"], "WaitingApproval")
+        node.stop()
+        refused = subprocess.run([*prior_daemon, "check"], capture_output=True, timeout=15)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"SchemaVersionUnsupported", refused.stderr)
+        node.start()
+        node.approve(pending)
+        self.assertEqual(node.wait(pending)["lifecycle"], "Succeeded")
+        self.assertEqual((node.state / "volumes" / volume / "data" / initial["name"]).read_text(), edit["content"])
+        self.assertEqual(node.call("Node.Get", {})["reference"], identity)

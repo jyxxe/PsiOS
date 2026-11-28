@@ -63,6 +63,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 构建回执格式 6 与启动清单记录 `core_limits`。停机升级沿用可信回执中的限额及原节点身份。来宾可以经独立授权运行 `node.pressure`，核对同一 cgroup 的限额、节流、OOM 和 PID 事件。[资源压力接口](core-runtime.md#linux-资源压力与守护进程-cgroup) · [内核限额与升级验收](../tests/native_core_limits.py)
 
+普通账户用 `psiosctl native-status` 的 `core_cgroup` 可在 Core 停止时查看启动清单的预期限额，以及内核的实际限额、用量和事件。清单未启用限额时报告 `NotConfigured`，限额配置无效时报告 `Invalid`，找不到 cgroup 或挂载不可验证时报告 `Unavailable`。`Observed` 表示采集到该 cgroup 的数据，命令同时显示预期和实际值供核对。计数属于本次引导的 cgroup。[守护进程停止后的原生验收](../tests/native_core_limits.py)
+
 运行中的 Core 遇到内核拒绝分配连接线程或文件描述符时，关闭受影响的连接，原工作线程继续处理已准入的任务。容量释放后，同一守护进程恢复接收。启动阶段先创建全部必要线程，再开放任务派发。线程容量不足会返回可诊断错误，串口仍可用于维护。[文件描述符耗尽验收](../tests/test_server_capacity.py)
 
 ## 可选有线接入

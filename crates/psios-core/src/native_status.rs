@@ -1,6 +1,10 @@
 //! Read evidence visible to a local operator even when Core is unavailable.
-use crate::{Result, err, linux_clock, linux_proc, node::mounts, require};
-use rustix::fs::OFlags;
+use crate::{
+    Result, err, linux_cgroup, linux_clock, linux_proc,
+    node::{mounts, pressure},
+    require,
+};
+use rustix::fs::{OFlags, fstat};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -88,6 +92,44 @@ fn socket_status(path: &Path) -> &'static str {
     }
 }
 
+fn core_resources(expected: Option<&Value>) -> Value {
+    let Some(expected) = expected else {
+        return json!({"status":"NotConfigured"});
+    };
+    let valid = expected.as_object().is_some_and(|limits| {
+        limits.len() == 3
+            && [("cpu_millicores", 10), ("memory_mib", 1), ("pids_max", 1)]
+                .into_iter()
+                .all(|(key, min)| {
+                    limits
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| (min..(1_u64 << 31)).contains(&n))
+                })
+    });
+    if !valid {
+        return json!({"status":"Invalid"});
+    }
+    let sample = || -> io::Result<Value> {
+        let path = Path::new("psios-core");
+        let group = linux_cgroup::group(linux_cgroup::root()?, path)?;
+        let identity = fstat(&group).map_err(io::Error::from)?;
+        let observation = pressure::cgroup_snapshot(&group)?;
+        let current = linux_cgroup::group(linux_cgroup::root()?, path)?;
+        let after = fstat(&current).map_err(io::Error::from)?;
+        if (identity.st_dev, identity.st_ino) != (after.st_dev, after.st_ino) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(observation)
+    };
+    match sample() {
+        Ok(observation) => {
+            json!({"status":"Observed","expected_limits":expected,"value":observation})
+        }
+        Err(_) => json!({"status":"Unavailable","expected_limits":expected}),
+    }
+}
+
 /// Observe the installed native boot in the caller's Linux namespace.
 pub fn native_status() -> Result<Value> {
     let (manifest, digest) = manifest(Path::new(MANIFEST))?;
@@ -109,6 +151,7 @@ pub fn native_status() -> Result<Value> {
             "home": manifest["required_filesystems"]["home"],
         },
         "storage": storage,
+        "core_cgroup": core_resources(manifest.get("core_limits")),
         "core_socket": socket_status(Path::new("/run/psios/api.sock")),
     }))
 }

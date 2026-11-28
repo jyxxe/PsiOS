@@ -391,6 +391,7 @@ def check_native_status(c, deployment, manifest):
     assert status["kernel_release"] == c.run("uname -r")
     assert status["boottime_ms"] > 0 and status["firmware"] == "UEFI", status
     assert status["secure_boot_required"] is False and status["core_socket"] == "Present", status
+    assert status["core_cgroup"] == {"status": "NotConfigured"}, status
     assert status["deployment_manifest_sha256"] == "sha256:" + deployment["deployment_manifest_sha256"]
     assert status["core_source_commit"] == deployment["source_commit"]
     assert status["expected_filesystems"] == manifest["required_filesystems"]

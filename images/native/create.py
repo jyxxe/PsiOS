@@ -969,6 +969,23 @@ def read_root_file(work, fs, member, limit, modes):
     return read_partition_file(work, fs, member, limit)
 
 
+def validate_core_service(work, state, receipt, config):
+    separate_core = "core_service_identity" in receipt
+    if "core_limits" in receipt or separate_core:
+        inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
+        daemon = LIMITED_SERVICE if "core_limits" in receipt else SEPARATE_CORE_SERVICE
+        if inittab.splitlines().count(daemon.encode()) != 1:
+            raise ValueError("invalid persisted Core service launcher")
+    if separate_core:
+        if (config.get("socket") != "/run/psios/api.sock"
+                or any(config.get(name) != value for name, value in SEPARATE_OWNER_CONFIG.items())):
+            raise ValueError("invalid persisted Core and owner identity configuration")
+        for name, (mode, entry) in SEPARATE_CORE_ACCOUNT.items():
+            records = read_root_file(work, state, "/etc/" + name, 64 * 1024, mode)
+            if records.splitlines().count(entry.encode()) != 1:
+                raise ValueError("invalid persisted Core service account")
+
+
 def source_snapshot(work, disk, source_fd, prior, layout, signing):
     disk_size = layout.disk_bytes
     before = os.fstat(source_fd)
@@ -1007,19 +1024,7 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
     validate_persisted_network(work, state, prior)
     if "ssh_console" in prior:
         validate_persisted_ssh(work, state)
-    separate_core = "core_service_identity" in prior
-    if "core_limits" in prior or separate_core:
-        inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)").split(b"\n")
-        daemon = LIMITED_SERVICE if "core_limits" in prior else SEPARATE_CORE_SERVICE
-        if inittab.count(daemon.encode()) != 1:
-            raise ValueError("invalid persisted Core service launcher")
-    if separate_core:
-        if cfg.get("socket") != "/run/psios/api.sock" or any(cfg.get(name) != value for name, value in SEPARATE_OWNER_CONFIG.items()):
-            raise ValueError("invalid persisted Core and owner identity configuration")
-        for name, (mode, entry) in SEPARATE_CORE_ACCOUNT.items():
-            file = read_root_file(work, state, "/etc/" + name, 64 * 1024, mode)
-            if file.splitlines().count(entry.encode()) != 1:
-                raise ValueError("invalid persisted Core service account")
+    validate_core_service(work, state, prior, cfg)
     state.unlink()
     replayed = [part for part, replay in ((2, replayed_state), (3, replayed_home)) if replay]
     return digest, replayed, core_config

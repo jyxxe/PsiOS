@@ -21,6 +21,7 @@ core_service_identity() {
     core_uid=1000
     if exists /psios-core-service-identity; then
         [ -f /psios-core-service-identity ] && [ ! -L /psios-core-service-identity ] || return 1
+        grep -Eq '^[0-9a-f]{64}  /psios-core-service-identity$' /psios-payload.sha256 || return 1
         printf 'SeparateOwnerV1\n' | cmp -s - /psios-core-service-identity || return 1
         core_user=psios-core
         core_uid=1001

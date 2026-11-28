@@ -179,10 +179,7 @@ def check_state(work, state, receipt):
         ssh_state = directory_entries(work, state, "/etc/psios")
         if {"ssh_host_ed25519_key", ".ssh-host-key.pending"} & ssh_state.keys():
             raise ValueError("factory SSH console already has host key state")
-    if "core_limits" in receipt:
-        inittab = create.read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
-        if inittab.splitlines().count(create.LIMITED_SERVICE.encode()) != 1:
-            raise ValueError("factory Core service launcher does not apply the recorded resource limits")
+    create.validate_core_service(work, state, receipt, config)
     return create.sha256(work / "core.json")
 
 
@@ -242,7 +239,8 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
             "core_configuration_sha256": config_sha256,
             "state_initialization": "Fresh",
         }
-        for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console"):
+        for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console",
+                     "core_service_identity"):
             if name in manifest:
                 facts[name] = manifest[name]
         staged_image.chmod(0o400)

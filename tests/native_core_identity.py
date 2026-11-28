@@ -50,6 +50,18 @@ def exercise(args, work):
         "--console-hash", op_hash, "--root-console-hash", root_hash, "--separate-core-owner", *limits], timeout=180))
     receipt.chmod(0o600)
     assert json.loads(receipt.read_bytes())["core_service_identity"] == PROFILE
+    with tempfile.TemporaryDirectory(prefix="installer-profile-", dir=work) as directory:
+        validate_factory = """
+import sys
+from pathlib import Path
+from install_source import stage_image
+
+folder, image, receipt = map(Path, sys.argv[1:4])
+_, facts = stage_image(folder, image, receipt, sys.argv[4])
+assert facts['core_service_identity'] == 'SeparateOwnerV1'
+"""
+        subprocess.run([sys.executable, "-B", "-c", validate_factory, directory, source, receipt, sha(receipt)],
+                       cwd=args.installer.resolve().parent, check=True, timeout=120)
 
     with boot(work, source, pace_commands=True) as console:
         console.login("psios", operator)

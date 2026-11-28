@@ -287,7 +287,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(original.read_text(), write["content"])
         self.assertEqual(editor.http(endpoint, write, token)[2], receipt)
         stale = dict(write, key=str(uuid.uuid4()), content="stale edit")
-        self.error(editor, 409, "PreconditionFailed", endpoint, data=stale, token=token)
+        self.error(editor, 409, "Conflict", endpoint, data=stale, token=token)
         node.call("Grant.Revoke", target(grant["grant_ref"]))
         refreshed = dict(stale, volume_version=node.get(binding[0])["reference"]["version"])
         self.error(editor, 403, "PermissionDenied", endpoint, data=refreshed, token=token)

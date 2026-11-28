@@ -70,7 +70,9 @@ def receipt_lineage(prepared):
     require(all(trial[name] == candidate[name] for name in
                 ("geometry_mib", "state_uuid", "home_uuid", "source_commit", "upgrade"))
             and all(trial.get(name) == candidate.get(name) for name in
-                    ("network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes"))
+                    ("network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes",
+                     "core_service_identity"))
+            and candidate.get("core_service_identity") in (None, create.SEPARATE_CORE_IDENTITY)
             and trial["deployment_manifest_sha256"] != candidate["deployment_manifest_sha256"],
             "trial and candidate deployment lineage differs")
     layout = create.Layout.from_receipt(trial)
@@ -262,7 +264,8 @@ def verify_overlay(work, disk, prepared, layout, core_hash, node, target_format)
     inspector = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(inspector)
     inspector.prepare(rescue, SimpleNamespace(iso=prepared.kernel_iso, core=prepared.core, core_sha256=core_hash,
-        state="/psios", witness=None, uid=1000, gid=None, partition=2, max_copy_mib=prepared.max_copy_mib,
+        state="/psios", witness=None, uid=create.core_service_uid(prepared.trial_receipt), gid=None,
+        partition=2, max_copy_mib=prepared.max_copy_mib,
         journal_overlay_mib=None, migration_config=None), False)
     with create.boot_media.regular_file(image) as raw:
         image_fd = raw.fileno()

@@ -1042,7 +1042,11 @@ def copy_budget_mib(value):
     return mib
 
 
-def verify_authority(work, disk, core_config, max_copy_mib, *, separate_core_owner=False):
+def core_service_uid(receipt):
+    return SEPARATE_CORE_UID if receipt.get("core_service_identity") == SEPARATE_CORE_IDENTITY else 1000
+
+
+def verify_authority(work, disk, core_config, max_copy_mib, *, service_uid=1000):
     core = work / "bin" / "psiosd"
     config = work / "persisted-core.json"
     with config.open("xb") as file:
@@ -1051,7 +1055,7 @@ def verify_authority(work, disk, core_config, max_copy_mib, *, separate_core_own
     report = json.loads(subprocess.check_output([
         sys.executable, HERE.parent / "rescue" / "inspect.py", disk,
         "--iso", work / "base.iso", "--core", core, "--core-sha256", sha256(core),
-        "--partition", "2", "--state", "/psios", "--uid", str(SEPARATE_CORE_UID if separate_core_owner else 1000),
+        "--partition", "2", "--state", "/psios", "--uid", str(service_uid),
         "--migration-config", config, "--max-copy-mib", str(max_copy_mib),
     ], timeout=210))
     copied = report["copied_bytes"]
@@ -1197,7 +1201,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         raise ValueError("trial and candidate boot inputs disagree")
 
     authority = verify_authority(candidate_work, candidate_disk, configuration, args.max_copy_mib,
-                                 separate_core_owner=separate_core_owner)
+                                 service_uid=core_service_uid(prior))
     upgrade = {"previous_image_sha256": source_digest, "previous_source_commit": prior["source_commit"],
                "normalized_source_sha256": normalized, "verified_authority": authority,
                "replayed_ext4_partitions": replayed}
@@ -1260,7 +1264,7 @@ def build(args):
                 "previous_image_sha256": source_digest,
                 "previous_source_commit": prior["source_commit"],
                 "verified_authority": verify_authority(work, disk, core_config, args.max_copy_mib,
-                                                       separate_core_owner=separate_core_owner),
+                                                       service_uid=core_service_uid(prior)),
                 "replayed_ext4_partitions": replayed,
             }
         receipt = finish_disk(work, disk, output, signing=signing, upgrade=upgrade, tools=tools)

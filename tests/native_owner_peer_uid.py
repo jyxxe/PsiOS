@@ -109,7 +109,9 @@ def exercise(args, work):
                     f"chown psios:psios {FIXTURE}/owner.token")
         start_service(console)
         verify_denial(console, client("psios", "old-owner", "whoami"), "AuthenticationRequired")
-        assert json.loads(console.run(client("psios", "owner", "whoami"))) == report
+        recovered = json.loads(console.run(client("psios", "owner", "whoami")))
+        expected = {**report, "authorization_epoch": str(int(report["authorization_epoch"]) + 1)}
+        assert recovered == expected, recovered
         assert json.loads(console.run(wait)) == task
         stop_service(console)
         console.send("exit")

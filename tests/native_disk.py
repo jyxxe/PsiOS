@@ -415,6 +415,36 @@ def check_native_status(c, deployment, manifest):
     return status
 
 
+def check_offline_native_status(c, native):
+    offline = json.loads(c.run(
+        "set -eu; socket=/run/psios/api.sock; mv \"$socket\" \"$socket.held\"; "
+        "trap 'mv \"$socket.held\" \"$socket\"' EXIT; "
+        "psiosctl --token-file /run/missing-credential native-status"))
+    assert offline.pop("core_socket") == "Absent", offline
+    assert offline.pop("core_endpoint") == {"profile": "Default", "status": "Absent",
+                                             "expected": native["core_endpoint"]["expected"]}, offline
+    assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
+    for kind, mount in offline["storage"].items():
+        observed = mount.pop("capacity")
+        initial = native["storage"][kind].pop("capacity")
+        assert observed["total_bytes"] == initial["total_bytes"], observed
+        assert observed["total_inodes"] == initial["total_inodes"], observed
+    assert offline == {key: value for key, value in native.items()
+                       if key not in ("core_socket", "core_endpoint", "boottime_ms")}
+    invalid = json.loads(c.run("set -eu; socket=/run/psios/api.sock; chmod 0666 \"$socket\"; "
+                               "trap 'chmod 0660 \"$socket\"' EXIT; psiosctl native-status"))
+    assert invalid["core_socket"] == "Present" and invalid["core_endpoint"]["status"] == "Invalid", invalid
+    assert invalid["core_endpoint"]["socket"]["mode"] == "0666", invalid
+    redirected = json.loads(c.run(
+        "set -eu; socket=/run/psios/api.sock; mv \"$socket\" \"$socket.held\"; "
+        "trap 'rm -f \"$socket\"; mv \"$socket.held\" \"$socket\"' EXIT; "
+        "ln -s api.sock.held \"$socket\"; psiosctl native-status"))
+    assert redirected["core_socket"] == "UnexpectedType", redirected
+    assert redirected["core_endpoint"]["status"] == "Invalid", redirected
+    assert "socket" not in redirected["core_endpoint"], redirected
+    assert c.run("test -S /run/psios/api.sock && psiosctl whoami >/dev/null") == ""
+
+
 def check_home_capacity(c):
     def capacity():
         storage = json.loads(c.run("psiosctl native-status"))["storage"]
@@ -752,26 +782,7 @@ def exercise(args, work):
         assert manifest["required_filesystems"] == {"state": deployment["state_uuid"], "home": deployment["home_uuid"]}
         assert c.run("sha256sum /psios-deployment.json").split()[0] == deployment["deployment_manifest_sha256"]
         native = check_native_status(c, deployment, manifest)
-        offline = json.loads(c.run(
-            "set -eu; socket=/run/psios/api.sock; mv \"$socket\" \"$socket.held\"; "
-            "trap 'mv \"$socket.held\" \"$socket\"' EXIT; "
-            "psiosctl --token-file /run/missing-credential native-status"))
-        assert offline.pop("core_socket") == "Absent", offline
-        assert offline.pop("core_endpoint") == {"profile": "Default", "status": "Absent",
-                                                 "expected": native["core_endpoint"]["expected"]}, offline
-        assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
-        for kind, mount in offline["storage"].items():
-            observed = mount.pop("capacity")
-            initial = native["storage"][kind].pop("capacity")
-            assert observed["total_bytes"] == initial["total_bytes"], observed
-            assert observed["total_inodes"] == initial["total_inodes"], observed
-        assert offline == {key: value for key, value in native.items()
-                           if key not in ("core_socket", "core_endpoint", "boottime_ms")}
-        invalid = json.loads(c.run("set -eu; socket=/run/psios/api.sock; chmod 0666 \"$socket\"; "
-                                   "trap 'chmod 0660 \"$socket\"' EXIT; psiosctl native-status"))
-        assert invalid["core_socket"] == "Present" and invalid["core_endpoint"]["status"] == "Invalid", invalid
-        assert invalid["core_endpoint"]["socket"]["mode"] == "0666", invalid
-        assert c.run("test -S /run/psios/api.sock && psiosctl whoami >/dev/null") == ""
+        check_offline_native_status(c, native)
         print("PASS native diagnostics match Linux mounts and remain available without Core access", flush=True)
         check_home_capacity(c)
         print("PASS native storage reports actual space and inode use after write and release", flush=True)

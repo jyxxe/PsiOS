@@ -583,10 +583,14 @@ impl Store {
                 "PermissionDenied",
                 "credential UID mismatch",
             )?;
+            let owner_peer = db
+                .cfg
+                .owner_peer_uid
+                .unwrap_or_else(|| rustix::process::geteuid().as_raw());
             require(
-                actor != policy::OWNER || peer == rustix::process::geteuid().as_raw(),
+                actor != policy::OWNER || peer == owner_peer,
                 "PermissionDenied",
-                "owner credential requires service UID",
+                "owner credential UID mismatch",
             )?;
             execute(db, &actor)
         });

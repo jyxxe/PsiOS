@@ -33,6 +33,8 @@ pub struct Config {
     pub state_dir: PathBuf,
     pub witness_dir: PathBuf,
     pub socket: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_peer_uid: Option<u32>,
     #[serde(default = "default_queue")]
     pub queue_limit: u32,
     #[serde(default)]
@@ -251,6 +253,7 @@ impl Config {
             state_dir: path.into(),
             witness_dir: witness.into(),
             socket: path.join("api.sock"),
+            owner_peer_uid: None,
             queue_limit: default_queue(),
             principal_queue_limit: None,
             read_result_bytes_per_principal: None,
@@ -290,7 +293,7 @@ impl Config {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes)?;
         let c: Self = decode(&psios_api::parse(&bytes)?)?;
-        if c.network_link.is_some() {
+        if c.network_link.is_some() || c.owner_peer_uid.is_some() {
             let opened = source.metadata()?;
             let current = fs::symlink_metadata(path)?;
             require(
@@ -300,13 +303,28 @@ impl Config {
                     && opened.uid() == 0
                     && opened.mode() & 0o022 == 0,
                 "PermissionDenied",
-                "network link enrollment requires a root-owned configuration file protected from writes",
+                if c.owner_peer_uid.is_some() {
+                    "owner UID binding requires a root-owned configuration file protected from writes"
+                } else {
+                    "network link enrollment requires a root-owned configuration file protected from writes"
+                },
             )?;
         }
         c.validate()?;
         Ok(c)
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(uid) = self.owner_peer_uid {
+            let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid")?
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| err("DependencyUnavailable", "kernel overflow UID unavailable"))?;
+            require(
+                uid != u32::MAX && uid != overflow,
+                "InvalidArgument",
+                "owner peer UID cannot be an invalid or overflow UID",
+            )?;
+        }
         for p in [
             &self.state_dir,
             &self.witness_dir,

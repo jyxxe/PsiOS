@@ -137,6 +137,10 @@ target/debug/psiosctl --socket "$workdir/core/api.sock" --token-file "$workdir/a
 
 在多用户部署中，把 socket 放在服务账户拥有的目录中，通过组开放连接。保持 state 和 witness 目录为服务账户独占的 0700 目录。用 `Agent.Register.peer_uid` 绑定 Agent 的 Linux UID，客户端用 `--service-uid` 或 `Client::with_service_uid` 固定服务 UID。能读取服务账户文件的进程属于同一信任边界。Docker socket 只交给可信宿主服务。
 
+本机所有者的令牌默认只接受服务 UID。需要把管理登录与 Core 服务分开时，由本机管理员在 root 所有且禁止组和其他用户写入的 Core 配置中设置 `owner_peer_uid`。该值使用服务所见的 Linux UID。重启 Core 后，只有该 UID 和当前所有者令牌同时匹配的连接才能作为 `local-owner`。服务仍以自己的 UID 读取数据库和见证，无需开放其目录，也无需把 Docker socket 交给管理账户。
+
+管理员通过受保护的本机路径向指定账户交付仅该账户可读的当前令牌文件。该账户调用 `psiosctl --config /etc/psios/core.json --service-uid SERVICE_UID --token-file OWNER_TOKEN_FILE whoami`。离线执行 `recover-owner` 后，管理员以同样的保护重新交付新令牌。更改配置会在下次启动生效，沿用已有节点、主体和任务。
+
 ## API 绑定
 
 每个连接交换一次请求和响应。帧是 4 字节大端长度加 UTF-8 JSON，最大 512 KiB。每个请求包含 `schema_version`、`request_id`、`method`、`token` 和 `params`。响应回显 `request_id`，携带 `result` 或符合 v1 的 `error`。服务拒绝重复键、超限输入及安全请求里的未知字段。资源引用固定 `resource_id`、`version` 和 `digest`。本机修订是不可比较的协议字符串。用 `psiosctl call METHOD FILE` 调用下表接口，省略 FILE 时从标准输入读取 JSON。

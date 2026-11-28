@@ -25,6 +25,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/psios-core-linux-amd64.tar.gz"
           sha256sum --strict --check SHA256SUMS
           test "$(cat source-commit)" = "$GITHUB_SHA"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$GITHUB_SHA:images/native/bundle-layout" 2>/dev/null; then
+            diff -u <(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$GITHUB_SHA:images/native" | LC_ALL=C sort) \
+              <(find native -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          fi
           python3 -B "$GITHUB_WORKSPACE/tools/lib/portable_build_inputs.py" "$GITHUB_WORKSPACE" "$GITHUB_SHA" build-inputs.json
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --user 65534:65534 --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \

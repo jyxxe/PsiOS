@@ -102,12 +102,22 @@ def exercise(args, work):
         assert json.loads(console.run(client("psios", "owner", "whoami"))) == report
         assert json.loads(console.run(wait)) == task
         stop_service(console)
+
+        console.run(as_user(SERVICE, f"psiosd --config {CONFIG} recover-owner") + " >/dev/null")
+        console.run(f"umask 077; mv {FIXTURE}/owner.token {FIXTURE}/old-owner.token; "
+                    f"cp {FIXTURE}/private/witness/owner.token {FIXTURE}/owner.token; "
+                    f"chown psios:psios {FIXTURE}/owner.token")
+        start_service(console)
+        verify_denial(console, client("psios", "old-owner", "whoami"), "AuthenticationRequired")
+        assert json.loads(console.run(client("psios", "owner", "whoami"))) == report
+        assert json.loads(console.run(wait)) == task
+        stop_service(console)
         console.send("exit")
         console.login("psios", operator)
         assert check_state(console)[0] == stock_authority
         shutdown(console, admin)
     check_clean_shutdown(image)
-    print("PASS separate Linux owner UID, service and third UID refused, original Task survives service restart")
+    print("PASS separate Linux owner UID, two mismatched peers refused, original Task survives credential recovery")
 
 
 if __name__ == "__main__":

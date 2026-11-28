@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import time
 import unittest
+import uuid
 from threading import Event
 from urllib.parse import urlsplit
 
@@ -27,7 +28,7 @@ from support import Failure, Node, key, target
 class Shell:
     def __init__(self, node, token_file, endpoint=None, *, cancel_pending=False, send_chat=False,
                  review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-                 files_download=False, resolver_delegation=None):
+                 files_download=False, files_edit=False, resolver_delegation=None):
         self.process = subprocess.Popen(
             [node.binaries / "psiosctl", "--socket", endpoint or node.socket, "--token-file", token_file, "shell",
              *(["--cancel-pending-tasks"] if cancel_pending else []), *(["--send-chat"] if send_chat else []),
@@ -36,6 +37,7 @@ class Shell:
              *(["--files-volume", files[0], "--files-delegation", files[1]] if files else []),
              *(["--files-preview"] if files_preview else []),
              *(["--files-download"] if files_download else []),
+             *(["--files-edit"] if files_edit else []),
              *(["--resolver-delegation", resolver_delegation] if resolver_delegation else [])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
@@ -100,11 +102,11 @@ class ShellTests(unittest.TestCase):
 
     def shell(self, token_file=None, *, cancel_pending=False, send_chat=False,
               review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-              files_download=False, resolver_delegation=None):
+              files_download=False, files_edit=False, resolver_delegation=None):
         shell = Shell(self.node, token_file or self.node.witness / "owner.token",
                       cancel_pending=cancel_pending, send_chat=send_chat, review_work_items=review_work_items,
                       manage_agent_sessions=manage_agent_sessions, files=files, files_preview=files_preview,
-                      files_download=files_download, resolver_delegation=resolver_delegation)
+                      files_download=files_download, files_edit=files_edit, resolver_delegation=resolver_delegation)
         self.addCleanup(shell.close)
         return shell
 
@@ -115,7 +117,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
 
-    def file_volume(self, *, preview=False):
+    def file_volume(self, *, preview=False, edit=False):
         node = self.node
         volume = node.perform("volume.create", {"name": "shell-files"})
         volume_id = volume["resource_id"]
@@ -130,6 +132,8 @@ class ShellTests(unittest.TestCase):
         actions = ["task.submit", "task.read", "volume.files"]
         if preview:
             actions.append("volume.read_chunk")
+        if edit:
+            actions.append("volume.write")
         grant = node.call("Grant.Issue", {"principal_id": owner, "actions": actions,
                                         "tool_targets": [volume_id], "units": 20, "ttl_seconds": 180})
         return root, grant, (volume_id, grant["delegation_ref"]["resource_id"])
@@ -245,6 +249,71 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(headers["X-PsiOS-Digest"], "sha256:" + hashlib.sha256(contents).hexdigest())
         self.node.call("Grant.Revoke", target(grant["grant_ref"]))
         self.error(shell, 403, "PermissionDenied", endpoint, data=body, token=token)
+
+    def test_volume_edit_requires_an_explicit_scope_and_replays_one_approved_write(self):
+        node = self.node
+        root, grant, binding = self.file_volume(preview=True, edit=True)
+        original = root / "item-00.txt"
+        version = node.get(binding[0])["reference"]["version"]
+        write = {"key": str(uuid.uuid4()), "name": original.name, "volume_version": version,
+                 "content": "保留制表符\t和换行\n"}
+        endpoint = "/api/volume-edit"
+        preview = self.shell(files=binding, files_preview=True)
+        pair = preview.pair()
+        self.assertNotIn("edit_files", pair)
+        self.error(preview, 404, "NotFound", endpoint, data=write, token=pair["token"])
+        read_only = node.call("Grant.Issue", {"principal_id": "local-owner", "tool_targets": [binding[0]],
+            "actions": ["task.submit", "task.read", "volume.files", "volume.read_chunk"], "units": 3, "ttl_seconds": 120})
+        read = self.shell(files=(binding[0], read_only["delegation_ref"]["resource_id"]), files_preview=True, files_edit=True)
+        self.error(read, 403, "PermissionDenied", endpoint, data=write, token=read.pair()["token"])
+        editor = self.shell(files=binding, files_preview=True, files_edit=True)
+        self.error(editor, 401, "AuthenticationRequired", endpoint, data=write)
+        pair = editor.pair()
+        self.assertTrue(pair["edit_files"])
+        token = pair["token"]
+        for invalid in (dict(write, id="other-volume"), dict(write, key="not-a-uuid"),
+                        dict(write, name="documents/nested.txt"), dict(write, content="\r"),
+                        dict(write, content="字" * 2049)):
+            self.error(editor, 400, "InvalidArgument", endpoint, data=invalid, token=token)
+        status, _, receipt = editor.http(endpoint, write, token)
+        self.assertEqual(status, 202, receipt)
+        self.assertEqual(set(receipt), {"task_id"})
+        self.assertEqual(editor.http(endpoint, write, token)[2], receipt)
+        task = receipt["task_id"]
+        self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+        self.assertEqual(original.read_bytes(), b"")
+        node.approve(task)
+        self.assertEqual(node.wait(task)["lifecycle"], "Succeeded")
+        self.assertEqual(original.read_text(), write["content"])
+        self.assertEqual(editor.http(endpoint, write, token)[2], receipt)
+        stale = dict(write, key=str(uuid.uuid4()), content="stale edit")
+        self.error(editor, 409, "PreconditionFailed", endpoint, data=stale, token=token)
+        node.call("Grant.Revoke", target(grant["grant_ref"]))
+        refreshed = dict(stale, volume_version=node.get(binding[0])["reference"]["version"])
+        self.error(editor, 403, "PermissionDenied", endpoint, data=refreshed, token=token)
+        self.assertEqual(original.read_text(), write["content"])
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        name = "a-note.txt"
+        original = "原始内容\n"
+        replacement = "新内容\n第二行\t正文\n"
+        (root / name).write_text(original)
+        (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
+        (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+        (root / "a-big.txt").write_bytes(b"x" * 7000)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        args = dict(origin=shell.origin, code=shell.code, fileEdit=True, filename=name,
+                    original=original, replacement=replacement, profile=str(self.node.base / "browser"))
+        task = subprocess.check_output(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")], input=json.dumps(args),
+                    text=True, timeout=60).strip()
+        self.assertEqual(self.node.wait(task)["lifecycle"], "WaitingApproval")
+        self.assertEqual((root / name).read_text(), original)
+        self.node.approve(task)
+        self.assertEqual(self.node.wait(task)["lifecycle"], "Succeeded")
+        self.assertEqual((root / name).read_text(), replacement)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_downloads_verified_volume_file_without_enabling_previews(self):

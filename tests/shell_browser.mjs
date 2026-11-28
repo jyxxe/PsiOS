@@ -18,6 +18,7 @@ const [, , , commands, replies] = chrome.stdio;
 const pending = new Map();
 const requests = [];
 const exceptions = [];
+let editResponse;
 let nextId = 0;
 let sessionId;
 let buffer = "";
@@ -45,6 +46,9 @@ replies.setEncoding("utf8").on("data", (chunk) => {
     }
     if (message.method === "Network.requestWillBeSent") {
       requests.push(message.params.request.url);
+    } else if (message.method === "Network.responseReceived" && input.fileEdit &&
+               new URL(message.params.response.url).pathname === "/api/volume-edit") {
+      editResponse = message.params;
     } else if (message.method === "Runtime.exceptionThrown") {
       exceptions.push(message.params.exceptionDetails.text);
     }
@@ -254,6 +258,53 @@ async function verifyFilePreview() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyFileEdit() {
+  const openFile = async name => {
+    const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
+      'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
+    assert.ok(position >= 0, name);
+    await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
+    await waitFor("file preview", '!document.querySelector("#files-preview-text").hidden');
+  };
+  await keyboardActivate("#nav-files");
+  await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
+  for (const unsupported of ["a-big.txt", "a-bom.txt", "a-crlf.txt"]) {
+    await openFile(unsupported);
+    assert.ok(await evaluate('document.querySelector("#files-edit").hidden'));
+  }
+
+  await openFile(input.filename);
+  await keyboardActivate("#files-edit");
+  assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
+  assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
+  await send("Input.insertText", { text: "discard this private draft" });
+  await keyboardActivate('#window-files [data-action="minimize"]');
+  assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
+    'document.getElementById("files-edit-text").value === ""'));
+  await keyboardActivate("#nav-files");
+  await waitFor("restored directory", 'document.querySelector("#files-rows button") !== null');
+  await openFile(input.filename);
+  await keyboardActivate("#files-edit");
+  await evaluate('document.getElementById("files-edit-text").select()');
+  await send("Input.insertText", { text: input.replacement });
+  await keyboardActivate("#files-edit-save");
+  await waitFor("accepted file edit", '!document.getElementById("files-edit-task").hidden');
+  assert.equal(editResponse?.response.status, 202);
+  const response = await send("Network.getResponseBody", { requestId: editResponse.requestId });
+  const { task_id: id } = JSON.parse(response.body);
+  assert.match(id, /^task-/);
+  await keyboardActivate("#files-edit-task");
+  const content = 'document.querySelector("#task-content").textContent';
+  await waitFor("the original file edit Task", content + '.includes(' + JSON.stringify(id) +
+    ') && ' + content + '.includes("等待审批")');
+  assert.equal(requests.filter(url => new URL(url).pathname === "/api/volume-edit").length, 1);
+  await click("#logout");
+  await waitFor("cleared file editor", 'document.getElementById("workspace").hidden && ' +
+    'document.getElementById("files-edit-task").hidden && document.getElementById("files-edit-text").value === ""');
+  assert.deepEqual(exceptions, []);
+  console.log(id);
+}
+
 async function verifyWindowTiling() {
   const viewport = { width: 1280, height: 860, screenWidth: 1280, screenHeight: 860, deviceScaleFactor: 1, mobile: false };
   await send("Emulation.setDeviceMetricsOverride", viewport);
@@ -394,6 +445,7 @@ async function test() {
   if (input.fileBrowser) return verifyFiles();
   if (input.fileDownload) return verifyFileDownload();
   if (input.filePreview) return verifyFilePreview();
+  if (input.fileEdit) return verifyFileEdit();
   if (input.nodeResolver) return verifyNodeResolver();
   if (input.windowTiling) return verifyWindowTiling();
   if (input.applicationLauncher) return verifyApplicationLauncher();

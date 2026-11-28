@@ -11,6 +11,7 @@ pub(crate) struct VolumeAccess {
     pub delegation: String,
     pub preview: bool,
     pub download: bool,
+    pub edit: bool,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +34,49 @@ pub(super) struct Preview {
 pub(super) struct Download {
     path: String,
     volume_version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    key: String,
+    name: String,
+    volume_version: String,
+    content: String,
+}
+
+impl Edit {
+    pub(super) fn valid(&self) -> bool {
+        uuid::Uuid::parse_str(&self.key).is_ok_and(|id| !id.is_nil() && id.to_string() == self.key)
+            && self.content.len() <= 6 * 1024
+            && self
+                .content
+                .chars()
+                .all(|value| !value.is_control() || matches!(value, '\t' | '\n'))
+    }
+
+    pub(super) fn submit(
+        self,
+        access: VolumeAccess,
+        client: &Client,
+        check: &impl Fn() -> ApiResult<()>,
+    ) -> ApiResult<Value> {
+        let input = json!({
+            "id":access.volume,"expected_resource_version":self.volume_version,
+            "name":self.name,"content":self.content,
+        });
+        let prepared = client.call(
+            "Task.Prepare",
+            json!({"tool":"volume.write","input":input,"key":self.key,"delegation_id":access.delegation}),
+        )?;
+        check()?;
+        let receipt = client.submit_prepared_while(prepared, || check().is_ok())?;
+        let task = receipt["task_id"].as_str().ok_or_else(|| {
+            ApiError::new("RecoveryRequired", "invalid volume write Task receipt")
+        })?;
+        check()?;
+        Ok(json!({"task_id":task}))
+    }
 }
 
 impl Download {

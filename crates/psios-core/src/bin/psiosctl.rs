@@ -71,6 +71,9 @@ enum Cmd {
         /// Allow verified downloads from the configured Volume with a volume.read_chunk delegation.
         #[arg(long, requires = "files_volume")]
         files_download: bool,
+        /// Allow paired browser submissions for bounded root text edits with volume.write.
+        #[arg(long, requires = "files_preview")]
+        files_edit: bool,
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
@@ -946,6 +949,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             files_download,
+            files_edit,
             resolver_delegation,
         } => {
             return shell::run(
@@ -962,6 +966,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             delegation,
                             preview: files_preview,
                             download: files_download,
+                            edit: files_edit,
                         }),
                     resolver_delegation,
                 },

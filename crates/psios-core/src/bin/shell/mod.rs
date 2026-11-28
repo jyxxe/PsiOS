@@ -39,6 +39,7 @@ const CONNECTIONS: usize = 12;
 const CORE_CALLS: usize = 4;
 const BODY_LIMIT: usize = 4 * 1024;
 const CHAT_BODY_LIMIT: usize = 12 * 1024;
+const FILE_EDIT_BODY_LIMIT: usize = 16 * 1024;
 const CHAT_TEXT_BYTES: usize = 4 * 1024;
 const HEADER_WAIT: Duration = Duration::from_secs(3);
 const BODY_WAIT: Duration = Duration::from_secs(2);
@@ -100,6 +101,7 @@ enum Endpoint {
     VolumeDirectory,
     VolumePreview,
     VolumeDownload,
+    VolumeEdit,
     Conversations,
     ConversationMessages,
     AgentSessions,
@@ -271,6 +273,7 @@ enum CoreRequest {
     VolumeDirectory(files::Directory, VolumeAccess),
     VolumePreview(files::Preview, VolumeAccess),
     VolumeDownload(files::Download, VolumeAccess),
+    VolumeEdit(files::Edit, VolumeAccess),
     Conversations(DirectoryPage),
     ConversationMessages(ConversationMessages),
     AgentSessions(Page),
@@ -319,6 +322,10 @@ impl CoreRequest {
                 file.headers_mut().insert("x-psios-digest", digest);
                 Ok(file)
             }
+            Self::VolumeEdit(edit, access) => Ok(json_response(
+                StatusCode::ACCEPTED,
+                edit.submit(access, client, &check)?,
+            )),
             Self::Applications(page) => {
                 let snapshot = client.call(
                     "Resource.List",
@@ -949,6 +956,16 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
             serde_json::from_value(data).map_err(|_| INVALID)?,
             options.files.clone().ok_or(INVALID)?,
         )),
+        Endpoint::VolumeEdit => {
+            let edit: files::Edit = serde_json::from_value(data).map_err(|_| INVALID)?;
+            if !edit.valid() {
+                return Err(INVALID);
+            }
+            Ok(CoreRequest::VolumeEdit(
+                edit,
+                options.files.clone().ok_or(INVALID)?,
+            ))
+        }
         Endpoint::Conversations => Ok(CoreRequest::Conversations(
             serde_json::from_value(data).map_err(|_| INVALID)?,
         )),
@@ -1100,6 +1117,9 @@ impl Shell {
             {
                 Endpoint::VolumeDownload
             }
+            "/api/volume-edit" if self.options.files.as_ref().is_some_and(|files| files.edit) => {
+                Endpoint::VolumeEdit
+            }
             "/api/conversations" => Endpoint::Conversations,
             "/api/conversation-messages" => Endpoint::ConversationMessages,
             "/api/agent-sessions" => Endpoint::AgentSessions,
@@ -1144,6 +1164,9 @@ impl Shell {
                 if files.download {
                     reply["download_files"] = json!(true);
                 }
+                if files.edit {
+                    reply["edit_files"] = json!(true);
+                }
             }
             return Ok(json_response(StatusCode::OK, reply));
         }
@@ -1173,13 +1196,10 @@ impl Shell {
         if !self.authorized(&token) {
             return Err(UNAUTHENTICATED);
         }
-        let limit = if matches!(
-            endpoint,
-            Endpoint::PrepareChatMessage | Endpoint::SendChatMessage
-        ) {
-            CHAT_BODY_LIMIT
-        } else {
-            BODY_LIMIT
+        let limit = match endpoint {
+            Endpoint::PrepareChatMessage | Endpoint::SendChatMessage => CHAT_BODY_LIMIT,
+            Endpoint::VolumeEdit => FILE_EDIT_BODY_LIMIT,
+            _ => BODY_LIMIT,
         };
         let data = body(request, limit).await?;
         if endpoint == Endpoint::Logout {

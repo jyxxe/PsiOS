@@ -7,7 +7,7 @@ const byId = (id) => document.getElementById(id);
 const chat = chatView(request, byId, element, message);
 const projects = projectView(request, byId, element, message, fields, downloadEvidence);
 const agentRuntime = sessionsView(request, byId, element, message, fields);
-const files = filesView(request, byId, element, message, downloadVolumeFile);
+const files = filesView(request, byId, element, message, downloadVolumeFile, openFileTask);
 const pairing = byId("pairing");
 const workspace = byId("workspace");
 const desktop = byId("desktop");
@@ -486,6 +486,12 @@ async function inspectTask(id, focus = false) {
   }
 }
 
+async function openFileTask(id) {
+  openWindow("tasks");
+  await loadTasks([null], null);
+  if (!apps.get("tasks").window.hidden) await inspectTask(id, true);
+}
+
 function renderTasks(items) {
   const rows = document.createDocumentFragment();
   for (const task of items) {
@@ -912,7 +918,8 @@ byId("pair-form").addEventListener("submit", async (event) => {
     bearer = session.token;
     void observeSession(bearer);
     canCancelPending = session.cancel_pending_tasks === true;
-    files.capability(session.browse_files === true, session.preview_files === true, session.download_files === true);
+    files.capability(session.browse_files === true, session.preview_files === true,
+      session.download_files === true, session.edit_files === true);
     resolver.hidden = session.observe_resolver !== true;
     chat.capability(session.send_chat === true);
     projects.setReviewer(session.review_work_items === true ? session.principal_id : null);

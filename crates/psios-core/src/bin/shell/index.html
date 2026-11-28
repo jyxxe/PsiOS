@@ -114,10 +114,20 @@
           <section id="files-preview" class="card" aria-labelledby="files-preview-title" hidden>
             <div class="pagination">
               <h3 id="files-preview-title" tabindex="-1"></h3>
+              <button id="files-edit" type="button" hidden>编辑</button>
               <button id="files-preview-close" type="button">关闭预览</button>
             </div>
             <p id="files-preview-status" class="message" role="status"></p>
             <pre id="files-preview-text" aria-labelledby="files-preview-title" tabindex="0" hidden></pre>
+            <form id="files-edit-form" hidden>
+              <label for="files-edit-text">文本</label>
+              <textarea id="files-edit-text" rows="6" spellcheck="false"></textarea>
+              <div class="pagination">
+                <button id="files-edit-save" type="submit">申请保存</button>
+                <button id="files-edit-cancel" type="button">取消编辑</button>
+              </div>
+            </form>
+            <button id="files-edit-task" type="button" hidden>查看任务</button>
           </section>
         </div>
       </section>

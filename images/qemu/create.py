@@ -31,6 +31,12 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
     if "\n" in pubkey or not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
         raise ValueError("expected one OpenSSH public key")
     subprocess.run(["ssh-keygen", "-lf", key_path], stdout=subprocess.DEVNULL, check=True)
+    if genisoimage := shutil.which("genisoimage"):
+        seed_builder = [genisoimage]
+    elif xorriso := shutil.which("xorriso"):
+        seed_builder = [xorriso, "-as", "mkisofs"]
+    else:
+        raise ValueError("NoCloud seed assembly requires genisoimage or xorriso")
     output.mkdir(mode=0o700)
     try:
         disk = output / "system.qcow2"
@@ -68,7 +74,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
             }
             (seed / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
             (seed / "meta-data").write_text(json.dumps({"instance-id": instance_id, "local-hostname": "psios"}) + "\n")
-            subprocess.run(["genisoimage", "-quiet", "-volid", "cidata", "-joliet", "-rock",
+            subprocess.run([*seed_builder, "-quiet", "-volid", "cidata", "-joliet", "-rock",
                             "-output", (output / "seed.iso").absolute(), "."], cwd=seed, check=True)
         firmware_inputs = {}
         if firmware == "uefi":

@@ -163,14 +163,15 @@ run_trial() {
 
     stage=trial-authority
     . /psios-enroll
+    core_service_identity
     enrollment_marker /var/lib/initialization-issued
     for path in /var/lib/initialize-once /var/lib/enrollment-preparing /var/lib/enrollment-ready; do
         absent "$path"
     done
-    enrollment_dir /var/lib/psios 1000:1000:700
-    enrollment_dir /var/lib/psios.witness 1000:1000:700
-    printf 'psios-trial:x:1000:1000::/:/bin/sh\n' >> /etc/passwd
-    printf 'psios-trial:x:1000:\n' >> /etc/group
+    enrollment_dir /var/lib/psios "$core_private"
+    enrollment_dir /var/lib/psios.witness "$core_private"
+    printf 'psios-trial:x:%s:%s::/:/bin/sh\n' "$core_uid" "$core_uid" >> /etc/passwd
+    printf 'psios-trial:x:%s:\n' "$core_uid" >> /etc/group
     su -s /bin/sh psios-trial -c \
         'SQLITE_TMPDIR=/tmp exec /bin/busybox timeout -k 5 120 /bin/psiosd --config /psios-trial-core.json check' >/dev/null
 
@@ -289,17 +290,30 @@ stage=host-config
 mount -o bind /var/lib/etc /etc
 stage=host-resolution
 install_default_hosts
-if [ -f /psios-core-limits ]; then
-    stage=core-service-config
+stage=core-service-identity
+. /psios-enroll
+core_service_identity
+[ "$(id -u "$core_user")" = "$core_uid" ] && [ "$(id -g "$core_user")" = "$core_uid" ]
+if [ -f /psios-core-limits ] || [ "$core_uid" = 1001 ]; then
     [ -f /etc/inittab ] && [ ! -L /etc/inittab ] || exit 1
     case "$(stat -c '%u:%g:%a:%h' /etc/inittab)" in
         0:0:600:1|0:0:644:1) ;;
         *) exit 1 ;;
     esac
-    [ "$(grep -Fxc '::respawn:/bin/sh /psios-core-cgroup serve' /etc/inittab)" = 1 ]
+    if [ -f /psios-core-limits ]; then
+        launcher='::respawn:/bin/sh /psios-core-cgroup serve'
+    else
+        launcher="::respawn:/bin/su -s /bin/sh psios-core -c 'exec /bin/psiosd serve'"
+    fi
+    [ "$(grep -Fxc "$launcher" /etc/inittab)" = 1 ]
 fi
-chmod 0700 /run/psios
-chown 1000:1000 /run/psios
+if [ "$core_uid" = 1001 ]; then
+    chown 1001:1000 /run/psios
+    chmod 2750 /run/psios
+else
+    chown 1000:1000 /run/psios
+    chmod 0700 /run/psios
+fi
 stage=home-mount
 mount -t ext4 -o nodev,nosuid "$home_device" /mnt/psios-homes
 check_home_directories
@@ -307,7 +321,10 @@ mkdir -p /home/psios
 mount -o bind /mnt/psios-homes/psios /home/psios
 mount -o bind /mnt/psios-homes/root /root
 stage=authority
-. /psios-enroll
 enroll_authority
+if [ "$core_uid" = 1001 ]; then
+    stage=owner-credential
+    publish_owner_credential
+fi
 trap - EXIT
 exec /bin/busybox init

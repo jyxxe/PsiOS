@@ -904,6 +904,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let socket = o.socket.unwrap_or(cfg.socket);
     let token_file = o
         .token_file
+        .or_else(|| {
+            cfg.owner_client
+                .as_ref()
+                .map(|local| local.credential_file.clone())
+        })
         .unwrap_or_else(|| cfg.witness_dir.join("owner.token"));
     let f = fs::OpenOptions::new()
         .read(true)
@@ -917,6 +922,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     f.take(129).read_to_string(&mut token)?;
     let c = Client::new(socket, token.trim()).with_service_uid(
         o.service_uid
+            .or(cfg.owner_client.map(|local| local.service_uid))
             .unwrap_or_else(|| rustix::process::geteuid().as_raw()),
     );
     let v = match o.cmd {

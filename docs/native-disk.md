@@ -27,7 +27,11 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 生成新盘时，用 `--state-mib` 和 `--home-mib` 分别指定两个 ext4 分区的容量。默认值和最小值分别为 192 MiB 和 64 MiB。完整 raw 镜像最多 8192 MiB，含 EFI 分区和 GPT 空间。安装回执和来宾的 `/psios-deployment.json` 均记录 `geometry_mib`。
 
-串口账户 `psios` 和服务使用 UID 1000。登录后可运行 `psiosctl whoami`、`psiosctl node`，或用 `printf '{}' | psiosctl submit system.status --key first-status` 提交任务。需要传统系统管理时，可在生成新盘时传入 `--root-console-hash root.hash` 设置独立的本机 root 密码。默认锁定 root。启用后可用 root 在串口执行 `poweroff`。关机钩子先允许 Core 结算，随后关闭其余会话与进程，刷盘并卸载状态和主目录。运行时生成的所有者令牌位于服务账户的私有见证目录。[关机验收](../tests/native_disk.py)
+默认串口账户 `psios` 和服务使用 UID 1000。登录后可运行 `psiosctl whoami`、`psiosctl node`，或用 `printf '{}' | psiosctl submit system.status --key first-status` 提交任务。需要传统系统管理时，可在生成新盘时传入 `--root-console-hash root.hash` 设置独立的本机 root 密码。默认锁定 root。启用后可用 root 在串口执行 `poweroff`。关机钩子先允许 Core 结算，随后关闭其余会话与进程，刷盘并卸载状态和主目录。运行时生成的所有者令牌位于服务账户的私有见证目录。[关机验收](../tests/native_disk.py)
+
+新盘可加入 `--separate-core-owner`。该选项将 Core 服务、状态库和见证交给禁止登录的 `psios-core`（UID 1001），普通操作者仍为 `psios`（UID 1000）。启动从经核验的见证向 `/run/psios-owner/token` 发布本次启动的私有令牌文件。正常 `psiosctl` 命令使用该文件并核对 socket 的服务 UID。操作者经 Core 查询状态和提交任务，状态库及见证只允许服务账户访问。构建回执和部署清单记录 `SeparateOwnerV1`。
+
+停机更新保留来源盘的账户布局，试启动和救援核验使用同一服务 UID。独立救援核验此配置的状态盘时使用 `--uid 1001`。令牌轮换需要原有的离线权威恢复流程，下一次主系统引导从见证发布当前令牌。[分离账户与停机升级验收](../tests/native_core_identity.py)
 
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。
 

@@ -74,6 +74,18 @@ SSH_PACKAGES = {
     "openssh-keygen-10.2_p1-r1": ("usr/bin/ssh-keygen",),
 }
 SSH_PROGRAMS = tuple(file for files in SSH_PACKAGES.values() for file in files)
+SEPARATE_CORE_IDENTITY = "SeparateOwnerV1"
+SEPARATE_CORE_UID = 1001
+SEPARATE_CORE_ACCOUNT = {
+    "passwd": ("0644", f"psios-core:x:{SEPARATE_CORE_UID}:{SEPARATE_CORE_UID}:PsiOS Core:/:/bin/false"),
+    "group": ("0644", f"psios-core:x:{SEPARATE_CORE_UID}:"),
+    "shadow": ("0600", "psios-core:!:0:0:99999:7:::"),
+}
+SEPARATE_OWNER_CONFIG = {
+    "owner_peer_uid": 1000,
+    "owner_client": {"service_uid": SEPARATE_CORE_UID, "credential_file": "/run/psios-owner/token"},
+}
+SEPARATE_CORE_SERVICE = "::respawn:/bin/su -s /bin/sh psios-core -c 'exec /bin/psiosd serve'"
 TZDATA = "tzdata-2026f-r0"
 TZDATA_SHA256 = "29b71c02c289e017ad43a96b00ff6bec39e6e07512cb67a647696320c54d0321"
 ZONEINFO = "usr/share/zoneinfo"
@@ -408,9 +420,17 @@ def host_config(seed, args):
         (seed / "etc/localtime").symlink_to("../" + ZONEINFO + "/" + args.timezone)
     (seed / "etc/securetty").write_text("ttyS0\n")
     (seed / "etc/issue").write_text("PsiOS amd64 development console\n")
-    (seed / "etc/psios/core.json").write_text(json.dumps({
-        "state_dir": "/var/lib/psios", "witness_dir": "/var/lib/psios.witness", "socket": "/run/psios/api.sock"}))
-    daemon = LIMITED_SERVICE if args.core_limits else "::respawn:/bin/su -s /bin/sh psios -c 'exec /bin/psiosd serve'"
+    config = {"state_dir": "/var/lib/psios", "witness_dir": "/var/lib/psios.witness", "socket": "/run/psios/api.sock"}
+    daemon = "::respawn:/bin/su -s /bin/sh psios -c 'exec /bin/psiosd serve'"
+    if getattr(args, "separate_core_owner", False):
+        config.update(SEPARATE_OWNER_CONFIG)
+        daemon = SEPARATE_CORE_SERVICE
+        for name, (_, entry) in SEPARATE_CORE_ACCOUNT.items():
+            with (seed / "etc" / name).open("a") as accounts:
+                accounts.write(entry + "\n")
+    (seed / "etc/psios/core.json").write_text(json.dumps(config))
+    if args.core_limits:
+        daemon = LIMITED_SERVICE
     inittab = (f"{daemon}\nttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100\n"
                "::shutdown:/bin/sh /psios-shutdown\n")
     if args.network_profile in RA_SERVICES:
@@ -559,7 +579,8 @@ def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, net
 
 
 def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, *, core_limits, trial,
-                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, tools=None):
+                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, separate_core_owner=False,
+                   tools=None):
     (work / "psios-disk-uuid").write_text(str(instance) + "\n")
     (work / "psios-home-uuid").write_text(str(home_id) + "\n")
     sectors = [str(mib * 2048) for start, size, _ in layout.partitions[1:] for mib in (start, size)]
@@ -579,6 +600,9 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         boot_scripts.append("core-cgroup")
         (work / "psios-core-limits").write_text(core_limits.kernel_values())
         files.append("psios-core-limits")
+    if separate_core_owner:
+        (work / "psios-core-service-identity").write_text(SEPARATE_CORE_IDENTITY + "\n")
+        files.append("psios-core-service-identity")
     if trial:
         (work / "psios-trial-config.sha256").write_text(f"{trial.configuration_sha256}  /psios-trial-core.json\n")
         (work / "psios-trial-disk-id").write_text(trial.disk_uuid.bytes_le.hex() + "\n")
@@ -614,6 +638,8 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         inputs["ssh_console"] = SSH_PROFILE
     if core_limits:
         inputs["core_limits"] = asdict(core_limits)
+    if separate_core_owner:
+        inputs["core_service_identity"] = SEPARATE_CORE_IDENTITY
     if trial:
         inputs.update(boot_mode=TRIAL_BOOT_MODE, trial_disk_uuid=str(trial.disk_uuid))
     if require_secure_boot or (trial and trial.secure_boot_required):
@@ -654,11 +680,12 @@ def append_deployment_payload(work, files, *, tools=None):
 
 
 def ramfs(work, args, instance, home_id, layout=Layout(), signing=None, network_profile=None, *, core_limits=None,
-          trial=None, wired_driver=None, ssh_enabled=False, tools=None):
+          trial=None, wired_driver=None, ssh_enabled=False, separate_core_owner=False, tools=None):
     base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
                                network_profile=network_profile, tools=tools)
     assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile,
-                   core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools)
+                   core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+                   separate_core_owner=separate_core_owner, tools=tools)
 
 
 def seeded_ext4(work, name, label, identity, size_mib, seed, owners):
@@ -766,6 +793,8 @@ def parse_receipt(raw):
             raise ValueError(f"invalid previous build receipt field {name}")
     if prior["state_uuid"] == prior["home_uuid"]:
         raise ValueError("previous deployment filesystems have identical UUIDs")
+    if "core_service_identity" in prior and prior["core_service_identity"] != SEPARATE_CORE_IDENTITY:
+        raise ValueError("invalid Core service identity in previous build receipt")
     if prior["format"] == 1 and "raw_disk_bytes" in prior:
         raise ValueError("larger raw capacity requires a geometry-bearing build receipt")
     layout = Layout.from_receipt(prior) if prior["format"] >= 2 else Layout()
@@ -973,16 +1002,25 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
         raise ValueError("state partition deployment marker does not match the prior receipt")
     core_config = read_root_file(work, state, "/etc/psios/core.json", 64 * 1024, "0(?:444|644)")
     cfg = json.loads(core_config)
+    if not isinstance(cfg, dict) or (cfg.get("state_dir"), cfg.get("witness_dir")) != ("/var/lib/psios", "/var/lib/psios.witness"):
+        raise ValueError("offline upgrade requires the native state and witness locations")
     validate_persisted_network(work, state, prior)
     if "ssh_console" in prior:
         validate_persisted_ssh(work, state)
-    if "core_limits" in prior:
+    separate_core = "core_service_identity" in prior
+    if "core_limits" in prior or separate_core:
         inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)").split(b"\n")
-        if inittab.count(LIMITED_SERVICE.encode()) != 1:
-            raise ValueError("invalid persisted Core service launcher for resource limits")
+        daemon = LIMITED_SERVICE if "core_limits" in prior else SEPARATE_CORE_SERVICE
+        if inittab.count(daemon.encode()) != 1:
+            raise ValueError("invalid persisted Core service launcher")
+    if separate_core:
+        if cfg.get("socket") != "/run/psios/api.sock" or any(cfg.get(name) != value for name, value in SEPARATE_OWNER_CONFIG.items()):
+            raise ValueError("invalid persisted Core and owner identity configuration")
+        for name, (mode, entry) in SEPARATE_CORE_ACCOUNT.items():
+            file = read_root_file(work, state, "/etc/" + name, 64 * 1024, mode)
+            if file.splitlines().count(entry.encode()) != 1:
+                raise ValueError("invalid persisted Core service account")
     state.unlink()
-    if not isinstance(cfg, dict) or (cfg.get("state_dir"), cfg.get("witness_dir")) != ("/var/lib/psios", "/var/lib/psios.witness"):
-        raise ValueError("offline upgrade requires the native state and witness locations")
     replayed = [part for part, replay in ((2, replayed_state), (3, replayed_home)) if replay]
     return digest, replayed, core_config
 
@@ -997,7 +1035,7 @@ def copy_budget_mib(value):
     return mib
 
 
-def verify_authority(work, disk, core_config, max_copy_mib):
+def verify_authority(work, disk, core_config, max_copy_mib, *, separate_core_owner=False):
     core = work / "bin" / "psiosd"
     config = work / "persisted-core.json"
     with config.open("xb") as file:
@@ -1006,7 +1044,7 @@ def verify_authority(work, disk, core_config, max_copy_mib):
     report = json.loads(subprocess.check_output([
         sys.executable, HERE.parent / "rescue" / "inspect.py", disk,
         "--iso", work / "base.iso", "--core", core, "--core-sha256", sha256(core),
-        "--partition", "2", "--state", "/psios", "--uid", "1000",
+        "--partition", "2", "--state", "/psios", "--uid", str(SEPARATE_CORE_UID if separate_core_owner else 1000),
         "--migration-config", config, "--max-copy-mib", str(max_copy_mib),
     ], timeout=210))
     copied = report["copied_bytes"]
@@ -1065,7 +1103,8 @@ def finish_disk(work, disk, output, *, signing, upgrade, tools):
         "efi_application_sha256": sha256(efi), "installed_initramfs_sha256": sha256(work / "initrd"),
         "initial_image_sha256": sha256(disk),
     }
-    for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes"):
+    for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes",
+                 "core_service_identity"):
         if name in manifest:
             receipt[name] = manifest[name]
     if "boot_mode" in manifest:
@@ -1131,10 +1170,12 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         (trial_work / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(candidate_work / name, trial_work / name)
     instance, home_id = prior["state_uuid"], prior["home_uuid"]
+    separate_core_owner = "core_service_identity" in prior
     for directory, mode in ((candidate_work, None), (trial_work, trial)):
         assemble_ramfs(directory, args, base, instance, home_id, layout, signing, network_profile,
                        core_limits=core_limits, trial=mode, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                       require_secure_boot=signing is not None and mode is None, tools=tools)
+                       require_secure_boot=signing is not None and mode is None,
+                       separate_core_owner=separate_core_owner, tools=tools)
     candidate_manifest = json.loads((candidate_work / "psios-deployment.json").read_bytes())
     trial_manifest = json.loads((trial_work / "psios-deployment.json").read_bytes())
     del trial_manifest["boot_mode"], trial_manifest["trial_disk_uuid"]
@@ -1148,7 +1189,8 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     if trial_manifest != candidate_manifest:
         raise ValueError("trial and candidate boot inputs disagree")
 
-    authority = verify_authority(candidate_work, candidate_disk, configuration, args.max_copy_mib)
+    authority = verify_authority(candidate_work, candidate_disk, configuration, args.max_copy_mib,
+                                 separate_core_owner=separate_core_owner)
     upgrade = {"previous_image_sha256": source_digest, "previous_source_commit": prior["source_commit"],
                "normalized_source_sha256": normalized, "verified_authority": authority,
                "replayed_ext4_partitions": replayed}
@@ -1174,6 +1216,7 @@ def build(args):
         wired_driver = args.wired_driver
         ssh_enabled = args.ssh_authorized_key is not None
         core_limits = args.core_limits
+        separate_core_owner = getattr(args, "separate_core_owner", False)
         signing = None
         tools = boot_media.BootTools()
         if args.secure_boot_key:
@@ -1185,6 +1228,7 @@ def build(args):
             network_profile = prior.get("network_profile")
             wired_driver = prior.get("wired_driver")
             ssh_enabled = "ssh_console" in prior
+            separate_core_owner = "core_service_identity" in prior
             if prior.get("secure_boot") and (signing is None or
                     signing.certificate_sha256 != prior["secure_boot"]["certificate_sha256"]):
                 raise ValueError("a Secure Boot upgrade requires the existing signing certificate")
@@ -1198,7 +1242,8 @@ def build(args):
                             MIN_HOME_MIB if args.home_mib is None else args.home_mib)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
         ramfs(work, args, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
-              trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools)
+              trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+              separate_core_owner=separate_core_owner, tools=tools)
         if not prior:
             new_disk(work, disk, args, instance, home_id, layout)
         disk.chmod(0o600)
@@ -1207,7 +1252,8 @@ def build(args):
             upgrade = {
                 "previous_image_sha256": source_digest,
                 "previous_source_commit": prior["source_commit"],
-                "verified_authority": verify_authority(work, disk, core_config, args.max_copy_mib),
+                "verified_authority": verify_authority(work, disk, core_config, args.max_copy_mib,
+                                                       separate_core_owner=separate_core_owner),
                 "replayed_ext4_partitions": replayed,
             }
         receipt = finish_disk(work, disk, output, signing=signing, upgrade=upgrade, tools=tools)
@@ -1236,6 +1282,7 @@ def main():
     parser.add_argument("--hostname", help="single DNS-label hostname for a new disk")
     parser.add_argument("--timezone", help="IANA time zone for a new disk (default UTC)")
     parser.add_argument("--trial-boot", action="store_true", help="create an isolated non-activating EFI upgrade candidate")
+    parser.add_argument("--separate-core-owner", action="store_true", help="give Core a separate Linux service UID on a new disk")
     parser.add_argument("--max-copy-mib", type=copy_budget_mib,
                         help="authority database and journals to copy during upgrade (default 64 MiB)")
     parser.add_argument("--root-console-hash", type=Path, help="optional private hash for local system administration; default locks root")
@@ -1311,6 +1358,8 @@ def main():
         parser.error("upgrade requires --previous-receipt and preserves console credentials and network configuration")
     if args.upgrade_from and (args.state_mib is not None or args.home_mib is not None):
         parser.error("upgrade preserves the partition sizes from its previous build receipt")
+    if args.upgrade_from and args.separate_core_owner:
+        parser.error("upgrade preserves the Core service identity from its previous build receipt")
     if args.console_hash and args.previous_receipt:
         parser.error("--previous-receipt requires --upgrade-from")
     if args.trial_boot and not args.upgrade_from:

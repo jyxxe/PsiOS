@@ -35,6 +35,8 @@ pub struct Config {
     pub socket: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_peer_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_client: Option<OwnerClientConfig>,
     #[serde(default = "default_queue")]
     pub queue_limit: u32,
     #[serde(default)]
@@ -78,6 +80,14 @@ pub struct Config {
     #[serde(default = "default_backup_capture_timeout_seconds")]
     pub backup_capture_timeout_seconds: u32,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerClientConfig {
+    pub service_uid: u32,
+    pub credential_file: PathBuf,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthorityReserve {
@@ -254,6 +264,7 @@ impl Config {
             witness_dir: witness.into(),
             socket: path.join("api.sock"),
             owner_peer_uid: None,
+            owner_client: None,
             queue_limit: default_queue(),
             principal_queue_limit: None,
             read_result_bytes_per_principal: None,
@@ -324,13 +335,34 @@ impl Config {
                 "InvalidArgument",
                 "owner peer UID cannot be an invalid or overflow UID",
             )?;
+            if let Some(client) = &self.owner_client {
+                require(
+                    client.service_uid != uid
+                        && client.service_uid != u32::MAX
+                        && client.service_uid != overflow,
+                    "InvalidArgument",
+                    "owner client requires a separate valid service UID",
+                )?;
+            }
+        } else {
+            require(
+                self.owner_client.is_none(),
+                "InvalidArgument",
+                "owner client settings require an explicit owner peer UID",
+            )?;
         }
         for p in [
             &self.state_dir,
             &self.witness_dir,
             &self.socket,
             &self.docker_socket,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            self.owner_client
+                .iter()
+                .map(|client| &client.credential_file),
+        ) {
             require(
                 p.is_absolute()
                     && p.components().all(|c| {
@@ -349,6 +381,14 @@ impl Config {
                 && !self.witness_dir.starts_with(&self.state_dir),
             "InvalidArgument",
             "witness must be outside state directory",
+        )?;
+        require(
+            self.owner_client.as_ref().is_none_or(|client| {
+                !client.credential_file.starts_with(&self.state_dir)
+                    && !client.credential_file.starts_with(&self.witness_dir)
+            }),
+            "InvalidArgument",
+            "owner client credential must be outside the service state and witness",
         )?;
         let mut units = std::collections::HashSet::new();
         require(

@@ -42,7 +42,8 @@ def install_fixture(console):
                 f"mkdir -m 755 {FIXTURE}; mkdir -m 700 {FIXTURE}/private; "
                 f"mkdir -m 750 {FIXTURE}/socket; chown {SERVICE}:psios {FIXTURE}/private {FIXTURE}/socket")
     config = {"state_dir": f"{FIXTURE}/private/state", "witness_dir": f"{FIXTURE}/private/witness",
-              "socket": f"{FIXTURE}/socket/api.sock", "owner_peer_uid": 1000}
+              "socket": f"{FIXTURE}/socket/api.sock", "owner_peer_uid": 1000,
+              "owner_client": {"service_uid": SERVICE_UID, "credential_file": f"{FIXTURE}/owner.token"}}
     data = shlex.quote(json.dumps(config, separators=(",", ":")))
     console.run(f"umask 022; printf '%s' {data} >{CONFIG}; chmod 0664 {CONFIG}")
     initialize = as_user(SERVICE, f"psiosd --config {CONFIG} init")
@@ -87,6 +88,7 @@ def exercise(args, work):
 
         report = json.loads(console.run(client("psios", "owner", "whoami")))
         assert report["principal_id"] == "local-owner" and report["authority_id"] != stock_authority
+        assert json.loads(console.run(as_user("psios", f"psiosctl --config {CONFIG} whoami"))) == report
         verify_denial(console, client(SERVICE, "service", "whoami"), "PermissionDenied")
         verify_denial(console, client(OUTSIDER, "outsider", "whoami"), "PermissionDenied")
         verify_denial(console, client("psios", "owner", "whoami", service_uid=1000), "UID")

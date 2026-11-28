@@ -179,11 +179,11 @@ def password(work, name):
     return secret, path
 
 
-def check_state(c):
+def check_state(c, *, core_uid=1000):
     uid = c.run("id -u")
     assert uid == "1000", uid
     assert c.run(". /etc/os-release; echo \"$ID\"") == "psios"
-    assert c.run("awk '/^Uid:/ {print $2}' /proc/$(pidof psiosd)/status") == "1000"
+    assert c.run("awk '/^Uid:/ {print $2}' /proc/$(pidof psiosd)/status") == str(core_uid)
     c.run("test -d /sys/firmware/efi && test -d /sys/class/net/lo || exit 1; "
           "for net in /sys/class/net/*; do test ! -e \"$net/device\" || exit 1; done")
     who = json.loads(c.run("psiosctl whoami"))

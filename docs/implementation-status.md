@@ -66,6 +66,7 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 ## 原生安装与停机更新
 
 - 原生盘在生产引导启动服务前应用 `/etc/hostname`，制作新盘时可设置，停机升级保留。真实 OVMF 联合验收核对持久文件及内核主机名。旧官方盘升级后应用原配置，管理员修改后重启生效，含 NUL 的配置在登录前触发救援。[主机配置](native-disk.md) · [联合验收](../tests/native_combined_core.py)
+- 本机 root 可轮换原生控制台 `psios` 密码。真实 OVMF 验证旧密码被拒绝、新密码在当前引导和断电后均可登录，停机升级保留新凭据、原节点和 Task。[凭据轮换验收](../tests/native_console_password.py)
 - 生产引导持久化标准 Linux `/etc/machine-id`。真实来宾验证了同源克隆区分、准备中断恢复、断电后保留和无效 ID 的救援拒绝。正式旧盘升级补建 ID，下一代升级沿用该值。[原生机器标识](native-disk.md) · [来宾验收](../tests/native_disk.py)
 - 便携归档中的安装器核验新盘构建回执和镜像，按强制身份与精确审批写入空白整盘。实际 Linux loop 块设备已验证分区先于 GPT 发布、中断对账和禁止重复写入。隔离 Linux 来宾已验证 Virtio 与 PCIe NVMe 的设备身份、拒绝不匹配的批准、全盘回读和两次 OVMF 启动后保留同一 Task。引导时也验证了混接情况下对重复部署和分属两盘的文件系统拒绝挂载。物理安装和跨宿主启动对账仍待验收。[原生安装说明](native-disk.md#安装到空白块设备) · [隔离来宾验收](../tests/native_install_virtio.py) · [混盘验收](../tests/native_storage.py)
 - 按构建回执匹配的原生盘已在 Virtio、NVMe、SATA AHCI 上完成 OVMF 引导，核对同一 Node、Task 和主目录。混接控制器时拒绝重复数据或状态、主目录分属两盘的部署。隔离试启动与正式启动使用明确的固件引导优先级。[原生存储验收](../tests/native_storage.py) · [隔离更新验收](../tests/native_staged_update.py)

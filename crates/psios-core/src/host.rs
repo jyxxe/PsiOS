@@ -302,6 +302,12 @@ impl Action {
                     "invalid volume file revision",
                 )?;
                 require(
+                    f.expected_file_revision.is_none()
+                        || psios_api::valid_volume_edit_text(&f.content),
+                    "InvalidArgument",
+                    "conditional volume writes require bounded UTF-8 text",
+                )?;
+                require(
                     f.content.len() <= 64 * 1024,
                     "QuotaExceeded",
                     "file import exceeds 64 KiB",

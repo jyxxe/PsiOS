@@ -1412,7 +1412,7 @@ pub fn perform(w: &Work) -> Result<Value> {
             let digest = || json!({"name":f.name,"digest":sha256(f.content.as_bytes())});
             if let Some(expected) = &f.expected_file_revision {
                 let directory = file_integrity::volume_root(&w.cfg, &w.target)?;
-                files::require_revision(&directory, &f.name, expected)?;
+                files::require_editable_revision(&directory, &f.name, expected)?;
                 w.cfg.check_managed_space(
                     &directory,
                     std::iter::once(f.content.len() as u64),
@@ -1423,7 +1423,7 @@ pub fn perform(w: &Work) -> Result<Value> {
                 replace_checked(&path, f.content.as_bytes(), || {
                     let current = file_integrity::volume_root(&w.cfg, &w.target)
                         .map_err(|_| err("Conflict", "previewed volume is no longer accessible"))?;
-                    files::require_revision(&current, &f.name, expected)
+                    files::require_revision(&current, &f.name, expected).map(|_| ())
                 })
                 .map_err(|error| {
                     if error.0.code == "Conflict" {

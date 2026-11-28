@@ -10,6 +10,15 @@ pub const MAX_VOLUME_FILE_READ_CHUNK_BYTES: usize = 96 * 1024;
 pub const MAX_VOLUME_FILE_READ_BYTES: usize = 4 * MAX_VOLUME_FILE_READ_CHUNK_BYTES;
 const MAX_CHUNK_RECORD_BYTES: usize = MAX_VOLUME_FILE_READ_CHUNK_BYTES.div_ceil(3) * 4 + 16 * 1024;
 
+/// Test whether a string fits the lossless small-file editing profile.
+pub fn valid_volume_edit_text(text: &str) -> bool {
+    text.len() <= crate::MAX_VOLUME_FILE_CHUNK
+        && !text.starts_with('\u{feff}')
+        && text
+            .chars()
+            .all(|value| !value.is_control() || matches!(value, '\t' | '\n'))
+}
+
 #[derive(Deserialize)]
 struct Chunk {
     path: String,

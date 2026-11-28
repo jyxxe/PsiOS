@@ -276,7 +276,8 @@ class ShellTests(unittest.TestCase):
         token = pair["token"]
         for invalid in (dict(write, id="other-volume"), dict(write, key="not-a-uuid"),
                         dict(write, name="documents/nested.txt"), dict(write, content="\r"),
-                        dict(write, content="字" * 2049), dict(write, file_revision="different")):
+                        dict(write, content="字" * 2049), dict(write, file_revision="different"),
+                        dict(write, content="\ufeffnew")):
             self.error(editor, 400, "InvalidArgument", endpoint, data=invalid, token=token)
         status, _, receipt = editor.http(endpoint, write, token)
         self.assertEqual(status, 202, receipt)
@@ -322,6 +323,33 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(result["conditions"][0]["type"], "Conflict", result)
         self.assertEqual((root / name).read_bytes(), b"x")
         self.assertEqual(shell.http("/api/volume-edit", edit, token)[2], receipt)
+
+    def test_volume_edit_rejects_existing_files_outside_the_text_profile(self):
+        node = self.node
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        token = shell.pair()["token"]
+        version = node.get(binding[0])["reference"]["version"]
+        for name, contents in (("binary", b"\xff"), ("large", b"z" * 6145),
+                               ("carriage-return", b"line\r\n"), ("bom", b"\xef\xbb\xbftext")):
+            with self.subTest(name=name):
+                file = root / name
+                file.write_bytes(contents)
+                request = {"key": key(), "path": name, "volume_version": version}
+                status, _, observed = shell.http("/api/volume-preview", request, token)
+                self.assertEqual(status, 200, observed)
+                edit = {"key": str(uuid.uuid4()), "name": name, "volume_version": version,
+                        "file_revision": observed["file_revision"], "content": "short text"}
+                status, _, receipt = shell.http("/api/volume-edit", edit, token)
+                self.assertEqual(status, 202, receipt)
+                task = receipt["task_id"]
+                self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+                node.approve(task)
+                result = node.wait(task)
+                self.assertEqual(result["lifecycle"], "Failed", result)
+                self.assertEqual(result["conditions"][0]["type"], "UnsupportedCapability", result)
+                self.assertEqual(file.read_bytes(), contents)
+                self.assertEqual(node.get(binding[0])["reference"]["version"], version)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):

@@ -30,7 +30,9 @@ pub use model::*;
 pub use project::*;
 pub use retention::*;
 pub use schedule::ScheduleRenewalRequest;
-pub use volume_file::{MAX_VOLUME_FILE_READ_BYTES, MAX_VOLUME_FILE_READ_CHUNK_BYTES};
+pub use volume_file::{
+    MAX_VOLUME_FILE_READ_BYTES, MAX_VOLUME_FILE_READ_CHUNK_BYTES, valid_volume_edit_text,
+};
 mod secret;
 pub use secret::MAX_SECRET_BYTES;
 pub use work_admission::*;

@@ -261,14 +261,41 @@ fn revision(path: &str, m: &fs::Metadata) -> String {
     ])))
 }
 
-pub(super) fn require_revision(root: &File, path: &str, expected: &str) -> Result<()> {
-    let metadata = child(root, path, OFlags::PATH)
-        .and_then(|entry| Ok(entry.metadata()?))
-        .map_err(|_| err("Conflict", "previewed volume file is no longer accessible"))?;
+pub(super) fn require_revision(
+    root: &File,
+    path: &str,
+    expected: &str,
+) -> Result<(File, fs::Metadata)> {
+    let unavailable = || err("Conflict", "previewed volume file is no longer accessible");
+    let entry = child(root, path, OFlags::PATH).map_err(|_| unavailable())?;
+    let metadata = entry.metadata().map_err(|_| unavailable())?;
     require(
         regular(&metadata).is_ok() && revision(path, &metadata) == expected,
         "Conflict",
         "volume file revision changed",
+    )?;
+    Ok((entry, metadata))
+}
+
+pub(super) fn require_editable_revision(root: &File, path: &str, expected: &str) -> Result<()> {
+    let (entry, before) = require_revision(root, path, expected)?;
+    let limit = psios_api::MAX_VOLUME_FILE_CHUNK as u64;
+    let invalid = "existing volume file is outside the editable text profile";
+    require(before.len() <= limit, "UnsupportedCapability", invalid)?;
+    let revision = file_integrity::Revision::from(&before);
+    let file = file_integrity::open_pinned_entry(&entry, &revision)
+        .map_err(|_| err("Conflict", "volume file changed before text verification"))?;
+    let mut contents = Vec::new();
+    (&file).take(limit + 1).read_to_end(&mut contents)?;
+    require(
+        same_source(&before, &file.metadata()?),
+        "Conflict",
+        "volume file changed during text verification",
+    )?;
+    require(
+        std::str::from_utf8(&contents).is_ok_and(psios_api::valid_volume_edit_text),
+        "UnsupportedCapability",
+        invalid,
     )
 }
 

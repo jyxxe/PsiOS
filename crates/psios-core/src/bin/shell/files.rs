@@ -1,6 +1,7 @@
 use psios_api::{
     ApiError, ApiResult, Client, LocalReadBinding, MAX_VOLUME_FILE_READ_BYTES, ResourceRef,
     VOLUME_FILES_RESULT_BYTES, VolumeFileChunkQuery, VolumeFilesQuery, parse,
+    valid_volume_edit_text,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,11 +51,7 @@ impl Edit {
     pub(super) fn valid(&self) -> bool {
         uuid::Uuid::parse_str(&self.key).is_ok_and(|id| !id.is_nil() && id.to_string() == self.key)
             && VolumeFileChunkQuery::valid_file_revision(&self.file_revision)
-            && self.content.len() <= 6 * 1024
-            && self
-                .content
-                .chars()
-                .all(|value| !value.is_control() || matches!(value, '\t' | '\n'))
+            && valid_volume_edit_text(&self.content)
     }
 
     pub(super) fn submit(

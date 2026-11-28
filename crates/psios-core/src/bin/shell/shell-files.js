@@ -34,7 +34,8 @@ export function filesView(request, byId, element, message, downloadFile, openTas
   let acceptedTask = null;
 
   function editableText(text) {
-    return !/\p{Cc}/u.test(text.replace(/[\t\n]/g, "")) && new TextEncoder().encode(text).length <= 6 * 1024;
+    return !text.startsWith("\uFEFF") && !/\p{Cc}/u.test(text.replace(/[\t\n]/g, "")) &&
+      new TextEncoder().encode(text).length <= 6 * 1024;
   }
 
   function clearEditor() {

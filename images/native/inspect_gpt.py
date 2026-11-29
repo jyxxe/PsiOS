@@ -32,7 +32,8 @@ def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expect
     if disk_id.int == 0:
         return {"status": "Invalid", "reason": "missing GPT disk GUID"}
     actual = {"disk_uuid": str(disk_id), "partition_table_sha256": hashlib.sha256(entries).hexdigest()}
-    return {"status": "Matched" if actual == expected else "Mismatch", **actual}
+    return {"status": "Matched" if actual == expected else "Mismatch",
+            **actual, "first_usable_lba": first}
 
 
 def revision(info):
@@ -45,7 +46,8 @@ def inspect_gpt(disk, layout, expected):
     valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
     primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
     backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
-    matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
+    matched = (valid_mbr and primary["status"] == backup["status"] == "Matched"
+               and primary["first_usable_lba"] == backup["first_usable_lba"])
     return {
         "format": 1, "status": "Matched" if matched else "RecoveryRequired",
         "size_bytes": layout.disk_bytes, "expected": expected,

@@ -103,10 +103,10 @@ with os.fdopen(os.open(device, os.O_RDWR | os.O_NOFOLLOW), "rb+", buffering=0) a
     assert len(original) == 1
 
     def collect_and_change(*args):
-        report = collect(*args)
-        assert report["status"] == "Matched", report
         assert os.pwrite(writer.fileno(), bytes([original[0] ^ 1]), position) == 1
         os.fsync(writer.fileno())
+        report = collect(*args)
+        assert report["status"] == "Matched", report
         return report
 
     inspect_gpt.inspect_gpt = collect_and_change

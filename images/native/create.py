@@ -826,8 +826,8 @@ def parse_receipt(raw):
     return prior, layout, limits
 
 
-def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable):
-    disk.seek(header_lba * SECTOR_BYTES)
+def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable, *, first_buffer_lba=0):
+    disk.seek((header_lba - first_buffer_lba) * SECTOR_BYTES)
     sector = disk.read(SECTOR_BYTES)
     if len(sector) != SECTOR_BYTES:
         raise ValueError("incomplete GPT header")
@@ -844,7 +844,7 @@ def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable):
     boundary = (first if header_lba == 1 else header_lba) * SECTOR_BYTES
     if entry_size < 128 or offset + table_bytes > boundary:
         raise ValueError("relocated GPT table exceeds its reserved area")
-    disk.seek(offset)
+    disk.seek(offset - first_buffer_lba * SECTOR_BYTES)
     partitions = disk.read(table_bytes)
     if len(partitions) != table_bytes or binascii.crc32(partitions) != entries_checksum:
         raise ValueError("invalid GPT table checksum")

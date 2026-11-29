@@ -2,6 +2,7 @@
 """Diagnose the two GPT copies of a stopped native PsiOS disk."""
 import argparse
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,9 @@ from install_source import RECEIPT_LIMIT, digest_field
 from install_target import open_target, read_target
 
 
-def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expected):
+def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expected, *, first_buffer_lba=0):
     sector_bytes = create.SECTOR_BYTES
-    disk.seek(header_lba * sector_bytes)
+    disk.seek((header_lba - first_buffer_lba) * sector_bytes)
     header = disk.read(sector_bytes)
     if len(header) != sector_bytes:
         return {"status": "Invalid", "reason": "incomplete GPT header"}
@@ -26,7 +27,8 @@ def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expect
         return {"status": "Invalid", "reason": "unsupported native GPT entry size"}
     try:
         identity, _, _, entries = create.read_gpt_copy(
-            disk, header_lba, alternate_lba, entries_lba, (first, final_lba - 33))
+            disk, header_lba, alternate_lba, entries_lba, (first, final_lba - 33),
+            first_buffer_lba=first_buffer_lba)
     except ValueError as error:
         return {"status": "Invalid", "reason": str(error)}
     disk_id = uuid.UUID(bytes_le=identity)
@@ -40,11 +42,13 @@ def revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect_gpt(disk, layout, expected):
+def inspect_gpt(regions, layout, expected):
     final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
-    valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
-    primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
-    backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
+    primary_bytes, backup_bytes = regions
+    valid_mbr = create.valid_protective_mbr(primary_bytes[:create.SECTOR_BYTES], final_lba)
+    primary = observe_copy(BytesIO(primary_bytes), 1, final_lba, 2, final_lba, expected)
+    backup = observe_copy(BytesIO(backup_bytes), final_lba, 1, final_lba - 32, final_lba, expected,
+                          first_buffer_lba=final_lba - 32)
     matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
     return {
         "format": 1, "status": "Matched" if matched else "RecoveryRequired",
@@ -59,7 +63,7 @@ def read_gpt_regions(fd, size):
     first, last = 34 * sector, 33 * sector
     regions = os.pread(fd, first, 0), os.pread(fd, last, size - last)
     if len(regions[0]) != first or len(regions[1]) != last:
-        raise ValueError("incomplete block device GPT read")
+        raise ValueError("incomplete native GPT read")
     return regions
 
 
@@ -79,8 +83,7 @@ def inspect(image, receipt_path, expected_receipt, *, block_device=False):
             identity = read_target(fd, image, allow_loop=False, require_writable=False)
             layout = layout.for_source(identity["size_bytes"])
             before = read_gpt_regions(fd, layout.disk_bytes)
-            with os.fdopen(os.dup(fd), "rb") as disk:
-                report = inspect_gpt(disk, layout, expected)
+            report = inspect_gpt(before, layout, expected)
             if read_gpt_regions(fd, layout.disk_bytes) != before:
                 raise ValueError("block device GPT bytes changed during native inspection")
             if read_target(fd, image, allow_loop=False, require_writable=False) != identity:
@@ -89,7 +92,8 @@ def inspect(image, receipt_path, expected_receipt, *, block_device=False):
 
     with create.boot_media.regular_file(image) as disk:
         opened = os.fstat(disk.fileno())
-        report = inspect_gpt(disk, layout.for_source(opened.st_size), expected)
+        layout = layout.for_source(opened.st_size)
+        report = inspect_gpt(read_gpt_regions(disk.fileno(), layout.disk_bytes), layout, expected)
         if (revision(os.fstat(disk.fileno())) != revision(opened)
                 or revision(image.lstat()) != revision(opened)):
             raise ValueError("raw image changed during native GPT inspection")

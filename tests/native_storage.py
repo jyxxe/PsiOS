@@ -50,8 +50,8 @@ def exercise(args, work):
                    stdout=subprocess.DEVNULL, check=True, timeout=150)
     extra = work / "unrelated.raw"
     with extra.open("xb") as handle:
-        handle.write(b"unrelated persistent data\n")
         handle.truncate(installed.stat().st_size)
+    subprocess.run(["mkfs.ext4", "-q", "-F", extra], check=True)
     extra_digest = sha(extra)
     with boot(work, installed, extra_disk=extra) as c:
         try:
@@ -75,6 +75,12 @@ def exercise(args, work):
             "unshare -m sh -ec 'mount --make-rprivate /; mount -t tmpfs -o size=64k tmpfs /sys; "
             "psiosctl --token-file /run/missing-native-token native-status'"))
         assert absent_sysfs["storage"]["backing_disk"] == {"status": "Unavailable"}
+        peer = "vdb" if state == "/dev/vda2" else "vda"
+        mismatch = json.loads(c.run(
+            "unshare -m sh -ec 'mount --make-rprivate /; umount /mnt/psios-homes; "
+            f"mount -t ext4 -o ro,noload /dev/{peer} /mnt/psios-homes; "
+            "psiosctl --token-file /run/missing-native-token native-status'"))
+        assert mismatch["storage"]["backing_disk"] == {"status": "Mismatch"}
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(installed)

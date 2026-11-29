@@ -494,7 +494,10 @@ fn native_partition(tree: &BlockTree, identity: &str, expected: u64) -> Result<(
         "mounted partition device number changed",
     )?;
     require(
-        number(&directory, "partition")? == expected,
+        optional(&directory, "partition")?
+            .as_deref()
+            .and_then(decimal::<u64>)
+            == Some(expected),
         "PreconditionFailed",
         "unexpected native partition number",
     )?;

@@ -314,6 +314,13 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert no_gpt.returncode == 1 and json.loads(no_gpt.stdout)["status"] == "RecoveryRequired"
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
+    remote(run, "sudo", "-n", "blockdev", "--setro", evidence["path"])
+    try:
+        protected = install(BAD_OPERATION, "plan", *plan_options, evidence["path"], check=False)
+        assert protected.returncode == 1 and "installation target is read-only" in protected.stderr
+        remote(run, "sudo", "-n", "test", "!", "-e", BAD_OPERATION / "operation.json")
+    finally:
+        remote(run, "sudo", "-n", "blockdev", "--setrw", evidence["path"])
     bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
     bad_identity = "registered NAA WWID" if bus == "ahci" else "stable printable serial"
     assert bad.returncode == 1 and bad_identity in bad.stderr, bad.stderr

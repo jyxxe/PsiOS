@@ -78,7 +78,7 @@ struct Options {
 
 fn parse_tool(name: &str) -> Result<LocalReadTool, &'static str> {
     serde_json::from_value(json!(name)).map_err(
-        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci node.usb or node.kernel_modules",
+        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci, node.usb or node.kernel_modules",
     )
 }
 

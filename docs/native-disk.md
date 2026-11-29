@@ -31,6 +31,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 `psiosctl native-status` 在本机控制台从当前 Linux 启动读取诊断，无需 Core 套接字或令牌。输出包含启动 ID、内核版本、单调经过时间、部署清单摘要、清单中预期的卷 UUID，以及当前命名空间中实际挂载的状态分区和主目录。可将 `deployment_manifest_sha256` 的十六进制部分与安装回执比对。`core_socket` 记录套接字路径的观测结果。需核验 Core 是否响应时，再运行 `psiosctl whoami`。`secure_boot_required` 表示部署清单要求的固件策略。固件签名执行情况由独立的启动验收核验。[原生诊断与重启验收](../tests/native_disk.py)
 
+`clock.realtime_utc` 报告 Linux 实时时钟的 Unix 秒和纳秒，与本次启动经过的 `boottime_ms` 一同供排查。`clock.kernel_discipline` 报告内核校时状态、未同步标志和微秒误差。内核读数不可用时，校时状态报告 `Unavailable`。这些字段记录当前内核读数。证书、租约和授权继续各自核验时间。
+
 `core_endpoint` 将部署清单中的账户布局和 Linux 当前显示的套接字属性并列报告。`Observed` 表示 UID、GID 和权限符合预期，`Absent` 表示运行目录有效且套接字缺失，`Invalid` 表示类型、目录归属或权限有偏差。采样不可读或文件在采样期间切换时报告 `Unavailable`，其他账户布局报告 `Unsupported`。本机读数直接取自 Linux 文件元数据，离线可用。[原生端点验收](../tests/native_disk.py)
 
 `storage.system_root` 报告 `/` 的实际挂载 ID、设备号、文件系统类型和挂载标志。使用有界 tmpfs 的系统根时，`capacity` 还报告总量、可用字节和 inode。旧盘的 initramfs 根仍报告实际挂载身份，容量为 `null`。

@@ -385,8 +385,23 @@ def check_temporary_storage(c):
     c.run("rm -rf /tmp/psios-inodes && printf 'volatile\\n' > /tmp/psios-scratch-marker")
 
 
+def sample_native_status(c, command):
+    before, *result, after = c.run(f"date -u +%s; {command}; date -u +%s").splitlines()
+    status = json.loads("\n".join(result))
+    clock = status["clock"]
+    realtime = clock["realtime_utc"]
+    assert int(before) <= realtime["unix_seconds"] <= int(after), clock
+    assert 0 <= realtime["nanoseconds"] < 1_000_000_000, clock
+    discipline = clock["kernel_discipline"]
+    assert discipline["status"] == "Observed", clock
+    assert type(discipline["unsynchronized"]) is bool, clock
+    assert all(type(discipline[name]) is int and discipline[name] >= 0
+               for name in ("max_error_us", "estimated_error_us")), clock
+    return status
+
+
 def check_native_status(c, deployment, manifest):
-    status = json.loads(c.run("psiosctl native-status"))
+    status = sample_native_status(c, "psiosctl native-status")
     assert status["boot_id"] == c.run("cat /proc/sys/kernel/random/boot_id")
     assert status["kernel_release"] == c.run("uname -r")
     assert status["boottime_ms"] > 0 and status["firmware"] == "UEFI", status
@@ -425,14 +440,15 @@ def check_native_status(c, deployment, manifest):
 
 
 def check_offline_native_status(c, native):
-    offline = json.loads(c.run(
+    offline = sample_native_status(c,
         "set -eu; socket=/run/psios/api.sock; mv \"$socket\" \"$socket.held\"; "
         "trap 'mv \"$socket.held\" \"$socket\"' EXIT; "
-        "psiosctl --token-file /run/missing-credential native-status"))
+        "psiosctl --token-file /run/missing-credential native-status")
     assert offline.pop("core_socket") == "Absent", offline
     assert offline.pop("core_endpoint") == {"profile": "Default", "status": "Absent",
                                              "expected": native["core_endpoint"]["expected"]}, offline
     assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
+    offline.pop("clock")
     for kind, mount in offline["storage"].items():
         observed = mount.pop("capacity")
         initial = native["storage"][kind].pop("capacity")
@@ -442,7 +458,7 @@ def check_offline_native_status(c, native):
         assert observed["total_bytes"] == initial["total_bytes"], observed
         assert observed["total_inodes"] == initial["total_inodes"], observed
     assert offline == {key: value for key, value in native.items()
-                       if key not in ("core_socket", "core_endpoint", "boottime_ms")}
+                       if key not in ("core_socket", "core_endpoint", "boottime_ms", "clock")}
     invalid = json.loads(c.run("set -eu; socket=/run/psios/api.sock; chmod 0666 \"$socket\"; "
                                "trap 'chmod 0660 \"$socket\"' EXIT; psiosctl native-status"))
     assert invalid["core_socket"] == "Present" and invalid["core_endpoint"]["status"] == "Invalid", invalid

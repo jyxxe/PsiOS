@@ -6,6 +6,7 @@ use crate::{
 };
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, fstatfs, open, openat, statat};
 use rustix::io::Errno;
+use rustix::time::{ClockId, clock_gettime};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -204,6 +205,37 @@ fn core_resources(expected: Option<&Value>) -> Value {
     }
 }
 
+fn clock_evidence() -> Value {
+    let realtime = clock_gettime(ClockId::Realtime);
+    // Linux timex contains integer fields. Zero modes make adjtimex read-only.
+    let mut observation: libc::timex = unsafe { std::mem::zeroed() };
+    let state = unsafe { libc::adjtimex(&mut observation) };
+    let discipline = if state < 0 {
+        json!({"status": "Unavailable"})
+    } else {
+        let kernel_state = match state {
+            libc::TIME_OK => "Normal",
+            libc::TIME_INS => "LeapInsertionPending",
+            libc::TIME_DEL => "LeapDeletionPending",
+            libc::TIME_OOP => "LeapInProgress",
+            libc::TIME_WAIT => "LeapCompleted",
+            libc::TIME_ERROR => "ClockError",
+            _ => "Unknown",
+        };
+        json!({
+            "status": "Observed",
+            "state": kernel_state,
+            "unsynchronized": observation.status & libc::STA_UNSYNC != 0,
+            "max_error_us": u64::try_from(observation.maxerror).ok(),
+            "estimated_error_us": u64::try_from(observation.esterror).ok(),
+        })
+    };
+    json!({
+        "realtime_utc": {"unix_seconds": realtime.tv_sec, "nanoseconds": realtime.tv_nsec},
+        "kernel_discipline": discipline,
+    })
+}
+
 /// Observe the installed native boot in the caller's Linux namespace.
 pub fn native_status() -> Result<Value> {
     let (manifest, digest) = manifest(Path::new(MANIFEST))?;
@@ -215,6 +247,7 @@ pub fn native_status() -> Result<Value> {
         "boot_id": boot_id,
         "kernel_release": kernel,
         "boottime_ms": linux_clock::elapsed_millis()?,
+        "clock": clock_evidence(),
         "deployment_manifest_sha256": digest,
         "core_source_commit": manifest["core_source_commit"],
         "firmware": if Path::new("/sys/firmware/efi").is_dir() { "UEFI" } else { "Unavailable" },

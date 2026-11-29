@@ -1,5 +1,6 @@
 """The client follows the daemon's endpoint configuration and keeps explicit overrides."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,20 @@ from support import Node
 
 
 class CliPaths(unittest.TestCase):
+    def test_token_file_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            fifo = base / "token.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            result = subprocess.run(
+                [binaries / "psiosctl", "--socket", base / "absent.sock",
+                 "--token-file", fifo, "whoami"],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"expected a private credential file", result.stderr)
+
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")
         self.addCleanup(n.close)

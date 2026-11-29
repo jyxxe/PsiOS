@@ -351,6 +351,100 @@ pub(super) fn observe() -> Result<Value> {
     }))
 }
 
+#[derive(Serialize)]
+struct NativeCapacity {
+    total_bytes: u64,
+    free_bytes: u64,
+    available_bytes: u64,
+    total_inodes: u64,
+    free_inodes: u64,
+}
+
+fn native_capacity(directory: &rustix::fd::OwnedFd) -> Option<NativeCapacity> {
+    let stats = rustix::fs::fstatvfs(directory).ok()?;
+    Some(NativeCapacity {
+        total_bytes: stats.f_blocks.checked_mul(stats.f_frsize)?,
+        free_bytes: stats.f_bfree.checked_mul(stats.f_frsize)?,
+        available_bytes: stats.f_bavail.checked_mul(stats.f_frsize)?,
+        total_inodes: stats.f_files,
+        free_inodes: stats.f_ffree,
+    })
+}
+
+pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
+    use rustix::fs::{AtFlags, CWD, Mode, OFlags, Statx, StatxFlags, open, statx};
+
+    let thread = crate::linux_proc::thread(root)?;
+    let mounts = table(crate::linux_proc::file(&thread, "mountinfo")?)?;
+    let mut storage = serde_json::Map::new();
+    for (key, path) in [
+        ("state", "/var/lib"),
+        ("home", "/mnt/psios-homes"),
+        ("operator_home", "/home/psios"),
+    ] {
+        let mut matches = mounts
+            .iter()
+            .filter(|mount| matches!(&mount.mount_point, LinuxPath::Text(point) if point == path));
+        let mount = matches.next();
+        require(
+            matches.next().is_none(),
+            "Conflict",
+            "native storage mount is covered by another mount",
+        )?;
+        let Some(mount) = mount else {
+            storage.insert(key.into(), Value::Null);
+            continue;
+        };
+        let changed = || err("Conflict", "native storage mount is no longer visible");
+        let check_mount = |effective: Statx| -> Result<()> {
+            require(
+                effective.stx_mask & StatxFlags::MNT_ID.bits() != 0,
+                "UnsupportedCapability",
+                "kernel mount identity is unavailable",
+            )?;
+            require(
+                effective.stx_mnt_id == u64::from(mount.mount_id),
+                "Conflict",
+                "native storage mount is no longer visible",
+            )
+        };
+        let directory = open(
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| changed())?;
+        check_mount(
+            statx(&directory, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+                .map_err(|_| changed())?,
+        )?;
+        let capacity = (mount.filesystem_type == "ext4")
+            .then(|| native_capacity(&directory))
+            .flatten();
+        check_mount(
+            statx(
+                CWD,
+                path,
+                AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+                StatxFlags::MNT_ID,
+            )
+            .map_err(|_| changed())?,
+        )?;
+        storage.insert(
+            key.into(),
+            json!({
+                "mount_id": mount.mount_id,
+                "device": mount.device,
+                "filesystem": mount.filesystem_type,
+                "read_only": mount.read_only || mount.superblock_read_only,
+                "flags": mount.flags,
+                "capacity": capacity,
+            }),
+        );
+    }
+    Ok(Value::Object(storage))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

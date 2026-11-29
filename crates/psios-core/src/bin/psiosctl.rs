@@ -45,6 +45,8 @@ struct Opts {
 enum Cmd {
     Whoami,
     Capabilities,
+    /// Report native boot and mount evidence without contacting the Core daemon.
+    NativeStatus,
     /// Serve a paired PsiOS Shell on this machine.
     Shell {
         /// Allow the paired browser to cancel queued or approval-pending Tasks.
@@ -71,6 +73,9 @@ enum Cmd {
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
+        /// Let the paired browser submit application start and stop Tasks with this delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        application_actions_delegation: Option<String>,
     },
     Status {
         #[arg(long, default_value = "owner-delegation")]
@@ -254,6 +259,20 @@ enum Cmd {
         #[arg(default_value = "-")]
         file: String,
         #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        max_bytes: usize,
+    },
+    /// Write a verified file from an exact Volume revision to stdout.
+    VolumeRead {
+        /// Relative path within the authorized Volume.
+        path: String,
+        #[arg(long)]
+        volume: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        delegation: String,
+        /// Maximum file size in bytes. Supports up to 393216 bytes.
+        #[arg(long, default_value_t = 96 * 1024)]
         max_bytes: usize,
     },
     /// Stage, verify and publish a local file as an opaque Artifact.
@@ -945,10 +964,20 @@ fn model_worker(
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let o = Opts::parse();
-    if let Cmd::Validate { contract, file } = &o.cmd {
-        psios_api::contract(contract, &input(file)?)?;
-        println!("valid");
-        return Ok(());
+    match &o.cmd {
+        Cmd::Validate { contract, file } => {
+            psios_api::contract(contract, &input(file)?)?;
+            println!("valid");
+            return Ok(());
+        }
+        Cmd::NativeStatus => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&psios_core::native_status()?)?
+            );
+            return Ok(());
+        }
+        _ => {}
     }
     // A caller that supplies a standalone socket is independent of the installed site.
     let cfg = if o.socket.is_some() && o.config.is_none() && o.state.is_none() {
@@ -984,6 +1013,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             resolver_delegation,
+            application_actions_delegation,
         } => {
             return shell::run(
                 c,
@@ -1000,6 +1030,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             preview: files_preview,
                         }),
                     resolver_delegation,
+                    application_actions_delegation,
                 },
             );
         }
@@ -1383,6 +1414,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             std::io::stdout().write_all(&c.artifact_bytes(&reference, max_bytes)?)?;
             return Ok(());
         }
+        Cmd::VolumeRead {
+            path,
+            volume,
+            revision,
+            delegation,
+            max_bytes,
+        } => {
+            let bytes = c.volume_file_bytes(&volume, &revision, &path, &delegation, max_bytes)?;
+            std::io::stdout().write_all(&bytes)?;
+            return Ok(());
+        }
         Cmd::ArtifactUpload {
             source,
             key,
@@ -1556,7 +1598,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Agent { key, delegation } => c.execute_agent(&StatusProvider, &key, &delegation)?,
-        Cmd::Validate { .. } => unreachable!(),
+        Cmd::Validate { .. } | Cmd::NativeStatus => unreachable!(),
     };
     println!("{}", serde_json::to_string_pretty(&v)?);
     Ok(())

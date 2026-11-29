@@ -124,6 +124,19 @@ def check_changed_gpt(args, work, installed, receipt_path):
             output = work / "repaired-from-primary.raw"
             repair_copy(args, changed, output, receipt_path, before, good="primary", repaired_sha=original)
             output.unlink()
+            with changed.open("r+b") as disk:
+                disk.seek(510)
+                assert disk.read(1) == b"\x55"
+                disk.seek(510)
+                disk.write(b"\0")
+            repair_copy(args, changed, output, receipt_path, sha(changed), error="requires a valid protective MBR")
+            with changed.open("r+b") as disk:
+                disk.seek(510)
+                disk.write(b"\x55")
+            assert sha(changed) == before
+            replace_with_unrelated_partition(work, changed, "foreign-gpt-home.ext4", 257, 64)
+            before = sha(changed)
+            repair_copy(args, changed, output, receipt_path, before, error="does not match the previous deployment UUID")
         assert sha(changed) == before
         changed.unlink()
     assert sha(installed) == original
@@ -164,6 +177,12 @@ def exercise(args, work):
         task = json.loads(c.run("printf '{}' | psiosctl submit system.status --key native-storage-layout"))["task_id"]
         result = call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})
         assert result["lifecycle"] == "Succeeded", result
+        output = work / "busy-gpt-repair.raw"
+        repair = subprocess.run([sys.executable, args.installer.with_name("repair_gpt.py"), installed, output,
+                                 "--receipt", receipt_path, "--receipt-sha256", sha(receipt_path)],
+                                capture_output=True, text=True, timeout=40)
+        assert repair.returncode == 1 and "lock" in repair.stderr.lower(), repair.stderr
+        assert not output.exists()
         c.run("printf 'native storage round trip\\n' > ~/layout-evidence")
         c.run('test "$(ls -d /sys/class/block/vd? | wc -l)" -eq 2')
         state = c.run("awk '$2 == \"/var/lib\" { print $1 }' /proc/mounts")

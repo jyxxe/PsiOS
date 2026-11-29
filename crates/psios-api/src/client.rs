@@ -849,10 +849,10 @@ impl Client {
         if task["lifecycle"] != "Succeeded" {
             return Ok(json!({"task": task}));
         }
-        let artifact = self.call(
-            "Artifact.Read",
-            json!({"reference": task["result"]["artifact_refs"][0]}),
-        )?;
+        let reference: ResourceRef =
+            serde_json::from_value(task["result"]["artifact_refs"][0].clone())
+                .map_err(|_| invalid("artifact reference"))?;
+        let artifact = parse(&self.artifact_bytes(&reference, MAX_AGENT_RESULT_BYTES)?)?;
         Ok(json!({"task": task, "result": artifact}))
     }
 }
@@ -860,7 +860,12 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::{
+        cell::Cell,
+        env, fs,
+        os::unix::net::UnixListener,
+        thread::{self, JoinHandle},
+    };
 
     #[test]
     fn prepared_submission_observes_original_receipts_after_cancellation() {
@@ -914,5 +919,145 @@ mod tests {
                 .code,
             "Cancelled"
         );
+    }
+
+    fn agent_server(
+        task: Value,
+        payload: Vec<u8>,
+        expected_calls: usize,
+    ) -> (Client, JoinHandle<Vec<String>>, PathBuf) {
+        let socket = env::temp_dir().join(format!("psios-agent-{}.sock", uuid::Uuid::new_v4()));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let worker_socket = socket.clone();
+        let worker = thread::spawn(move || {
+            let mut methods = Vec::new();
+            for _ in 0..expected_calls {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let request: Value =
+                    serde_json::from_slice(&read_frame(&mut stream).unwrap()).unwrap();
+                let method = request["method"].as_str().unwrap().to_owned();
+                let result = match method.as_str() {
+                    "Tool.Call" => json!({"status":{}}),
+                    "Capability.Discover" => {
+                        json!([{"capability_id":"system.status"}])
+                    }
+                    "Task.Prepare" => request["params"].clone(),
+                    "Task.Submit" => json!({"task_id":"task-1"}),
+                    "Task.Wait" => task.clone(),
+                    "Artifact.ReadChunk" => {
+                        assert_eq!(
+                            request["params"]["reference"],
+                            task["result"]["artifact_refs"][0]
+                        );
+                        assert_eq!(request["params"]["length"], json!(MAX_ARTIFACT_CHUNK));
+                        let offset = request["params"]["offset"].as_u64().unwrap() as usize;
+                        let end = (offset + MAX_ARTIFACT_CHUNK).min(payload.len());
+                        json!({
+                            "offset":offset,
+                            "total_bytes":payload.len(),
+                            "next_offset":(end < payload.len()).then_some(end),
+                            "data_base64":STANDARD.encode(&payload[offset..end]),
+                        })
+                    }
+                    other => panic!("unexpected Agent method: {other}"),
+                };
+                methods.push(method);
+                let response = json!({
+                    "schema_version":VERSION,
+                    "request_id":request["request_id"],
+                    "result":result,
+                });
+                write_frame(&mut stream, &serde_json::to_vec(&response).unwrap()).unwrap();
+            }
+            assert_eq!(
+                &methods[..5],
+                [
+                    "Tool.Call",
+                    "Capability.Discover",
+                    "Task.Prepare",
+                    "Task.Submit",
+                    "Task.Wait",
+                ]
+            );
+            assert!(
+                methods[5..]
+                    .iter()
+                    .all(|method| method == "Artifact.ReadChunk")
+            );
+            methods
+        });
+        (
+            Client::new(&worker_socket, "test-token"),
+            worker,
+            worker_socket,
+        )
+    }
+
+    #[test]
+    fn execute_agent_reads_large_results_in_verified_chunks() {
+        let expected = json!({"values":"x".repeat(MAX_FRAME + 1)});
+        let payload = serde_json::to_vec(&expected).unwrap();
+        let chunks = payload.len().div_ceil(MAX_ARTIFACT_CHUNK);
+        let digest = sha256(&payload);
+        let task = json!({
+            "lifecycle":"Succeeded",
+            "result":{"artifact_refs":[{
+                "resource_id":"artifact-1",
+                "version":"r1",
+                "digest":digest,
+            }]},
+        });
+        let (client, worker, socket) = agent_server(task.clone(), payload, 5 + chunks);
+        let result = client
+            .execute_agent(&StatusProvider, "agent-key", "delegation-1")
+            .unwrap();
+        worker.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        assert_eq!(result["task"], task);
+        assert_eq!(result["result"], expected);
+    }
+
+    #[test]
+    fn execute_agent_rejects_results_above_the_client_limit() {
+        let payload =
+            serde_json::to_vec(&json!({"values":"x".repeat(MAX_AGENT_RESULT_BYTES)})).unwrap();
+        let task = json!({
+            "lifecycle":"Succeeded",
+            "result":{"artifact_refs":[{
+                "resource_id":"artifact-1",
+                "version":"r1",
+                "digest":sha256(&payload),
+            }]},
+        });
+        let (client, worker, socket) = agent_server(task, payload.clone(), 6);
+        let error = client
+            .execute_agent(&StatusProvider, "agent-key", "delegation-1")
+            .unwrap_err();
+        worker.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        assert_eq!(error.code, "QuotaExceeded");
+    }
+
+    #[test]
+    fn execute_agent_rejects_results_with_a_mismatched_digest() {
+        let payload = serde_json::to_vec(&json!({"values":[1, 2, 3]})).unwrap();
+        let task = json!({
+            "lifecycle":"Succeeded",
+            "result":{"artifact_refs":[{
+                "resource_id":"artifact-1",
+                "version":"r1",
+                "digest":sha256(b"different content"),
+            }]},
+        });
+        let (client, worker, socket) = agent_server(task, payload.clone(), 6);
+        let error = client
+            .execute_agent(&StatusProvider, "agent-key", "delegation-1")
+            .unwrap_err();
+        worker.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        assert_eq!(error.code, "RecoveryRequired");
     }
 }

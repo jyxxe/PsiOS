@@ -12,6 +12,71 @@ from support import Node
 
 
 class CliPaths(unittest.TestCase):
+    def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            fifo = base / "input.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            commands = (
+                [binaries / "psiosctl", "validate", "task-submit", fifo],
+                [binaries / "psiosd", "inspect-retained-inputs",
+                 "--references-file", fifo, "--scratch-dir", base],
+            )
+            for command in commands:
+                with self.subTest(command=command[0].name):
+                    result = subprocess.run(command, capture_output=True, timeout=2)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(result.stdout, result)
+                    self.assertIn(b"must be a regular file", result.stderr)
+
+    def test_named_json_refuses_devices_and_directories(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            for path in (Path("/dev/zero"), base):
+                commands = (
+                    [binaries / "psiosctl", "validate", "task-submit", path],
+                    [binaries / "psiosd", "inspect-retained-inputs",
+                     "--references-file", path, "--scratch-dir", base],
+                )
+                for command in commands:
+                    with self.subTest(command=command[0].name, path=path):
+                        result = subprocess.run(command, capture_output=True, timeout=2)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(result.stdout, result)
+                        self.assertIn(b"must be a regular file", result.stderr)
+
+    def test_named_json_regular_file_symlink_and_stdin_remain_supported(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            regular = base / "input.json"
+            regular.write_text("{}\n")
+            link = base / "input-link.json"
+            link.symlink_to(regular)
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            for path in (regular, link, "-"):
+                with self.subTest(binary="psiosctl", path=path):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "validate", "task-submit", path],
+                        input=b"{}\n", capture_output=True, timeout=2,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b"invalid task-submit", result.stderr)
+                    self.assertNotIn(b"must be a regular file", result.stderr)
+                with self.subTest(binary="psiosd", path=path):
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", state, "inspect-retained-inputs",
+                         "--references-file", path, "--scratch-dir", base],
+                        input=b"{}\n", capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b"provide 1 to 16 exact legacy input references", result.stderr)
+                    self.assertNotIn(b"must be a regular file", result.stderr)
+
     def test_token_file_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

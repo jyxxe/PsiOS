@@ -378,6 +378,7 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
     let mounts = table(crate::linux_proc::file(&thread, "mountinfo")?)?;
     let mut storage = serde_json::Map::new();
     for (key, path) in [
+        ("system_root", "/"),
         ("state", "/var/lib"),
         ("home", "/mnt/psios-homes"),
         ("operator_home", "/home/psios"),
@@ -418,7 +419,8 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
             statx(&directory, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
                 .map_err(|_| changed())?,
         )?;
-        let capacity = (mount.filesystem_type == "ext4")
+        let capacity = (mount.filesystem_type == "ext4"
+            || (path == "/" && mount.filesystem_type == "tmpfs"))
             .then(|| native_capacity(&directory))
             .flatten();
         check_mount(

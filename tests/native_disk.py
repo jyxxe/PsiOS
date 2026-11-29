@@ -398,12 +398,21 @@ def check_native_status(c, deployment, manifest):
     assert status["deployment_manifest_sha256"] == "sha256:" + deployment["deployment_manifest_sha256"]
     assert status["core_source_commit"] == deployment["source_commit"]
     assert status["expected_filesystems"] == manifest["required_filesystems"]
-    for key, target in (("state", "/var/lib"), ("home", "/mnt/psios-homes"), ("operator_home", "/home/psios")):
+    mount_rows = [row.split() for row in c.run("cat /proc/self/mountinfo").splitlines()]
+    for key, target in (("system_root", "/"), ("state", "/var/lib"), ("home", "/mnt/psios-homes"),
+                        ("operator_home", "/home/psios")):
         mount = status["storage"][key]
-        row, = [row.split() for row in c.run("cat /proc/self/mountinfo").splitlines() if row.split()[4] == target]
+        row, = [row for row in mount_rows if row[4] == target]
         major, minor = map(int, row[2].split(":"))
         assert mount["mount_id"] == int(row[0]) and mount["device"] == {"major": major, "minor": minor}, mount
-        assert mount["filesystem"] == "ext4" and mount["read_only"] is False, mount
+        filesystem, _, super_flags = row[row.index("-") + 1:]
+        assert mount["filesystem"] == filesystem, mount
+        assert mount["read_only"] is ("ro" in row[5].split(",") or "ro" in super_flags.split(",")), mount
+        if key != "system_root":
+            assert filesystem == "ext4" and not mount["read_only"], mount
+        if filesystem not in {"ext4", "tmpfs"}:
+            assert mount["capacity"] is None, mount
+            continue
         blocks, fragment_size, inodes = map(int, c.run(f"stat -f -c '%b %S %c' {target}").split())
         capacity = mount["capacity"]
         assert capacity["total_bytes"] == blocks * fragment_size, capacity

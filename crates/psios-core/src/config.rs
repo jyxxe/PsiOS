@@ -288,9 +288,24 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let mut source = File::open(path)?;
+        let mut source = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?;
+        require(
+            source.metadata()?.is_file(),
+            "InvalidArgument",
+            "configuration must be a regular file",
+        )?;
         let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes)?;
+        (&mut source)
+            .take(psios_api::MAX_FRAME as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        require(
+            bytes.len() <= psios_api::MAX_FRAME,
+            "InvalidArgument",
+            "configuration exceeds frame limit",
+        )?;
         let c: Self = decode(&psios_api::parse(&bytes)?)?;
         if c.network_link.is_some() {
             let opened = source.metadata()?;

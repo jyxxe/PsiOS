@@ -164,18 +164,17 @@ def save_operation(directory, entry):
 
 
 @contextmanager
-def staged_source(directory, image, receipt, receipt_sha256, *, fit_size=None):
+def staged_source(directory, image, receipt, receipt_sha256, *, target_size, allow_larger):
     # Keep the scratch path bound to the locked directory even if its name moves.
     anchor = Path(f"/proc/{os.getpid()}/fd/{directory}")
     fd = None
     try:
         with TemporaryDirectory(dir=anchor, prefix=".install-source-") as work:
-            path, facts = stage_image(Path(work), Path(image), Path(receipt), receipt_sha256)
-            if fit_size is not None:
-                require(fit_size >= facts["size_bytes"], "target must fit all factory image partitions")
+            path, facts = stage_image(Path(work), Path(image), Path(receipt), receipt_sha256,
+                                      target_size=target_size, allow_larger=allow_larger)
             fitted = None
-            if fit_size is not None and fit_size != facts["size_bytes"]:
-                fitted = fit_image(Path(work), path, facts, fit_size)
+            if target_size != facts["size_bytes"]:
+                fitted = fit_image(Path(work), path, facts, target_size)
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
@@ -223,18 +222,28 @@ def write_blocks(source, target, start, end):
             remaining = remaining[written:]
 
 
+def inspect_target(path):
+    with open_target(path, write=False) as fd:
+        target = read_target(fd, path, allow_loop=False)
+        require_unallocated(fd, path)
+        require(read_target(fd, path, allow_loop=False) == target,
+                "block device changed while inspecting")
+    return {"format": 1, "status": "Observed", "target": target, "target_digest": digest(target)}
+
+
 def plan(directory, args):
     require(not os.listdir(directory), "use a new empty state directory to plan an installation")
     receipt_sha256 = checked_digest(args.receipt_sha256)
+    expected_target = checked_digest(args.target_digest) if args.target_digest is not None else None
     image = args.source_image.absolute()
     receipt = args.receipt.absolute()
     with open_target(args.target, write=False) as fd:
         target = read_target(fd, args.target, allow_loop=args.allow_loop)
         require_unallocated(fd, args.target)
-        fit_size = target["size_bytes"] if args.allow_larger_target else None
-        with staged_source(directory, image, receipt, receipt_sha256, fit_size=fit_size) as (_, source, fitted):
-            require(target["size_bytes"] == (fitted or source)["size_bytes"],
-                    "block device and native image must have the same exact size")
+        if expected_target is not None:
+            require(digest(target) == expected_target, "installation target differs from the inspected disk")
+        with staged_source(directory, image, receipt, receipt_sha256, target_size=target["size_bytes"],
+                           allow_larger=args.allow_larger_target) as (_, source, fitted):
             require_unallocated(fd, args.target)
             original = blank_digest(fd, target["size_bytes"])
             require(read_target(fd, args.target, allow_loop=args.allow_loop) == target,
@@ -298,7 +307,8 @@ def apply(directory, args):
     installed = expected_image(request)
     size = installed["size_bytes"]
     with staged_source(directory, request["source_image"], request["receipt"],
-                       source["receipt_sha256"], fit_size=deployment["size_bytes"] if deployment else None) as (image, facts, fitted):
+                       source["receipt_sha256"], target_size=size,
+                       allow_larger=deployment is not None) as (image, facts, fitted):
         require(facts == source, "source image receipt and contents differ from plan")
         require(fitted == deployment, "target-sized installation image differs from plan")
         partitions = facts["partitions"]
@@ -359,11 +369,14 @@ def inspect(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    target = commands.add_parser("inspect-target", help="read the identity of an installation candidate")
+    target.add_argument("--target", type=Path, required=True)
     prepare = commands.add_parser("plan", help="verify the image and an empty whole disk")
     prepare.add_argument("--source-image", type=Path, required=True)
     prepare.add_argument("--receipt", type=Path, required=True)
     prepare.add_argument("--receipt-sha256", required=True)
     prepare.add_argument("--target", type=Path, required=True)
+    prepare.add_argument("--target-digest", help="require the exact target identity from inspect-target")
     prepare.add_argument("--allow-larger-target", action="store_true",
                          help="relocate GPT backup metadata and leave additional capacity unallocated")
     prepare.add_argument("--allow-loop", action="store_true", help="allow an isolated loop test disk")
@@ -376,13 +389,16 @@ def main():
     try:
         require(os.geteuid() == 0 and sys.platform == "linux" and platform.machine() == "x86_64",
                 "the native disk installer requires local root on Linux amd64")
-        with lock_directory(args.state_dir) as directory:
-            if args.command == "plan":
-                result = plan(directory, args)
-            elif args.command == "apply":
-                result = apply(directory, args)
-            else:
-                result = inspect(directory)
+        if args.command == "inspect-target":
+            result = inspect_target(args.target)
+        else:
+            with lock_directory(args.state_dir) as directory:
+                if args.command == "plan":
+                    result = plan(directory, args)
+                elif args.command == "apply":
+                    result = apply(directory, args)
+                else:
+                    result = inspect(directory)
         print(json.dumps(result))
         return 1 if result["status"] == "RecoveryRequired" else 0
     except (OSError, ValueError) as error:

@@ -75,16 +75,19 @@ function message(element, text, error = false) {
   element.classList.toggle("error", error);
 }
 
-function onCommittedTextSubmit(form, input, submit) {
+function bindDialogTextInput(dialog, input, submit) {
   let composingKey = false;
   const releaseKey = () => { composingKey = false; };
   input.addEventListener("keydown", event => {
-    // Native submission can follow an Enter used to confirm a composition.
+    // Native dialog actions can follow a key used by the input method.
     composingKey = event.isComposing || event.keyCode === 229;
   });
   input.addEventListener("keyup", releaseKey);
   input.addEventListener("blur", releaseKey);
-  form.addEventListener("submit", event => {
+  dialog.addEventListener("cancel", event => {
+    if (composingKey) event.preventDefault();
+  });
+  input.form.addEventListener("submit", event => {
     event.preventDefault();
     if (!composingKey) submit();
   });
@@ -1232,7 +1235,7 @@ byId("open-launcher").addEventListener("click", () => {
 });
 byId("close-launcher").addEventListener("click", () => launcher.close());
 launcherQuery.addEventListener("input", renderLauncher);
-onCommittedTextSubmit(byId("launcher-form"), launcherQuery, () => {
+bindDialogTextInput(launcher, launcherQuery, () => {
   launcherApps.querySelector("button")?.click();
 });
 
@@ -1249,7 +1252,7 @@ byId("import-layout").addEventListener("click", () => {
   if (layoutScope && workspaceDialog.open) layoutFile.click();
 });
 layoutFile.addEventListener("change", importLayout);
-onCommittedTextSubmit(byId("workspace-form"), workspaceName, () => {
+bindDialogTextInput(workspaceDialog, workspaceName, () => {
   const name = normalizeWorkspaceName(workspaceName.value);
   if (!name || Array.from(workspaces.values()).some(scope => scope.name === name)) {
     message(workspaceMessage, "请输入 1–32 个字符且未使用的名称。", true);

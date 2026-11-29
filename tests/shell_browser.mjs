@@ -91,12 +91,20 @@ async function keyboardActivate(selector) {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
 }
 
-async function enterDuringComposition(selector, text) {
+async function composeText(selector, text) {
   const input = "document.querySelector(" + JSON.stringify(selector) + ")";
   await evaluate(input + ".focus()");
   await send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
   await waitFor("provisional input", input + ".value === " + JSON.stringify(text));
-  await keyboardActivate(selector);
+}
+
+async function escape() {
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+}
+
+async function endComposition() {
+  await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
 }
 
 async function selectTask(id) {
@@ -149,10 +157,15 @@ async function createWorkspace(name, checkComposition = false) {
   if (checkComposition) {
     const count = 'document.querySelectorAll("#workspace-list [data-workspace-id]").length';
     const before = await evaluate(count);
-    await enterDuringComposition("#workspace-name", name);
+    await composeText("#workspace-name", name);
+    await escape();
+    assert.ok(await evaluate('document.getElementById("workspaces").open && document.activeElement.id === "workspace-name"'));
+    await endComposition();
+    await composeText("#workspace-name", name);
+    await keyboardActivate("#workspace-name");
     assert.equal(await evaluate(count), before);
     assert.ok(await evaluate('document.getElementById("workspaces").open && document.activeElement.id === "workspace-name"'));
-    await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await endComposition();
     await evaluate('document.getElementById("workspace-name").select()');
   }
   await send("Input.insertText", { text: name });
@@ -358,8 +371,7 @@ async function verifyNamedWorkspaces() {
   });
   await keyboardActivate("#open-workspaces");
   assert.equal(await evaluate("document.documentElement.scrollWidth"), 360);
-  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await escape();
   await waitFor("workspace dialog focus restored", '!document.getElementById("workspaces").open && document.activeElement.id === "open-workspaces"');
   await keyboardActivate("#skip-to-desktop");
   assert.equal(await active(), "title-node");
@@ -566,8 +578,7 @@ async function verifyApplicationLauncher() {
   await send("Input.insertText", { text: "<unknown>" });
   assert.deepEqual(await evaluate(labels), []);
   assert.ok(await evaluate('!document.getElementById("launcher-empty").hidden'));
-  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await escape();
   await waitFor("launcher focus restored after Escape", '!document.getElementById("launcher").open && document.activeElement.id === "open-launcher"');
 
   await send("Emulation.setDeviceMetricsOverride", {
@@ -576,10 +587,15 @@ async function verifyApplicationLauncher() {
   await waitFor("narrow launcher viewport", "window.innerWidth === 360");
   await keyboardActivate("#open-launcher");
   assert.ok(await evaluate('document.getElementById("launcher").getBoundingClientRect().right <= 360'));
-  await enterDuringComposition("#launcher-query", "节点");
+  await composeText("#launcher-query", "节点");
+  await escape();
+  assert.ok(await evaluate('document.getElementById("launcher").open && document.activeElement.id === "launcher-query"'));
+  await endComposition();
+  await composeText("#launcher-query", "节点");
+  await keyboardActivate("#launcher-query");
   assert.ok(await evaluate('document.getElementById("launcher").open && document.getElementById("window-node").hidden'));
   assert.ok(!requests.some(url => new URL(url).pathname === "/api/node"));
-  await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  await endComposition();
   await evaluate('document.getElementById("launcher-query").select()');
   await send("Input.insertText", { text: "ＮＯＤＥ" });
   assert.deepEqual(await evaluate(labels), ["节点管理"]);

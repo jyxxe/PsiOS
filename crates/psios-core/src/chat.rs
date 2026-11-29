@@ -298,14 +298,21 @@ pub fn list(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value> {
         "SELECT id FROM direct_chats WHERE (inviter=?1 OR invitee=?1) AND id>?2
           UNION ALL
          SELECT conversation FROM room_memberships
-          WHERE principal=?1 AND phase IN('Invited','Active') AND conversation>?2
+          WHERE principal=?1
+            AND (phase='Active' OR (phase='Invited' AND invitation_until>?3))
+            AND conversation>?2
          ORDER BY id",
     )?;
     let mut items = Vec::<Value>::with_capacity(limit);
     let mut next_after_id = None;
-    for row in statement.query_map(params![actor, p.after_id.as_deref().unwrap_or("")], |row| {
-        row.get::<_, String>(0)
-    })? {
+    for row in statement.query_map(
+        params![
+            actor,
+            p.after_id.as_deref().unwrap_or(""),
+            Utc::now().timestamp()
+        ],
+        |row| row.get::<_, String>(0),
+    )? {
         match view(db, actor, &row?) {
             Ok(_) if items.len() == limit => {
                 next_after_id = items.last().map(|item| item["id"].clone());

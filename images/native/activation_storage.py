@@ -22,6 +22,7 @@ class BootStorage:
     layout: create.Layout
     state_uuid: str
     home_uuid: str
+    boot_gpt: dict | None = None
 
     @classmethod
     def from_receipt(cls, path, approved_sha256, disk_bytes):
@@ -34,7 +35,7 @@ class BootStorage:
         if layout.disk_bytes != disk_bytes or not all(
                 uuid.UUID(identity).int for identity in (state, home)):
             raise ValueError("candidate storage geometry or filesystem UUID is invalid")
-        return cls(layout, state, home)
+        return cls(layout, state, home, build.get("boot_gpt"))
 
     def gpt(self, work, disk_fd):
         disk = os.fstat(disk_fd)
@@ -44,7 +45,8 @@ class BootStorage:
         try:
             if not os.path.samestat(disk, os.fstat(image)):
                 raise ValueError("managed candidate disk identity changed before GPT validation")
-            return gpt_facts(work, f"/proc/self/fd/{image}", self.layout, pass_fds=(image,))
+            return gpt_facts(work, f"/proc/self/fd/{image}", self.layout, pass_fds=(image,),
+                             expected_boot_gpt=self.boot_gpt)
         except (KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
             raise ValueError("managed candidate GPT does not match the approved native layout") from error
         finally:

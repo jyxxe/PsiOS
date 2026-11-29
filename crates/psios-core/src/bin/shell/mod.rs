@@ -15,7 +15,8 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use psios_api::{
-    ApiError, ApiResult, Client, DeviceInventoryQuery, FlatpakContextQuery, ResourceRef, parse,
+    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
+    ResourceRef, parse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,6 +88,7 @@ pub(super) struct Options {
     pub manage_agent_sessions: bool,
     pub files: Option<VolumeAccess>,
     pub resolver_delegation: Option<String>,
+    pub pci_delegation: Option<String>,
     pub flatpak_delegation: Option<String>,
     pub flatpak_context_delegation: Option<String>,
     pub flatpak_runtime_delegation: Option<String>,
@@ -100,6 +102,7 @@ enum Endpoint {
     ObserveEnd,
     Node,
     NodeResolver,
+    NodePci,
     NodeFlatpak,
     NodeFlatpakContext,
     NodeFlatpakRuntime,
@@ -141,6 +144,12 @@ struct Empty {}
 #[serde(deny_unknown_fields)]
 struct Page {
     cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PciPageRequest {
+    cursor: Option<DeviceInventoryCursor>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +300,7 @@ struct CancelPendingTask {
 enum CoreRequest {
     Call(&'static str, Value),
     NodeResolver(String),
+    NodePci(String, Option<DeviceInventoryCursor>),
     NodeFlatpak(String, DeviceInventoryQuery),
     NodeFlatpakContext(String, FlatpakContextQuery),
     NodeFlatpakRuntime(String, FlatpakContextQuery),
@@ -329,6 +339,10 @@ impl CoreRequest {
             Self::NodeResolver(delegation) => Ok(json_response(
                 StatusCode::OK,
                 observations::resolver(client, &delegation, &check)?,
+            )),
+            Self::NodePci(delegation, cursor) => Ok(json_response(
+                StatusCode::OK,
+                observations::pci(client, &delegation, cursor, &check)?,
             )),
             Self::NodeFlatpak(delegation, query) => Ok(json_response(
                 StatusCode::OK,
@@ -986,6 +1000,13 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
                 options.resolver_delegation.clone().ok_or(INVALID)?,
             ))
         }
+        Endpoint::NodePci => {
+            let page: PciPageRequest = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodePci(
+                options.pci_delegation.clone().ok_or(INVALID)?,
+                page.cursor,
+            ))
+        }
         Endpoint::NodeFlatpak => {
             let query = serde_json::from_value(data).map_err(|_| INVALID)?;
             Ok(CoreRequest::NodeFlatpak(
@@ -1175,6 +1196,7 @@ impl Shell {
             "/api/node-resolver" if self.options.resolver_delegation.is_some() => {
                 Endpoint::NodeResolver
             }
+            "/api/node-pci" if self.options.pci_delegation.is_some() => Endpoint::NodePci,
             "/api/node-flatpak" if self.options.flatpak_delegation.is_some() => {
                 Endpoint::NodeFlatpak
             }
@@ -1235,6 +1257,7 @@ impl Shell {
                 "send_chat":self.options.send_chat,"review_work_items":self.options.review_work_items,
                 "manage_agent_sessions":self.options.manage_agent_sessions,
                 "observe_resolver":self.options.resolver_delegation.is_some(),
+                "observe_pci":self.options.pci_delegation.is_some(),
                 "observe_flatpak":self.options.flatpak_delegation.is_some(),
                 "observe_flatpak_context":self.options.flatpak_context_delegation.is_some(),
                 "observe_flatpak_runtime":self.options.flatpak_runtime_delegation.is_some(),

@@ -5,9 +5,10 @@ import signal
 import subprocess
 import unittest
 
-from support import Failure, Node, target
+from support import Failure, Node, key, target
 from test_mcp_modern_stdio import PROFILE as MODERN, params, request
-from test_mcp_stdio import McpFixture, PROFILE as LEGACY, Wire
+from test_mcp_stdio import PROFILE as LEGACY, Wire
+from test_mcp_tasks import McpTaskFixture
 
 
 FLATPAK = Path("/usr/bin/flatpak")
@@ -101,7 +102,7 @@ class FlatpakInventory(unittest.TestCase):
 
 
 @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
-class FlatpakMcp(McpFixture, unittest.TestCase):
+class FlatpakMcp(McpTaskFixture, unittest.TestCase):
     def assert_protocol(self, protocol, expected):
         grant = self.grant([self.node_id], units=4, tools=[TOOL])
         other = self.grant([self.node_id], tools=["node.pressure"])
@@ -151,3 +152,32 @@ class FlatpakMcp(McpFixture, unittest.TestCase):
         for protocol in (LEGACY, MODERN):
             with self.subTest(protocol=protocol):
                 self.assert_protocol(protocol, expected)
+
+    def test_modern_task_continues_the_same_page_after_core_restart(self):
+        expected = installed_apps()
+        grant = self.grant([self.node_id], units=4, tools=[TOOL])
+        flags = ("--tool", TOOL)
+        before = self.task_wire(grant, extra=flags)
+        first = self.task_call(before, "tools/call", {"name": TOOL, "arguments": {"limit": 1}})["result"]
+        first_page = self.check_receipt(first, TOOL, grant)["result"]
+        self.assertEqual(first_page["applications"], expected[:1])
+        self.assertIsNotNone(first_page["next_cursor"])
+
+        arguments = {"name": TOOL, "arguments": {"limit": 1, "cursor": first_page["next_cursor"]}}
+        invocation = key()
+        handle = self.task_call(before, "tools/call", arguments, invocation=invocation)["result"]["taskId"]
+        settled = self.wait_status(before, handle)
+        next_page = self.check_receipt(settled["result"], TOOL, grant)["result"]
+        self.assertEqual(next_page["applications"], expected[1:])
+        self.assertEqual(next_page["snapshot_digest"], first_page["snapshot_digest"])
+        before.close()
+        self.node.stop(signal.SIGKILL)
+        self.node.start()
+
+        resumed = self.task_wire(grant, extra=flags)
+        again = self.task_call(resumed, "tools/call", arguments, invocation=invocation)["result"]["taskId"]
+        self.assertEqual(again, handle)
+        self.assertEqual(self.wait_status(resumed, handle), settled)
+        self.assertEqual(len(self.tasks()), 2)
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.assertEqual(self.task_call(resumed, "tasks/get", {"taskId": handle})["error"]["code"], -32602)

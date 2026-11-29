@@ -631,6 +631,11 @@ async function test() {
     await click("#chat-history-next");
     await waitFor("later messages", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
       'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 17")');
+    await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
+    await waitFor("thread opened from the later page", 'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 2")');
+    await click("#chat-thread-back");
+    await waitFor("restored later conversation page", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
+      'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 17")');
     await send("Emulation.setDeviceMetricsOverride", {
       width: 360, height: 800, screenWidth: 360, screenHeight: 800, deviceScaleFactor: 1, mobile: true,
     });

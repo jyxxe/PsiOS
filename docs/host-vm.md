@@ -4,7 +4,7 @@
 
 ## 创建实例
 
-构建机使用 Python 3.11+、`dpkg-deb`、`qemu-img`、`genisoimage` 和 `ssh-keygen`。运行 VM 还需要 `qemu-system-x86_64`，BIOS 模式使用 SeaBIOS，UEFI 模式使用发行版的 `ovmf` 包。先从成功的 CI 运行取得 Ubuntu amd64 包并校验清单，或在 Ubuntu 24.04 上按[宿主包指南](host-package.md)构建。包须来自管理员信任的来源，它的安装脚本将以客户机 root 身份执行。
+构建机使用 Python 3.11+、`dpkg-deb`、`qemu-img` 和 `ssh-keygen`。NoCloud 引导盘可用 `genisoimage` 或 `xorriso` 生成。运行 VM 还需要 `qemu-system-x86_64`，BIOS 模式使用 SeaBIOS，UEFI 模式使用发行版的 `ovmf` 包。先从成功的 CI 运行取得 Ubuntu amd64 包并校验清单，或在 Ubuntu 24.04 上按[宿主包指南](host-package.md)构建。包须来自管理员信任的来源，它的安装脚本将以客户机 root 身份执行。
 
 ```bash
 curl -fL "$(python3 -c 'import json; print(json.load(open("images/qemu/base.json"))["url"])')" -o ubuntu-minimal.img

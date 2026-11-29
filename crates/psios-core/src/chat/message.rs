@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 const TEXT_BYTES: usize = 4096;
 const SEARCH_BYTES: usize = 256;
-const MESSAGE_SELECT: &str = "SELECT m.receipt,m.sender,m.content,reply.id,thread.id,m.seq FROM chat_messages m
+const MESSAGE_SELECT: &str = "SELECT m.receipt,m.sender,m.content,reply.id,thread.id,m.seq,
+    m.thread_id IS NULL AND m.reply_to IS NULL FROM chat_messages m
     LEFT JOIN chat_messages reply ON reply.id=m.reply_to AND reply.conversation=m.conversation AND reply.seq>?2
     LEFT JOIN chat_messages thread ON thread.id=m.thread_id AND thread.conversation=m.conversation AND thread.seq>?2";
 
@@ -328,6 +329,7 @@ struct Stored {
     reply: Option<String>,
     thread: Option<String>,
     seq: i64,
+    thread_anchor: bool,
 }
 
 impl Stored {
@@ -339,6 +341,7 @@ impl Stored {
             reply: row.get(3)?,
             thread: row.get(4)?,
             seq: row.get(5)?,
+            thread_anchor: row.get(6)?,
         })
     }
 
@@ -365,7 +368,11 @@ impl Stored {
             message["thread_id"] = json!(thread);
         }
         contract("message", &message)?;
-        Ok(json!({"message": message, "content": self.content}))
+        let mut view = json!({"message": message, "content": self.content});
+        if self.thread_anchor {
+            view["thread_anchor"] = json!(true);
+        }
+        Ok(view)
     }
 }
 

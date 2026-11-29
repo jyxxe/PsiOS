@@ -616,9 +616,11 @@ async function test() {
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("first permitted message page", 'document.querySelectorAll(".chat-entry").length === 16');
     assert.ok(await evaluate('document.querySelector("#chat-composer").hidden'));
-    assert.ok(await evaluate('document.activeElement.id === "chat-detail" && ' +
-      'document.querySelector(".chat-entry p").textContent === "现场记录 1\\n<em>以文字显示</em>" && ' +
-      '!document.querySelector(".chat-entry em") && !document.querySelector(".chat-entry button")'));
+    const firstMessage = await evaluate('(() => { const entry = document.querySelector(".chat-entry"); ' +
+      'return {focus: document.activeElement.id, text: entry.querySelector("p").textContent, ' +
+      'hasMarkup: !!entry.querySelector("em"), hasThreadButton: !!entry.querySelector("button")}; })()');
+    assert.deepEqual(firstMessage, {focus: "chat-detail", text: "现场记录 1\n<em>以文字显示</em>",
+      hasMarkup: false, hasThreadButton: false});
     await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
     await waitFor("visible thread only", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
       'document.querySelector(".chat-entry p").textContent.startsWith("现场记录 2\\n") && ' +

@@ -134,6 +134,9 @@ class RoomTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             cli(output)
         self.assertEqual(output.read_bytes(), content)
+        binary_name = n.base / os.fsdecode(b"conversation-\xff.json")
+        self.assertEqual(cli(binary_name)["message_count"], 18)
+        self.assertEqual(binary_name.read_bytes(), content)
         n.call("Grant.Revoke", target(issued["grant_ref"]))
         self.rejected("PermissionDenied", "Conversation.Export", dict(request, cursor=continuation), self.b)
         n.call("Grant.Revoke", target(self.bob_grant["grant_ref"]))

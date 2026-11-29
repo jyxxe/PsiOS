@@ -72,5 +72,5 @@ pub(super) fn export(
         .persist_noclobber(path)
         .map_err(|failure| failure.error)?;
     directory.sync_all()?;
-    Ok(json!({"conversation_id": request.id, "message_count": expected, "output":path}))
+    Ok(json!({"conversation_id": request.id, "message_count": expected}))
 }

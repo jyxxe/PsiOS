@@ -73,6 +73,9 @@ enum Cmd {
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
+        /// Let the paired browser submit application start and stop Tasks with this delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        application_actions_delegation: Option<String>,
     },
     Status {
         #[arg(long, default_value = "owner-delegation")]
@@ -955,6 +958,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             resolver_delegation,
+            application_actions_delegation,
         } => {
             return shell::run(
                 c,
@@ -971,6 +975,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             preview: files_preview,
                         }),
                     resolver_delegation,
+                    application_actions_delegation,
                 },
             );
         }

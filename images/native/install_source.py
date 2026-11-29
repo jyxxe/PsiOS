@@ -46,8 +46,11 @@ def partition_copy(work, image, partition, name):
         path.unlink(missing_ok=True)
 
 
-def gpt_facts(work, image, layout, *, pass_fds=()):
-    return gpt_identity(create.validate_layout(work, image, layout, pass_fds=pass_fds))
+def gpt_facts(work, image, layout, *, pass_fds=(), expected_boot_gpt=None):
+    table = create.validate_layout(work, image, layout, pass_fds=pass_fds)
+    if expected_boot_gpt is not None and create.boot_gpt_evidence(image, layout, table) != expected_boot_gpt:
+        raise ValueError("disk GPT identity does not match the trusted build receipt")
+    return gpt_identity(table)
 
 
 def gpt_identity(table):
@@ -176,6 +179,8 @@ def check_state(work, state, receipt):
     create.validate_persisted_network(work, state, receipt)
     if "ssh_console" in receipt:
         create.validate_persisted_ssh(work, state)
+    if receipt.get("local_vt"):
+        create.validate_persisted_vt(work, state)
         ssh_state = directory_entries(work, state, "/etc/psios")
         if {"ssh_host_ed25519_key", ".ssh-host-key.pending"} & ssh_state.keys():
             raise ValueError("factory SSH console already has host key state")
@@ -219,7 +224,7 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
         create.boot_media.pinned_copy(image, staged_image, image_sha256, size, sparse=True)
         if staged_image.stat().st_size != size:
             raise ValueError("factory image size does not match the pinned receipt")
-        gpt = gpt_facts(scratch, staged_image, layout)
+        gpt = gpt_facts(scratch, staged_image, layout, expected_boot_gpt=manifest.get("boot_gpt"))
         check_efi(scratch, staged_image, manifest["efi_application_sha256"])
         with partition_copy(scratch, staged_image, layout.partitions[1], "factory-state.ext4") as state:
             config_sha256 = check_state(scratch, state, manifest)
@@ -242,7 +247,8 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
             "core_configuration_sha256": config_sha256,
             "state_initialization": "Fresh",
         }
-        for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console"):
+        for name in ("secure_boot", "secure_boot_enforcement_required", "network_profile", "wired_driver",
+                     "core_limits", "ssh_console", "usb_profile", "local_vt"):
             if name in manifest:
                 facts[name] = manifest[name]
         staged_image.chmod(0o400)

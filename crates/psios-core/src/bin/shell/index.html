@@ -22,6 +22,10 @@
     </section>
   </main>
   <div id="workspace" class="workspace" hidden>
+    <nav class="desktop-skip" aria-label="键盘导航">
+      <a id="skip-to-desktop" href="#desktop">跳到桌面内容</a>
+      <a id="skip-to-dock" href="#nav-node">跳到应用 Dock</a>
+    </nav>
     <header class="desktop-bar">
       <p class="brand"><span aria-hidden="true">Ψ</span> PsiOS Shell</p>
       <button id="open-launcher" type="button" aria-haspopup="dialog" aria-controls="launcher">应用</button>
@@ -67,7 +71,7 @@
       </section>
     </dialog>
     <p id="status" class="desktop-status message" role="status"></p>
-    <main id="desktop" class="desktop" aria-label="桌面">
+    <main id="desktop" class="desktop" aria-label="桌面" tabindex="-1">
       <p id="empty-desktop" class="empty-desktop">从应用启动器或 Dock 打开应用。</p>
       <section id="window-node" class="app-window" aria-labelledby="title-node" hidden>
         <header class="window-bar">

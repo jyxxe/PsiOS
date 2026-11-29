@@ -1198,6 +1198,16 @@ new ResizeObserver(placeWindows).observe(desktop);
 wideDesktop.addEventListener("change", placeWindows);
 desktop.addEventListener("scroll", placeWindows, { passive: true });
 
+byId("skip-to-desktop").addEventListener("click", event => {
+  event.preventDefault();
+  const app = apps.get(workspaces.get(currentWorkspace).active);
+  (app && !app.window.hidden ? app.title : desktop).focus();
+});
+byId("skip-to-dock").addEventListener("click", event => {
+  event.preventDefault();
+  apps.get("node").dock.focus();
+});
+
 byId("open-launcher").addEventListener("click", () => {
   if (!bearer || launcher.open) return;
   launcherQuery.value = "";

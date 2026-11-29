@@ -275,6 +275,20 @@ async function verifyWindowGeometry() {
 }
 
 async function verifyNamedWorkspaces() {
+  const active = () => evaluate("document.activeElement.id");
+  async function backTab() {
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+  }
+  await evaluate('document.getElementById("open-launcher").focus()');
+  await backTab();
+  assert.equal(await active(), "skip-to-dock");
+  await backTab();
+  assert.equal(await active(), "skip-to-desktop");
+  assert.ok(await evaluate('document.activeElement.getBoundingClientRect().width > 44'));
+  await keyboardActivate("#skip-to-desktop");
+  assert.equal(await active(), "desktop");
+
   await keyboardActivate("#nav-tasks");
   await waitFor("first workspace task", 'document.querySelector("#task-rows button") !== null');
   await keyboardActivate('#window-tasks [data-tile-side="left"]');
@@ -295,6 +309,8 @@ async function verifyNamedWorkspaces() {
   assert.ok(await evaluate(`document.activeElement.id === "title-tasks" &&
     document.querySelector("#window-tasks").dataset.tile === "left" &&
     document.querySelector("#window-node").hidden && document.querySelector("#node-view").textContent === ""`));
+  await keyboardActivate("#skip-to-desktop");
+  assert.equal(await active(), "title-tasks");
   await keyboardActivate("#nav-node");
   assert.ok(await evaluate(`document.activeElement.id === "title-node" &&
     document.querySelector("#window-node").classList.contains("maximized") &&
@@ -328,6 +344,11 @@ async function verifyNamedWorkspaces() {
   await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor("workspace dialog focus restored", '!document.getElementById("workspaces").open && document.activeElement.id === "open-workspaces"');
+  await keyboardActivate("#skip-to-desktop");
+  assert.equal(await active(), "title-node");
+  await keyboardActivate("#skip-to-dock");
+  assert.equal(await active(), "nav-node");
+  assert.equal(await evaluate("location.hash"), "");
   await keyboardActivate("#logout");
   await waitFor("workspace data cleared", 'document.getElementById("workspace").hidden && ' +
     'document.getElementById("workspace-list").childElementCount === 0 && ' +

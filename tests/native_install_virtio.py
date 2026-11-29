@@ -106,6 +106,20 @@ def upload(run, source, destination, *, sparse_image=False):
     return expected
 
 
+def upload_tools(run, work):
+    paths = sorted(TOOLS)
+    with tempfile.TemporaryFile(dir=work) as stream:
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            for path in paths:
+                archive.add(work / path, arcname=path, recursive=False)
+        stream.seek(0)
+        remote(run, "sudo", "-n", "sh", "-c",
+               'umask 077; exec tar -xf - -C "$1" --no-same-owner --no-same-permissions',
+               "sh", GUEST, stdin=stream)
+    checksums = "".join(f"{sha(work / path)}  {GUEST / path}\n" for path in paths)
+    remote(run, "sudo", "-n", "sha256sum", "--strict", "--check", "-", data=checksums)
+
+
 def extract_tools(archive, work):
     # Factory assembly needs its packaged sibling assets. Guest installation
     # uses the fixed tool set transferred below.
@@ -263,8 +277,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
         remote(run, "sudo", "-n", "dpkg", "-i", *packages, timeout=120)
     remote(run, "sudo", "-n", "sh", "-c", "for tool in python3 sfdisk mcopy e2fsck debugfs blkid; do "
            "command -v \"$tool\" >/dev/null || { echo \"missing offline installer tool: $tool\" >&2; exit 1; }; done")
-    for path in sorted(TOOLS):
-        upload(run, work / path, GUEST / path)
+    upload_tools(run, work)
     guest_image, guest_receipt = GUEST / source.name, GUEST / receipt.name
     uploaded_image = upload(run, source, guest_image, sparse_image=True)
     assert uploaded_image == source_digest
@@ -311,7 +324,9 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     larger = target_size > source.stat().st_size
     options = ("--allow-larger-target",) if larger else ()
     if larger:
-        default = install(OPERATION, "plan", *plan_options, evidence["path"], check=False)
+        default = install(OPERATION, "plan", "--source-image", GUEST / "unneeded-source.raw",
+                          "--receipt", guest_receipt, "--receipt-sha256", receipt_digest,
+                          "--target", evidence["path"], check=False)
         assert default.returncode == 1 and "same exact size" in default.stderr, default.stderr
         remote(run, "sudo", "-n", "test", "!", "-e", OPERATION / "operation.json")
     planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options,

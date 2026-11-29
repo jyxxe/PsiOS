@@ -4,7 +4,7 @@ use crate::host::Target;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{Seek, SeekFrom};
 // Older writers cannot interpret the conditional input in durable Write Tasks.
-pub(crate) const CONDITIONAL_WRITE_FORMAT: u32 = crate::chat::THREADS_FORMAT + 1;
+pub(crate) const CONDITIONAL_WRITE_FORMAT: u32 = crate::apps::RUN_TMPFS_FORMAT + 1;
 const CHUNK: usize = 96 * 1024;
 const FILE_MAX: u64 = 256 * 1024 * 1024;
 const MIN_PAGE_BYTES: usize = 4 * 1024;

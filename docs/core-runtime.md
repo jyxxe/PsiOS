@@ -41,6 +41,18 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 空输入返回首个有界页面。每页最多 32 行和 12 KiB，整次观测最多 256 个设备。`next_cursor` 绑定具体启动、挂载命名空间、Node、主体及委托。Core 比较两次 sysfs 观测和内核对象身份。同端口换设备或其他观测变化后，旧游标返回 `ResyncRequired`，已结算的原制品仍可按原权限读取。Linux 设备控制和租用适用独立能力。[原生 USB 热插拔验收](../tests/native_usb_inventory.py)
 
+### 节点签名凭据
+
+本机所有者可用 `Node.Credential.Rotate` 为同一 Node 生成独立 Ed25519 签名密钥。首次请求的 `expected_version` 为空。后续轮换或撤销使用 `Node.Credential.Get` 返回的精确资源版本。私钥在现有加密密钥库中保存，公钥和代次可交给预期验证方。
+
+`Node.Credential.Prove` 接收当前凭据完整引用、验证方标识及 32 字节十六进制挑战。签名覆盖返回的 `proof` 对象的规范 JSON，其中包含当前 Node ID 和固定签名域 `psios/node-join-proof/1`。验证方需固定当前公钥并比对自己签发的挑战、标识和节点。节点凭据用于本机签发，集群成员登记和远端挑战消费需要独立的入群协议。[真实签名与轮换验收](../tests/test_node_credentials.py)
+
+### 已安装的系统 Flatpak 应用
+
+`node.flatpak_apps` 使用本机 Flatpak 后端读取已部署的系统应用。向当前 Node 显式授予 `node.flatpak_apps`、`task.submit` 和 `task.read` 后，可用 `{}` 提交任务。条目包含完整应用引用、活动提交摘要及可用的来源名称。Core 以固定参数运行系统 Flatpak，比较两次有界观测。后端缺失或返回无效观测时，任务报告 `DependencyUnavailable`。
+
+每页最多 32 条且条目总量不超过 12 KiB，整次观测最多 256 个应用。设置 `limit` 控制页长，续页原样传入 `next_cursor`。安装内容、启动、挂载命名空间或委托范围发生变化时，旧游标返回 `ResyncRequired`。历史页继续按原任务的制品权限读取。当前范围是默认系统安装的只读应用诊断。[真实部署验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)
@@ -317,6 +329,10 @@ Core 通过已打开的目录和文件描述符流式校验私有普通文件。
 若实际改名后丢失回执，原 Operation 保留卷。给恢复主体授予限定于该 Operation 的 `volume.inspect_rename`，可独立检查实际目录、inode 和文件摘要。将新核验制品交给 `Operation.Reconcile`，Core 在原 Operation 上确认改名或确认仍处于原位置，再释放卷。普通队列饱和时，核验可使用恢复准入。[原子改名与回执丢失验收](../tests/test_volume_file_rename.py) · [格式 49 观测复用](../tests/volume_file_rename_upgrade.py)
 
 ### 重启正在运行的 OCI 实例
+
+安装或暂存 OCI Release 时，可以用 `run_max_bytes` 给 `/run` 分配独立的临时空间。此字段以字节表示，需至少 4096 字节并与宿主页大小对齐。`ephemeral_max_bytes` 继续限制 `/tmp`。两个容量按内核页计量，合计最多 64 MiB。`/run` 属于应用的 Linux UID 和 GID，权限为 0700，挂载启用 `nodev`、`nosuid` 和 `noexec`。容器停止后丢弃目录内容。
+
+资源规格和制品安装预览记录该限额。Docker 启动参数与后续启动、重启和核验的预期配置从同一份 Release 读取。回退到原 Release 时沿用原来的临时空间。数据库格式 152 保留既有 Release，并要求支持此字段的 Core 处理之后的部署。[实测 OCI 安装与回退](../tests/oci.py)
 
 配置 `oci_effective_volume_observation: true` 可为带卷的 OCI 启动、重启与检查启用 Linux 实际挂载核验。此配置默认关闭。启用需要本机 cgroup v2 和服务 UID 对容器进程的 `/proc` 观测权限。Core 在启动后固定进程身份，对照卷已登记的设备与 inode，核实独立挂载命名空间中的 `/data` 具有批准的访问模式、采用私有传播且没有嵌套挂载。运行实例的 `mount_observation` 保存卷引用、挂载 ID、启动标识和采样时间。
 

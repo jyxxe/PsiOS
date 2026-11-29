@@ -39,6 +39,10 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
             policy::who(db, actor)
         }
         "Node.Get" => node::get(db, actor, p),
+        "Node.Credential.Get" => node::credentials::get(db, actor, p),
+        "Node.Credential.Rotate" => node::credentials::rotate(db, actor, p),
+        "Node.Credential.Revoke" => node::credentials::revoke(db, actor, p),
+        "Node.Credential.Prove" => node::credentials::prove(db, actor, p),
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),
@@ -390,6 +394,9 @@ impl Store {
                     | "Session.Open"
                     | "Session.Cancel"
                     | "Node.Configure"
+                    | "Node.Credential.Rotate"
+                    | "Node.Credential.Revoke"
+                    | "Node.Credential.Prove"
                     | "BlockDevice.Retire"
                     | "Principal.Revoke"
                     | "Delegation.Create"
@@ -434,6 +441,7 @@ impl Store {
                 let target = if method.starts_with("Conversation.") {
                     r.params["id"].as_str().or_else(|| out["id"].as_str())
                 } else if method == "BlockDevice.Retire"
+                    || method.starts_with("Node.Credential.")
                     || method.starts_with("Project.")
                     || method.starts_with("WorkItem.")
                     || method.starts_with("Milestone.")

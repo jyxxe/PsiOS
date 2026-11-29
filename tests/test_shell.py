@@ -2117,7 +2117,7 @@ class ShellEditMigrationTests(unittest.TestCase):
         self.assertEqual(rehearsal["database_format"], 151)
         self.assertTrue(rehearsal["migration_required"])
         destination = rehearsal["migration_rehearsal"]["target_format"]
-        self.assertGreaterEqual(destination, 152)
+        self.assertGreaterEqual(destination, 156)
         node.start()
         self.assertEqual(node.call("Node.Get", {})["reference"], identity)
         node.approve(legacy)

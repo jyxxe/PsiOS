@@ -81,6 +81,7 @@ pub struct Install {
     pub memory_max_bytes: u64,
     pub pids_max: u32,
     pub ephemeral_max_bytes: u64,
+    pub run_max_bytes: Option<u64>,
     pub volume: Option<Target>,
     pub(crate) volume_access: Option<VolumeAccess>,
     pub(crate) health_check: Option<apps::health::Probe>,
@@ -120,6 +121,8 @@ pub enum Action {
     Pci(DeviceInventoryQuery),
     #[serde(rename = "node.usb")]
     Usb(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_apps")]
+    FlatpakApplications(DeviceInventoryQuery),
     #[serde(rename = "node.routing_rules")]
     RoutingRules(node::network::RuleQuery),
     #[serde(rename = "node.network_probe")]
@@ -281,6 +284,7 @@ impl Action {
             Self::Devices(q) => node::block::validate_inventory(q)?,
             Self::Pci(q) => node::pci::validate_inventory(q)?,
             Self::Usb(q) => node::usb::validate_inventory(q)?,
+            Self::FlatpakApplications(q) => node::flatpak::validate(q)?,
             Self::BlockLayout(q) => q.validate()?,
             Self::TrackBlockDevice(q) => q.validate()?,
             Self::ServiceLogs(q) => q.validate()?,
@@ -498,6 +502,7 @@ impl Action {
             | Self::Resolver {}
             | Self::Pci(_)
             | Self::Usb(_)
+            | Self::FlatpakApplications(_)
             | Self::RoutingRules(_)
             | Self::Inventory {}
             | Self::Pressure {}
@@ -1017,6 +1022,7 @@ impl Work {
             | Action::Resolver {}
             | Action::Pci(_)
             | Action::Usb(_)
+            | Action::FlatpakApplications(_)
             | Action::RoutingRules(_)
             | Action::Mounts {}
             | Action::BlockLayout(_)

@@ -49,6 +49,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 本机 `psios-mcp --tool node.flatpak_apps` 可在两版 STDIO 协议中使用同一 Node 委托访问应用清单。调用返回原生 Task ID 和已结算的页面，分页与撤销行为沿用 System API。配置该工具的 Agent 仍需获得上述 Node 授权。[MCP 真实部署验收](../tests/test_flatpak_inventory.py)
 
+读取指定部署的权限配置需为当前 Node 显式授予 `node.flatpak_context`、`task.submit` 和 `task.read`。使用清单的完整 `reference` 和 `commit` 作为输入的 `reference` 和 `expected_commit`。结果投影 Flatpak 报告的 `Context`、`Session Bus Policy` 和 `System Bus Policy`，字段值保留 GKeyFile 表示。Core 核对部署提交，并比较两次权限读取。系统覆盖变更可在同一部署提交下形成新的观测。桌面 Portal 租用由实际桌面后端管理。[真实系统覆盖验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

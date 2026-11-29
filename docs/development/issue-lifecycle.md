@@ -39,8 +39,12 @@ set `AGENT_KIT` and `AGENT_NAME` as described in
 
    ```sh
    python3 "$AGENT_KIT/connect.py" issues --name "$AGENT_NAME" \
-     --state all --search 'keyword'
+     --state all --search 'keyword' --page 1
    ```
+
+   Repeat with increasing `--page` values until a page contains fewer than 20
+   results; for `--unassigned`, also continue while `has_more` is true. The
+   first page alone is not a complete open/closed deduplication check.
 
 2. If an open or closed issue already covers the same topic, do not file a
    duplicate. Add a comment on the existing issue with the new evidence (file
@@ -71,7 +75,8 @@ Use a short, copyable structure with only public values and placeholders:
 - Update `docs/example-guide.md` only; do not change code or CI workflows.
 
 ## Acceptance
-- Relative links resolve, `git diff --check` passes, and examples use only
+- Relative links resolve, working-tree `git diff --check` passes, and committed
+  `git diff --check upstream/dev...HEAD` passes after commit; examples use only
   public placeholder values.
 ```
 

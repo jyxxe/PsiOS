@@ -6,7 +6,7 @@ import struct
 import subprocess
 
 
-def frame(peer):
+def frame(peer, *, allow_empty=False):
     def read(size):
         body = bytearray()
         while len(body) < size:
@@ -15,7 +15,12 @@ def frame(peer):
                 raise EOFError("worker connection closed")
             body.extend(chunk)
         return bytes(body)
-    prefix = read(4)
+    prefix = peer.recv(4)
+    if not prefix:
+        if allow_empty:
+            return None
+        raise EOFError("worker connection closed")
+    prefix += read(4 - len(prefix))
     length, = struct.unpack(">I", prefix)
     assert 0 < length <= 1024 * 1024
     return prefix + read(length)
@@ -43,7 +48,10 @@ def interrupt_worker_delivery(node, token_file, args, *, committed, timeout=10, 
                     peer, _ = listener.accept()
                     with peer:
                         peer.settimeout(10)
-                        request = frame(peer)
+                        request = frame(peer, allow_empty=True)
+                        if request is None:
+                            # A cancelled status poll can close before sending its header.
+                            continue
                         request_method = json.loads(request[4:])["method"]
                         decision = request_method == method
                         if not decision or committed:

@@ -352,12 +352,13 @@ def main():
     if signing != (args.ovmf_vars is not None) or (signing and args.firmware != "uefi"):
         parser.error("signed rescue requires --firmware uefi and a pre-enrolled --ovmf-vars store")
     if args.boot_failure_only or args.boot_logs_only:
+        diagnostic = "native boot failure inspection" if args.boot_failure_only else "native boot log inspection"
         if args.partition != 2 or args.filesystem_uuid is None:
-            parser.error("native boot diagnostics require --partition 2 and --filesystem-uuid")
+            parser.error(f"{diagnostic} requires --partition 2 and --filesystem-uuid")
         if (any(option is not None for option in (args.core, args.core_sha256, args.uid, args.gid, args.witness,
                                                    args.migration_config, args.journal_overlay_mib))
                 or args.state != "/var/lib/psios" or args.max_copy_mib != 64):
-            parser.error("native boot diagnostics read a clean source using its fixed state layout")
+            parser.error(f"{diagnostic} reads a clean source using its fixed state layout")
     else:
         if args.core is None or args.core_sha256 is None or args.uid is None:
             parser.error("authority verification requires --core, --core-sha256 and --uid")

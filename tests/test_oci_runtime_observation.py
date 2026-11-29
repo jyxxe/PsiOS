@@ -92,6 +92,14 @@ class OciRuntimeObservation(unittest.TestCase):
     def test_registers_observation_without_changing_existing_scope_on_upgrade(self):
         previous = Path(os.environ["PSIOS_TEST_OCI_RUNTIME_PRIOR_BIN_DIR"]).resolve()
         current = Path(os.environ["PSIOS_TEST_BIN_DIR"]).resolve()
+        fresh = Node(current)
+        try:
+            fresh.stop()
+            checked = subprocess.check_output([*fresh.daemon, "verify"], timeout=30)
+            target_format = json.loads(checked)["database_format"]
+        finally:
+            fresh.close()
+        self.assertGreater(target_format, 151)
         node = Node(previous)
         self.addCleanup(node.close)
         task_id = node.submit("system.status", {})
@@ -109,7 +117,7 @@ class OciRuntimeObservation(unittest.TestCase):
         rehearsal = json.loads(subprocess.check_output([*node.daemon, "verify", "--rehearse-migration"], timeout=40))
         self.assertEqual(rehearsal["database_format"], 151)
         self.assertTrue(rehearsal["migration_required"])
-        self.assertEqual(rehearsal["migration_rehearsal"]["target_format"], 152)
+        self.assertEqual(rehearsal["migration_rehearsal"]["target_format"], target_format)
         node.start()
         self.assertEqual(node.call("Task.Get", {"id": task_id}), task)
         self.assertEqual(node.call("Artifact.Read", {"reference": artifact}), original)
@@ -123,7 +131,7 @@ class OciRuntimeObservation(unittest.TestCase):
         self.assertEqual(node.wait(submit(node, delegation))["lifecycle"], "Succeeded")
         node.stop()
         verified = json.loads(subprocess.check_output([*node.daemon, "verify"], timeout=30))
-        self.assertEqual((verified["database_format"], verified["witness"]), (152, "Confirmed"))
+        self.assertEqual((verified["database_format"], verified["witness"]), (target_format, "Confirmed"))
         refused = subprocess.run([*prior_daemon, "check"], capture_output=True, timeout=15)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"SchemaVersionUnsupported", refused.stderr)

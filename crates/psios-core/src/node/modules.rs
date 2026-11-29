@@ -1,7 +1,7 @@
 //! Bounded reads of the Linux kernel's loaded module table.
 use super::sysfs;
 use crate::{Result, err, host::Work, linux_clock, linux_proc, now, require};
-use psios_api::{DeviceInventoryQuery, sha256};
+use psios_api::{DeviceInventoryQuery, MAX_KERNEL_MODULE_INVENTORY_ROWS, sha256};
 use rustix::{fd::OwnedFd, fs::fstat};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::{fs, io, os::unix::fs::MetadataExt};
 
 pub(crate) const TOOL: &str = "node.kernel_modules";
 pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
-const MODULES: usize = 512;
+const MODULES: usize = MAX_KERNEL_MODULE_INVENTORY_ROWS as usize;
 const USED_BY: usize = 128;
 const TABLE_BYTES: usize = 256 * 1024;
 

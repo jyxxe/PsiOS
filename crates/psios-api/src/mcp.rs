@@ -111,6 +111,8 @@ pub enum LocalReadTool {
     NodeResolver,
     #[serde(rename = "node.pci")]
     NodePci,
+    #[serde(rename = "node.kernel_modules")]
+    NodeKernelModules,
 }
 
 impl LocalReadTool {
@@ -122,13 +124,18 @@ impl LocalReadTool {
             Self::NodeDevices => "node.devices",
             Self::NodeResolver => "node.resolver",
             Self::NodePci => "node.pci",
+            Self::NodeKernelModules => "node.kernel_modules",
         }
     }
 
     pub fn requires_node_scope(self) -> bool {
         matches!(
             self,
-            Self::NodeInventory | Self::NodeDevices | Self::NodeResolver | Self::NodePci
+            Self::NodeInventory
+                | Self::NodeDevices
+                | Self::NodeResolver
+                | Self::NodePci
+                | Self::NodeKernelModules
         )
     }
 }
@@ -156,6 +163,8 @@ pub enum LocalReadBinding {
     NodeResolver {},
     #[serde(rename = "node.pci")]
     NodePci(DeviceInventoryQuery),
+    #[serde(rename = "node.kernel_modules")]
+    NodeKernelModules(DeviceInventoryQuery),
     #[serde(rename = "volume.usage")]
     VolumeUsage { target_id: String },
     #[serde(rename = "volume.files")]
@@ -189,6 +198,9 @@ impl From<LocalReadTool> for LocalReadBinding {
             LocalReadTool::NodeDevices => Self::NodeDevices(BlockInventoryQuery::default()),
             LocalReadTool::NodeResolver => Self::NodeResolver {},
             LocalReadTool::NodePci => Self::NodePci(DeviceInventoryQuery::default()),
+            LocalReadTool::NodeKernelModules => {
+                Self::NodeKernelModules(DeviceInventoryQuery::default())
+            }
         }
     }
 }
@@ -202,6 +214,7 @@ impl LocalReadBinding {
             Self::NodeDevices(_) => LocalReadTool::NodeDevices.name(),
             Self::NodeResolver {} => LocalReadTool::NodeResolver.name(),
             Self::NodePci(_) => LocalReadTool::NodePci.name(),
+            Self::NodeKernelModules(_) => LocalReadTool::NodeKernelModules.name(),
             Self::VolumeUsage { .. } => "volume.usage",
             Self::VolumeFiles { .. } => "volume.files",
             Self::VolumeReadChunk { .. } => "volume.read_chunk",
@@ -218,6 +231,7 @@ impl LocalReadBinding {
             Self::NodeDevices(_) => Some(LocalReadTool::NodeDevices),
             Self::NodeResolver {} => Some(LocalReadTool::NodeResolver),
             Self::NodePci(_) => Some(LocalReadTool::NodePci),
+            Self::NodeKernelModules(_) => Some(LocalReadTool::NodeKernelModules),
             Self::VolumeUsage { .. }
             | Self::VolumeFiles { .. }
             | Self::VolumeReadChunk { .. }
@@ -239,6 +253,7 @@ impl LocalReadBinding {
             | Self::NodeInventory {}
             | Self::NodeResolver {}
             | Self::NodePci(_)
+            | Self::NodeKernelModules(_)
             | Self::NodeDevices(_) => None,
         }
     }
@@ -248,7 +263,7 @@ impl LocalReadBinding {
         let Some((id, _)) = self.target() else {
             return Some(match self {
                 Self::NodeDevices(query) => json!(query),
-                Self::NodePci(query) => {
+                Self::NodePci(query) | Self::NodeKernelModules(query) => {
                     let mut page = query.clone();
                     page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
                     json!(page)
@@ -294,6 +309,7 @@ impl LocalReadBinding {
             | Self::NodeInventory {}
             | Self::NodeResolver {}
             | Self::NodePci(_)
+            | Self::NodeKernelModules(_)
             | Self::NodeDevices(_) => unreachable!(),
         }
     }

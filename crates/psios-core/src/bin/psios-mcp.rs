@@ -4,11 +4,11 @@ mod modern;
 
 use clap::{Parser, ValueEnum};
 use psios_api::{
-    ApiError, ApiResult, Client, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
-    MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS, MAX_PCI_INVENTORY_ROWS,
-    MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,
-    ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef, VolumeFileChunkQuery,
-    VolumeFilesQuery, id, parse,
+    ApiError, ApiResult, Client, FlatpakContextQuery, LocalReadBinding, LocalReadTool,
+    LocalReadToolsRequest, MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS,
+    MAX_LOCAL_READ_BINDINGS, MAX_PCI_INVENTORY_ROWS, MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET,
+    MAX_VOLUME_FILES_PAGE, ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef,
+    VolumeFileChunkQuery, VolumeFilesQuery, id, parse,
 };
 use rustix::{fs::OFlags, process::geteuid};
 use serde_json::{Map, Value, json};
@@ -68,6 +68,9 @@ struct Options {
     /// Include live observations for one exact managed Application ID.
     #[arg(long, value_name = "APPLICATION_ID", value_parser = parse_target)]
     application_inspect: Option<String>,
+    /// Include the static permissions of one exact installed system Flatpak deployment.
+    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_context)]
+    flatpak_context: Option<FlatpakContextQuery>,
     /// Enable modern durable Tasks for an exact local endpoint identity.
     #[arg(long, value_name = "ENDPOINT_ID", value_parser = parse_endpoint)]
     tasks_endpoint: Option<String>,
@@ -87,6 +90,26 @@ fn parse_target(id: &str) -> Result<String, &'static str> {
         return Err("invalid resource ID");
     }
     Ok(id.to_owned())
+}
+
+fn parse_flatpak_context(value: &str) -> Result<FlatpakContextQuery, &'static str> {
+    const ERROR: &str =
+        "expected a full Flatpak app reference followed by @ and a 64-digit lowercase commit";
+    let (reference, expected_commit) = value.rsplit_once('@').ok_or(ERROR)?;
+    if !reference.starts_with("app/")
+        || reference.len() > 421
+        || reference.contains('@')
+        || expected_commit.len() != 64
+        || !expected_commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ERROR);
+    }
+    Ok(FlatpakContextQuery {
+        reference: reference.to_owned(),
+        expected_commit: expected_commit.to_owned(),
+    })
 }
 
 fn parse_endpoint(id: &str) -> Result<String, &'static str> {
@@ -551,6 +574,9 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeFlatpakApplications(_) => {
             "Read a bounded page of installed Flatpak application refs, origins and full commits from the default system installation."
         }
+        LocalReadBinding::NodeFlatpakContext(_) => {
+            "Read the static sandbox and bus permissions of the exact configured system Flatpak deployment."
+        }
         LocalReadBinding::VolumeUsage { .. } => {
             "Measure file and allocation usage of the configured volume root."
         }
@@ -709,6 +735,12 @@ fn main() -> io::Result<()> {
             target_id,
             include_usage: false,
         });
+    }
+    if let Some(query) = options.flatpak_context {
+        bindings.push(LocalReadBinding::NodeFlatpakContext(query));
+    }
+    if bindings.len() > MAX_LOCAL_READ_BINDINGS {
+        return Err(io::Error::other("too many configured local read tools"));
     }
     if bindings.is_empty() {
         bindings.push(LocalReadBinding::SystemStatus {});

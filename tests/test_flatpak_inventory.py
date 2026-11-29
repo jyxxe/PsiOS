@@ -239,3 +239,67 @@ class FlatpakMcp(McpTaskFixture, unittest.TestCase):
         self.assertEqual(len(self.tasks()), 2)
         self.node.call("Grant.Revoke", target(grant["grant_ref"]))
         self.assertEqual(self.task_call(resumed, "tasks/get", {"taskId": handle})["error"]["code"], -32602)
+
+    def test_context_binding_rejects_argument_overrides_and_fences_other_revisions(self):
+        app, other = installed_apps()
+        grant = self.grant([self.node_id], units=8, tools=[CONTEXT_TOOL])
+        inventory = self.grant([self.node_id], tools=[TOOL])
+        override = [FLATPAK, "override", "--system"]
+        subprocess.run([*override, "--socket=wayland", "--filesystem=xdg-documents:ro",
+                        "--talk-name=org.freedesktop.Notifications", "--env=PSIOS_SYNTHETIC_CONTEXT=hidden-qa",
+                        FIXTURE_APPS[0]], check=True, timeout=12)
+        self.addCleanup(subprocess.run, [*override, "--reset", FIXTURE_APPS[0]], check=True, timeout=12)
+
+        def flags(deployment):
+            return ("--flatpak-context", deployment["reference"] + "@" + deployment["commit"])
+
+        def legacy(delegation):
+            client = Wire([*self.adapter_command(delegation), "--protocol", LEGACY, *flags(app)])
+            self.addCleanup(client.close)
+            client.initialize()
+            return client
+
+        unprivileged = legacy(inventory)
+        self.assertEqual(unprivileged.request("tools/list")["result"]["tools"], [])
+        self.assertEqual(unprivileged.invoke(CONTEXT_TOOL)["structuredContent"], {"code": "PermissionDenied"})
+        reader = legacy(grant)
+        [listed] = reader.request("tools/list")["result"]["tools"]
+        self.assertEqual(listed["name"], CONTEXT_TOOL)
+        self.assertEqual(listed["inputSchema"], {"type": "object", "additionalProperties": False})
+        self.assertTrue(listed["annotations"]["readOnlyHint"])
+        invalid = reader.request("tools/call", {"name": CONTEXT_TOOL, "arguments": {"reference": other["reference"]}})
+        self.assertEqual(invalid["result"]["structuredContent"], {"code": "InvalidArgument"})
+        self.assertEqual(self.tasks(), [])
+        delivered = self.check_receipt(reader.invoke(CONTEXT_TOOL), CONTEXT_TOOL, grant)["result"]
+        self.assertEqual((delivered["reference"], delivered["commit"]), (app["reference"], app["commit"]))
+        permissions = delivered["permissions"]
+        self.assertIn("wayland;", permissions["context"]["sockets"])
+        self.assertIn("xdg-documents:ro;", permissions["context"]["filesystems"])
+        self.assertEqual(permissions["session_bus_policy"]["org.freedesktop.Notifications"], "talk")
+        self.assertNotIn("hidden-qa", json.dumps(delivered))
+
+        fields = {"name": CONTEXT_TOOL}
+        invocation = key()
+        wire = self.task_wire(grant, extra=flags(app))
+        handle = self.task_call(wire, "tools/call", fields, invocation=invocation)["result"]["taskId"]
+        settled = self.wait_status(wire, handle)
+        recovered = self.check_receipt(settled["result"], CONTEXT_TOOL, grant)["result"]
+        self.assertEqual(recovered["permissions"], permissions)
+
+        for reconfigured in (other, dict(app, commit="0" * 64)):
+            peer = self.task_wire(grant, extra=flags(reconfigured))
+            self.assertEqual(self.task_call(peer, "tasks/get", {"taskId": handle})["error"]["code"], -32602)
+        wire.close()
+        self.node.stop(signal.SIGKILL)
+        self.node.start()
+        resumed = self.task_wire(grant, extra=flags(app))
+        self.assertEqual(self.task_call(resumed, "tools/call", fields, invocation=invocation)["result"]["taskId"], handle)
+        self.assertEqual(self.wait_status(resumed, handle), settled)
+        self.assertEqual(len(self.tasks()), 2)
+
+        stale = self.task_wire(grant, extra=flags(dict(app, commit="0" * 64)))
+        denied = self.task_call(stale, "tools/call", fields)["result"]["structuredContent"]
+        self.assertEqual(denied["code"], "PreconditionFailed")
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.assertEqual(self.task_call(resumed, "tools/list")["result"]["tools"], [])
+        self.assertEqual(self.task_call(resumed, "tasks/get", {"taskId": handle})["error"]["code"], -32602)

@@ -224,11 +224,7 @@ pub(crate) fn resolve_binding(
         .ok_or_else(|| err("RecoveryRequired", "local read tool target is inconsistent"))?;
     let action = Action::parse(name, &input)?;
     let target = action.target(db, actor)?;
-    if binding
-        .unbound_tool()
-        .is_some_and(LocalReadTool::requires_node_scope)
-        && !explicitly_scoped(db, delegation, &target.id)?
-    {
+    if binding.requires_node_scope() && !explicitly_scoped(db, delegation, &target.id)? {
         return Ok(None);
     }
     let audience = action.audience(db, actor, &delegation.reference(), &target)?;

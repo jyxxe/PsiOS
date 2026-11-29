@@ -2159,6 +2159,36 @@ class ShellTests(unittest.TestCase):
             self.assertEqual(shell.process.wait(timeout=5), 0)
             self.assertFalse(select.select([listener], [], [], 0)[0], "download requested another Core chunk")
 
+    def test_volume_download_rechecks_revocation_before_delivering_the_attachment(self):
+        node = self.node
+        _, grant, binding = self.file_volume(preview=True)
+        version = node.get(binding[0])["reference"]["version"]
+        proxy = node.base / "volume-download-revoke.sock"
+        waiting, release = Event(), Event()
+        methods = ("Principal.WhoAmI", "Task.Prepare", "Task.Submit", "Task.Wait",
+                   "Artifact.ReadChunk", "Capability.CheckLocalReadTool")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(2) as pool:
+            listener.bind(str(proxy))
+            listener.listen()
+            listener.settimeout(8)
+            forwarding = pool.submit(self.relay, listener, methods, "Artifact.ReadChunk", waiting, release)
+            shell = Shell(node, node.witness / "owner.token", proxy, files=binding, files_download=True)
+            self.addCleanup(shell.close)
+            body = {"path": "documents/会议记录.txt", "volume_version": version}
+            download = pool.submit(shell.http, "/api/volume-download", body, shell.pair()["token"])
+            try:
+                self.assertTrue(waiting.wait(8), "the last Core chunk did not reach the relay")
+                node.call("Grant.Revoke", target(grant["grant_ref"]))
+            finally:
+                release.set()
+            status, headers, fault = download.result(8)
+            self.assertEqual(status, 403)
+            self.assertEqual(fault["error"]["code"], "PermissionDenied")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertIsNone(headers["Content-Disposition"])
+            self.assertIsNone(headers["X-PsiOS-Digest"])
+            forwarding.result(8)
+
     def test_logout_during_volume_download_stops_before_submitting_the_prepared_task(self):
         node = self.node
         _, _, binding = self.file_volume(preview=True)

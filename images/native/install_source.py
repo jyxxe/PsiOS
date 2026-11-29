@@ -186,7 +186,8 @@ def check_home(work, home, expected_uuid):
         raise ValueError("factory home partition does not contain only the empty native homes")
 
 
-def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> tuple[Path, dict]:
+def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str,
+                *, target_size=None, allow_larger=False) -> tuple[Path, dict]:
     """Return verified source bytes and authenticated build facts in the private workdir."""
     digest_field(receipt_sha256, "pinned receipt")
     work = work.absolute()
@@ -203,6 +204,13 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
         deployment_sha256 = digest_field(manifest.get("deployment_manifest_sha256"), "deployment manifest")
         initramfs_sha256 = digest_field(manifest.get("installed_initramfs_sha256"), "installed initramfs")
         size = layout.image_mib * MIB
+        if target_size is not None and target_size != size:
+            if not allow_larger:
+                raise ValueError("block device and native image must have the same exact size")
+            if target_size < size:
+                raise ValueError("target must fit all factory image partitions")
+            if target_size > MAX_TARGET_BYTES or target_size % SECTOR_BYTES:
+                raise ValueError("larger targets require whole 512-byte sectors and at most 2 TiB")
         staged_image = scratch / "factory.raw"
         create.boot_media.pinned_copy(image, staged_image, image_sha256, size, sparse=True)
         if staged_image.stat().st_size != size:

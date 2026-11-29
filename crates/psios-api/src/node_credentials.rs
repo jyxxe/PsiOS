@@ -81,6 +81,8 @@ pub struct NodeJoinChallenge {
     pub confirmation: Option<NodeJoinConfirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<NodeJoinCancellation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<ResourceRef>,
 }
 
 impl Client {
@@ -130,6 +132,20 @@ impl Client {
     pub fn node_join_challenge(&self, id: &str) -> ApiResult<NodeJoinChallenge> {
         serde_json::from_value(self.call("Cluster.JoinChallenge.Get", json!({"id":id}))?)
             .map_err(|_| invalid("invalid Node join challenge response"))
+    }
+
+    /// Scope a challenge to the exact active credential binding of a local Cluster controller.
+    pub fn prepare_cluster_scoped_join_challenge(
+        &self,
+        controller: &ResourceRef,
+        credential: &NodeCredential,
+        ttl_seconds: u32,
+    ) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Prepare",
+            json!({"controller":controller,"credential":credential,"ttl_seconds":ttl_seconds}),
+        )?)
+        .map_err(|_| invalid("invalid scoped Node join challenge response"))
     }
 
     pub fn confirm_node_join_challenge(

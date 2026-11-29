@@ -1,4 +1,6 @@
 //! Local controller-side verification of a prospective Node's pinned credential.
+pub(crate) mod controller;
+
 use crate::{
     Result, after,
     db::{Db, Doc},
@@ -15,6 +17,7 @@ use serde_json::{Value, json};
 
 pub(crate) const JOIN_FORMAT: u32 = crate::node::credentials::FORMAT + 1;
 pub(crate) const CANCEL_FORMAT: u32 = JOIN_FORMAT + 1;
+pub(crate) const CONTROLLER_FORMAT: u32 = CANCEL_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]
@@ -22,6 +25,7 @@ pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 struct Prepare {
     credential: NodeCredential,
     ttl_seconds: u32,
+    controller: Option<ResourceRef>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +115,9 @@ fn public(record: &Doc, expired: bool) -> Value {
     if let Some(cancellation) = record.body.get("cancellation") {
         response["cancellation"] = cancellation.clone();
     }
+    if let Some(controller) = record.spec.get("controller") {
+        response["controller"] = controller.clone();
+    }
     response
 }
 
@@ -122,9 +129,13 @@ pub(crate) fn prepare(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
         "InvalidArgument",
         "Node join challenge lifetime must be 1–120 seconds",
     )?;
-    let audience = db.meta("authority")?;
-    db.of(&audience, "Node")?;
-    valid_pin(&request.credential, &audience)?;
+    let local = db.meta("authority")?;
+    db.of(&local, "Node")?;
+    valid_pin(&request.credential, &local)?;
+    let audience = match &request.controller {
+        Some(reference) => controller::audience(db, actor, reference)?,
+        None => local,
+    };
     let clock = policy::deadline::Clock::sample()?;
     let (active, same_peer): (u32, u32) = db.c.query_row(
         "SELECT count(*), coalesce(sum((spec->'credential'->>'node_id')=?1),0) FROM current
@@ -157,8 +168,11 @@ pub(crate) fn prepare(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
         .millis
         .saturating_add(i64::from(request.ttl_seconds) * 1_000);
     let id = psios_api::id("node-join-challenge");
-    let spec = json!({"credential":request.credential,"audience":audience,
+    let mut spec = json!({"credential":request.credential,"audience":audience,
         "challenge":challenge,"expires_at":after(i64::from(request.ttl_seconds))});
+    if let Some(reference) = request.controller {
+        spec["controller"] = serde_json::to_value(reference)?;
+    }
     let challenge_digest = sha256(&canonical(&spec));
     let record = db.create(JOIN_CHALLENGE_KIND, &id, actor, spec,
         json!({"lifecycle":"Pending","boot_id":clock.boot.boot_id,"time_namespace":clock.time_ns,
@@ -211,8 +225,12 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     let audience = record.spec["audience"]
         .as_str()
         .ok_or_else(|| err("RecoveryRequired", "Node join challenge has no audience"))?;
+    let scoped_audience = match record.spec.get("controller") {
+        Some(reference) => controller::audience(db, actor, &decode(reference)?)?,
+        None => db.meta("authority")?,
+    };
     require(
-        audience == db.meta("authority")?,
+        audience == scoped_audience,
         "RecoveryRequired",
         "Node join challenge belongs to another authority",
     )?;

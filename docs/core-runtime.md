@@ -61,6 +61,10 @@ Rust SDK 可将响应解为 `NodeCredential` 和 `SignedNodeJoinProof`。验证�
 
 Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返回的 `NodeJoinChallenge::signing_request` 生成签名。控制端通过明确的 `NodeJoinChallengeState` 和原挑战引用判断确认或取消结果。[SDK 接口](../crates/psios-api/src/node_credentials.rs)
 
+本机所有者可调用 `Cluster.Controller.Initialize`，以当前有效节点凭据的完整 `credential` 引用登记单控制器。每个本机权威只有一个控制器。 `Cluster.Controller.Get` 返回稳定的 `cluster_id` 和当前绑定。使用 `Cluster.JoinChallenge.Prepare` 时附上控制器的完整 `controller` 引用，Core 将此集群 ID 用作验证方标识，并在确认前重新核对凭据和控制器修订。
+
+轮换或撤销本机签名凭据后，控制器报告 `RebindRequired`。用 `Cluster.Controller.RebindCredential` 提交原控制器引用与新凭据引用，可恢复签发并保留集群 ID。旧绑定下的待处理挑战可取消。控制器状态用于本机挑战验证，成员登记、对端控制器认证和网络传输待开发。[控制器轮换与旧挑战验收](../tests/test_cluster_controller.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

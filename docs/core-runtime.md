@@ -49,6 +49,12 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 Rust SDK 可将响应解为 `NodeCredential` 和 `SignedNodeJoinProof`。验证时传入独立信任的当前凭据及本次签发的标识和挑战。SDK 核对凭据状态、精确资源引用和 Ed25519 签名。验证方管理挑战的单次消费。[SDK 验签](../crates/psios-api/src/node_credentials.rs)
 
+### 已安装的系统 Flatpak 应用
+
+`node.flatpak_apps` 使用本机 Flatpak 后端读取已部署的系统应用。向当前 Node 显式授予 `node.flatpak_apps`、`task.submit` 和 `task.read` 后，可用 `{}` 提交任务。条目包含完整应用引用、活动提交摘要及可用的来源名称。Core 以固定参数运行系统 Flatpak，比较两次有界观测。后端缺失或返回无效观测时，任务报告 `DependencyUnavailable`。
+
+每页最多 32 条且条目总量不超过 12 KiB，整次观测最多 256 个应用。设置 `limit` 控制页长，续页原样传入 `next_cursor`。安装内容、启动、挂载命名空间或委托范围发生变化时，旧游标返回 `ResyncRequired`。历史页继续按原任务的制品权限读取。当前范围是默认系统安装的只读应用诊断。[真实部署验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)
@@ -268,7 +274,16 @@ Debian 软件包以 `Type=notify` 启动 Core。主进程在核对权威状态�
 
 未挂载卷的文件读取、目录列表、用量和完整性结果在发布前再次核对原 Task 的许可。撤权或取消后的读取不生成新制品，迟到的读取结果仅记录围栏状态。已结算的制品仍按原有读取权限提供。
 
+`psiosctl volume-read` 从具有明确修订的卷读取普通文件。使用允许 `volume.read_chunk`、`task.submit` 和 `task.read` 且明确包含该卷的委托。默认最多读取 96 KiB，可用 `--max-bytes` 设置至 384 KiB。命令逐块核对已结算的原制品和块摘要，所有块须来自同一文件修订。读完并核对长度后才向标准输出写入二进制字节。块之间替换文件、撤销续读授权或超过限额会使命令失败。[实际 CLI 与并发替换验收](../tests/test_volume_read_cli.py)
+
+```bash
+ctl volume-read --volume "$VOLUME_ID" --revision "$VOLUME_REVISION" \
+  --delegation "$DELEGATION_ID" notes/import.json
+```
+
 直接 OCI 安装、暂存、选择和卸载的变更与原 Task 回执在同一权威事务提交。调用 Docker 时仅检查镜像。提交目录变更前，Core 复核原许可、授权、审批及目标修订。格式 124 记录精确的 `PermitBound` 派发边界。重启后仍处于该边界的 Task 以 `NotStarted` 结束并释放应用、卷占用。若 SQLite 已提交而见证尚待确认，重启沿用原成功回执。两种情况都保留审批使用及幂等记录。升级后禁止旧版写入，历史上已标为启动效果的记录继续沿用原恢复边界。[真实 Docker、进程中断与升级验收](../tests/oci_catalog_settlement.py)
+
+卸载后的 `Resource.Get` 在 Application 状态中提供 `retained_data`。每项记录卸载时绑定的 `volume_id` 和 `data_incarnation`。无绑定卷的应用返回空数组。卷内容和读取权限继续由原卷管理，核对当前卷需要对应的卷权限。
 
 新启动的容器会记录 Docker Engine ID。如果停止操作在引擎删除容器后丢失回执，应用和卷仍保留占用。运行新的 `application.health` Task，由同一引擎确认原容器及该应用的受管实例均已消失。把该检查的 ArtifactRef 作为 `evidence_ref` 提交至 `Operation.Reconcile`，服务才会一并结算停止操作、运行实例和卷解绑。引擎不可达、引擎身份变化、容器仍在或使用旧版缺少引擎身份的记录时，都无法用缺失观测释放卷。
 启动流程会在核验容器配置后、请求 Docker 启动前，将引擎 ID、容器 ID、原 Operation 和应用、卷修订存入带见证的检查点。Core 在派发前和收到启动回执后检查 Docker 报告的 CPU、内存、禁用 swap、PID 和临时目录限额，同时核对只读根、独立命名空间、无额外设备与特权，以及获准的卷绑定。原生临时目录 `/tmp` 带有 `noexec`、`nosuid` 和 `nodev`。
@@ -277,9 +292,9 @@ Debian 软件包以 `Type=notify` 启动 Core。主进程在核对权威状态�
 
 使用本机 cgroup v2 时，针对运行中的容器，Core 还会核对宿主 PID 所属的 Docker cgroup，从内核读取 CPU 配额与 burst、内存、swap 和进程数限额。`effective_limits.source` 为 `LinuxCgroupV2` 时，观测附带实际限额及 cgroup inode。旧 cgroup v1 配置沿用引擎检查，观测来源为 `DockerCgroupV1`。[Linux cgroup v2 控制项](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
-若启动回执丢失，先运行新的 `application.health`，再向 `Operation.Reconcile` 提交该 ArtifactRef。同一引擎须确认原容器仍在运行，镜像、隔离配置和限额观测符合获准范围，Core 才会登记运行实例、挂载卷并结算原任务。容器只完成创建、已经退出、配置或读出的限额不符、引擎不可达，或中断发生在检查点写入之前时，原操作继续保留占用。旧版生成的观测须用新检查刷新后再提交对账。[真实 Docker 对账验收](../tests/oci_recovery.py)
+已提交启动检查点但丢失启动回执时，先运行新的 `application.health`，再向 `Operation.Reconcile` 提交该 ArtifactRef。同一引擎须确认原容器仍在运行，镜像、隔离配置和限额观测符合获准范围，Core 才会登记运行实例、挂载卷并结算原任务。在此边界上，容器从未启动、已经退出、配置或读出的限额不符或引擎不可达时，原操作继续保留占用。旧版生成的观测须用新检查刷新后再提交对账。[真实 Docker 对账验收](../tests/oci_recovery.py)
 
-从格式 109 起，Core 在发送 Docker 创建请求前记录原批准、引擎与启动身份、应用与卷修订，并把一次性标识写入创建请求。收到完整容器 ID 后，先保存创建回执，再进行启动检查或现场补偿。丢失 Docker 创建回执时，可由本地所有者取得限定于原 Operation、应用与绑定卷的两项授权。先用 `application.inspect_start_create` 按原 Operation 的 ID 与修订检查同一引擎。检查核对完整容器 ID、创建标识、从未启动的状态、原静态配置和卷身份。
+从格式 109 起，Core 在发送 Docker 创建请求前记录原批准、引擎与启动身份、应用与卷修订，并把一次性标识写入创建请求。收到完整容器 ID 后，先保存创建回执，再进行启动检查或现场补偿。丢失 Docker 创建回执，或已保存创建回执但尚未提交启动检查点时，本地所有者可取得限定于原 Operation、应用与绑定卷的两项授权。先用 `application.inspect_start_create` 按原 Operation 的 ID 与修订检查同一引擎。检查核对完整容器 ID、创建标识、从未启动的状态、原静态配置和卷身份。已有创建回执时还必须匹配记录中的容器 ID。
 
 确认原容器存在后，提交 `application.discard_start_create`，参数为应用的 `target`、原 `operation_ref` 和检查制品 `evidence_ref`。独立审批后，Core 在同一连接上重新读取确切容器，提交删除检查点，再请求一次不带强制或删卷选项的删除。删除回执丢失时，先用新的独立检查结算清理 Operation。原 Operation 还需由检查制品确认删除后才能结算为已知失败并释放原应用与卷占用。删除前缺少容器、引擎或启动身份变化、旧格式缺少创建证据，以及已经达到启动检查点的记录均不能使用这条清理路径。适用范围为受信任的本地 Docker Engine。[真实回执丢失与格式升级验收](../tests/oci_create_intent.py)
 
@@ -792,6 +807,8 @@ Core 在真正派发时重查项目成员、授权和工作项修订。在同一
 
 房间使用与私聊相同的 `Message.Prepare`、`Message.Send`、读取与已读确认接口。历史政策固定为 `FromJoin`。接受邀请时记录当时的消息序号。之后仅能读取加入后的消息，指向此前正文的回复链接对该成员省略。发送窗口、历史游标和已读位点绑定成员实例。消息提交、成员变化和撤权都由同一个 Core 写事务裁决，消息回执记录提交时的成员修订和写者代次。
 
+本机消息线程以会话中一条可见的顶层消息 ID 标识。通过 `Message.Prepare` 的 `thread_id` 发送同线程消息。可同时给出 `reply_to_message_id`，指向线程根或同一线程中的可见消息。`Message.List` 加 `thread_id` 按原会话顺序返回根消息及该线程的回复。普通会话历史照常包含这些消息，读者无权访问线程根时会省略线程 ID。线程分页游标绑定主体与成员实例，仅能用于同一线程分页。普通会话的已读位置仍由其完整历史游标确认。旧消息及原回复关系沿用旧有可见范围。[线程与成员验收](../tests/test_chat_rooms.py)
+
 房间席位计入活跃成员和未到期的待接受邀请。重开归档房间时在同一事务内为节点和现有成员重新核对名额。保留正文仍受会话和节点配额约束，新增记录受权威存储余量约束。群聊当前提供本机持久文本、明确邀请和拉取，后续接入线程、订阅投递、附件与 Agent 唤醒。[群聊权限、并发与恢复](../tests/test_chat_rooms.py) · [格式 19 原地升级](../tests/rooms_upgrade.py)
 
 ## 通过 MCP STDIO 调用本机只读工具
@@ -811,6 +828,8 @@ psios-mcp --socket /run/psios/api.sock --service-uid PSIOS_UID \
 格式 149 可显式配置 `--tool node.resolver`。在当前 Node 的精确授权下，两种协议都可读取 Core 挂载命名空间的解析器配置。工具接受空参数。现代 Tasks 句柄在适配器和 Core 重启后可核对原观测，配置变化后提交新任务即可读取当前值。[MCP 授权与持久结果验收](../tests/test_mcp_tasks.py)
 
 使用 `--tool node.pci` 可在两种 MCP 协议中读取当前 Node 的 PCI 设备页。部署者须指定该 Node 的委托。MCP 空参数返回有界的第一页，`limit` 和 `next_cursor` 沿用 `node.pci` 的系统接口。现代持久句柄可重连读取原页。撤销委托后停止列出工具，并拒绝读取该委托下的 MCP 句柄。[授权、分页及进程恢复验收](../tests/test_mcp_tasks.py)
+
+用 `--tool node.usb` 可在两种 MCP 协议中以同一 Node 委托读取 USB 设备页。使用返回的 `next_cursor` 继续读取。换设备后需从首页重新枚举，已完成的现代 Tasks 句柄可以重新读取原制品。[真实 USB 热插拔与 MCP 验收](../tests/native_usb_inventory.py)
 
 调用使用正常的 `Task.Prepare`、`Task.Submit`、任务等候和 `Artifact.Read`，并在返回结果前重新核对指定授权。成功结果包含本地 Task ID 和受权结果。提交回执丢失时，SDK 用原始提交键查找已接受的 Task 或核对是否可重试。连接关闭或客户端取消通知不改变已经提交的只读 Task。它可在授权与 30 秒 Task 截止时间内继续，由 Core 保存结果。本地所有者可按原 Task 修订调用 `Task.Cancel`。适配器对结果等待 10 秒，Core Unix 套接字无法立即连接时返回传输错误，连接建立后沿用 SDK 的读写超时。每个 STDIO 连接串行处理，限制单帧 64 KiB，并按秒限制该连接的工具调用次数。
 

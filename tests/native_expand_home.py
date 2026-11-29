@@ -1,6 +1,7 @@
 """Grow a stopped native PsiOS home partition and boot both deployments."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,6 +89,11 @@ def exercise(args, work):
     write_at(source, start, b"occupied")
     occupied = sha(source)
     expanded = [*upgrade, "--expand-home-mib", str(NEW_HOME_MIB)]
+    missing_tool = subprocess.run(expanded, capture_output=True, text=True, timeout=30,
+                                  env={**os.environ, "PATH": str(work / "no-tools")})
+    assert missing_tool.returncode != 0 and not missing_tool.stdout, missing_tool
+    assert "boot assembly utility is unavailable: resize2fs" in missing_tool.stderr, missing_tool.stderr
+    assert not candidate.exists() and sha(source) == occupied
     rejected = subprocess.run(expanded, capture_output=True, text=True, timeout=120)
     assert rejected.returncode != 0 and "contains data outside its original partition" in rejected.stderr, rejected.stderr
     assert not candidate.exists() and sha(source) == occupied
@@ -95,6 +101,8 @@ def exercise(args, work):
     assert sha(source) == before
 
     result = json.loads(subprocess.check_output(expanded, timeout=330))
+    resize = Path(shutil.which("resize2fs"))
+    assert result["boot_assembly_tools"]["executable_sha256"]["resize2fs"] == sha(resize)
     assert result["geometry_mib"] == {"state_mib": 192, "home_mib": NEW_HOME_MIB, "image_mib": NEW_DISK_MIB}
     assert result["upgrade"]["home_expansion"] == {"previous_mib": OLD_HOME_MIB, "target_mib": NEW_HOME_MIB}
     assert result["upgrade"]["previous_image_sha256"] == before and sha(source) == before

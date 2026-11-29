@@ -944,7 +944,7 @@ def check_filesystem(work, disk, index, expected_uuid, layout):
     return fs, pending
 
 
-def expand_home(work, disk, homes, previous_gpt, previous_layout, layout, home_uuid):
+def expand_home(work, disk, homes, previous_gpt, previous_layout, layout, home_uuid, *, tools):
     target_bytes = layout.home_mib * MIB
     previous_backup = (previous_gpt["lastlba"] + 1) * SECTOR_BYTES
     verify_relocated_gpt(disk, previous_layout.disk_bytes, previous_gpt)
@@ -967,7 +967,7 @@ def expand_home(work, disk, homes, previous_gpt, previous_layout, layout, home_u
         raise ValueError("could not prepare the verified home filesystem for resizing")
     with homes.open("r+b") as image:
         image.truncate(target_bytes)
-    subprocess.run(["resize2fs", homes], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.run(tools.command(["resize2fs", homes], None), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    check=True, timeout=120, preexec_fn=file_limit(target_bytes))
     with homes.open("rb") as image:
         image.seek(1024)
@@ -1018,7 +1018,7 @@ def read_root_file(work, fs, member, limit, modes):
     return read_partition_file(work, fs, member, limit)
 
 
-def source_snapshot(work, disk, source_fd, prior, layout, signing, *, expanded_layout=None):
+def source_snapshot(work, disk, source_fd, prior, layout, signing, *, tools, expanded_layout=None):
     disk_size = layout.disk_bytes
     before = os.fstat(source_fd)
     flags = fcntl.fcntl(source_fd, fcntl.F_GETFL)
@@ -1026,6 +1026,8 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing, *, expanded_l
         raise ValueError("previous PsiOS disk requires a regular read-only descriptor")
     if before.st_size != disk_size:
         raise ValueError("unsupported previous PsiOS disk size")
+    if expanded_layout is not None:
+        tools.command(["resize2fs"], None)
     options = f"driver=raw,file.driver=file,file.filename=/proc/self/fd/{source_fd},file.locking=on"
     subprocess.run(["qemu-img", "convert", "--image-opts", "-m", "1", "-O", "raw", options, disk],
                    pass_fds=(source_fd,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True,
@@ -1061,7 +1063,7 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing, *, expanded_l
     if not isinstance(cfg, dict) or (cfg.get("state_dir"), cfg.get("witness_dir")) != ("/var/lib/psios", "/var/lib/psios.witness"):
         raise ValueError("offline upgrade requires the native state and witness locations")
     if expanded_layout is not None:
-        expand_home(work, disk, homes, gpt, layout, expanded_layout, prior["home_uuid"])
+        expand_home(work, disk, homes, gpt, layout, expanded_layout, prior["home_uuid"], tools=tools)
     homes.unlink()
     replayed = [part for part, replay in ((2, replayed_state), (3, replayed_home)) if replay]
     return digest, replayed, core_config
@@ -1181,7 +1183,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         directory.mkdir(mode=0o700)
     candidate_disk, trial_disk = candidate_work / "installed.raw", trial_work / "installed.raw"
     source_digest, replayed, configuration = source_snapshot(
-        candidate_work, candidate_disk, source_fd, prior, layout, signing)
+        candidate_work, candidate_disk, source_fd, prior, layout, signing, tools=tools)
     normalized = sha256(candidate_disk)
     with candidate_disk.open("rb") as frozen, trial_disk.open("xb") as clone:
         copy_sparse(frozen, clone, layout.disk_bytes, replace=False)
@@ -1275,7 +1277,7 @@ def build(args):
             instance, home_id = prior["state_uuid"], prior["home_uuid"]
             with boot_media.regular_file(args.upgrade_from) as source:
                 source_digest, replayed, core_config = source_snapshot(
-                    work, disk, source.fileno(), prior, layout, signing, expanded_layout=expanded_layout)
+                    work, disk, source.fileno(), prior, layout, signing, tools=tools, expanded_layout=expanded_layout)
             if expanded_layout is not None:
                 layout = expanded_layout
             if args.trial_boot:

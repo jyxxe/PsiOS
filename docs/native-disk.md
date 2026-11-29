@@ -197,7 +197,7 @@ sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 
 新制品的部署清单和构建回执记录 `boot_gpt`，包括磁盘 GUID 及 GPT 分区条目的 SHA-256。系统在挂载持久分区前分别核对磁盘开头和末尾的 GPT 副本。安装到较大磁盘时允许备份 GPT 随磁盘末尾迁移，磁盘 GUID 与分区条目须保留。隔离试启动使用自己的磁盘 GUID，并核对与候选部署一致的分区条目。停机升级核对已含 GPT 证据的来源回执。旧回执可按原有流程升级，新制品记录核验过的 GPT 身份。检测到不符时在串口报告 `deployment-gpt`，可用独立救援介质检查原盘。[GPT 停机验收](../tests/native_storage.py)
 
-在另一台 Linux 主机上，可用归档内的 `python3 native/inspect_gpt.py node.raw --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"` 对停机 raw 镜像或冷备份作只读诊断。它分别报告主 GPT、备份 GPT 和保护 MBR，可区分 GPT 校验和损坏与有效 GPT 的身份不符。两份 GPT 与可信回执相符时返回 0。报告 `RecoveryRequired` 时返回 1，镜像保持原样。诊断需使用包含 `boot_gpt` 的可信回执。
+在另一台 Linux 主机上，可用归档内的 `python3 native/inspect_gpt.py node.raw --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"` 对停机 raw 镜像或冷备份作只读诊断。它分别报告主 GPT、备份 GPT 和保护 MBR，可区分 GPT 校验和损坏与有效 GPT 的身份不符。两份 GPT 均须与可信回执相符，且首个可用扇区一致，诊断才会返回 0。报告 `RecoveryRequired` 时返回 1，镜像保持原样。诊断需使用包含 `boot_gpt` 的可信回执。
 
 ## 停机整盘备份和恢复副本
 

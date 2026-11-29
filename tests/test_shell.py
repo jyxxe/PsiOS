@@ -478,6 +478,38 @@ class ShellTests(unittest.TestCase):
         self.error(shell, 403, "PermissionDenied", route, data=query, token=bearer)
         self.assertEqual(shell.http("/api/node-flatpak", {}, bearer)[0], 200)
 
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_context_rechecks_revocation_before_delivering_the_result(self):
+        self.apply_flatpak_override()
+        app = installed_apps()[0]
+        query = dict(reference=app["reference"], expected_commit=app["commit"])
+        inventory, _ = self.flatpak_grant()
+        context, grant = self.flatpak_grant(CONTEXT_TOOL)
+        node = self.node
+        proxy = node.base / "flatpak-context-race.sock"
+        waiting, release = Event(), Event()
+        methods = ("Principal.WhoAmI", "Capability.CheckLocalReadTool", "Task.Prepare", "Task.Submit", "Task.Wait",
+                   "Artifact.ReadChunk", "Capability.CheckLocalReadTool")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(2) as pool:
+            listener.bind(str(proxy))
+            listener.listen()
+            listener.settimeout(8)
+            forwarded = pool.submit(self.relay, listener, methods, "Artifact.ReadChunk", waiting, release)
+            shell = Shell(node, node.witness / "owner.token", proxy, flatpak_delegation=inventory,
+                          flatpak_context_delegation=context)
+            self.addCleanup(shell.close)
+            result = pool.submit(shell.http, "/api/node-flatpak-context", query, shell.pair()["token"])
+            try:
+                self.assertTrue(waiting.wait(8))
+                node.call("Grant.Revoke", target(grant))
+            finally:
+                release.set()
+            forwarded.result(8)
+            status, headers, denied = result.result(8)
+            self.assertEqual((status, headers["Cache-Control"], denied["error"]["code"]),
+                             (403, "no-store", "PermissionDenied"))
+            self.assertNotIn("permissions", denied)
+
     @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
                          "requires real Flatpak deployments, headless Chrome and Node.js")
     def test_browser_flatpak_context_clears_on_minimize_and_leaves_catalog_authorized(self):

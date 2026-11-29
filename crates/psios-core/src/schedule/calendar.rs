@@ -186,6 +186,36 @@ mod tests {
     }
 
     #[test]
+    fn does_not_select_an_expired_short_window_in_a_real_dst_fold() {
+        use crate::schedule::{coalescence::representative, due_ms, instant};
+
+        let mut calendar = ny("2027-11-07", "01:30:00", 1, Fold::Both, Gap::Reject);
+        calendar.window_seconds = 120;
+        calendar.missed = Missed::Coalesce;
+        let windows = calendar.plan().unwrap().windows;
+        assert_eq!(windows.len(), 2);
+        assert_eq!(timestamp(windows[0].run_at), "2027-11-07T05:30:00Z");
+        assert_eq!(timestamp(windows[0].deadline_at), "2027-11-07T05:32:00Z");
+        assert_eq!(timestamp(windows[1].run_at), "2027-11-07T06:30:00Z");
+        assert_eq!(timestamp(windows[1].deadline_at), "2027-11-07T06:32:00Z");
+        let at = |value| due_ms(instant(value).unwrap());
+        assert_eq!(
+            representative(&windows, at("2027-11-07T05:31:59Z")),
+            Some(0)
+        );
+        assert_eq!(representative(&windows, at("2027-11-07T05:32:00Z")), None);
+        assert_eq!(representative(&windows, at("2027-11-07T06:31:00Z")), None);
+        assert_eq!(
+            representative(&windows[1..], at("2027-11-07T06:31:00Z")),
+            Some(0)
+        );
+        assert_eq!(
+            representative(&windows[1..], at("2027-11-07T06:32:00Z")),
+            None
+        );
+    }
+
+    #[test]
     fn skips_or_rejects_a_missing_local_time_in_a_real_zone() {
         let planned = ny("2026-03-07", "02:30:00", 3, Fold::Earlier, Gap::Skip)
             .plan()

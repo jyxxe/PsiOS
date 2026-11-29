@@ -355,6 +355,13 @@ jobs:
           python3 tests/native_enrollment.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Verify signed Cluster membership and evidence across two installed native nodes
+        run: |
+          python3 -B tests/native_node_join.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
+            --authenticated-offer --member-enrollment --export-transcript --signed-compatibility \
+            --signed-work-availability --export-compatibility-evidence
+
       - name: Expire a scoped grant and queued Task after real UTC rollback in a guest
         run: |
           python3 -B tests/native_grant_deadline.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \

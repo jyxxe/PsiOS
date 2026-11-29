@@ -74,3 +74,28 @@ fn strict_input_and_bounded_framing() {
         assert!(read_frame(&mut &f[..]).is_err())
     }
 }
+
+#[test]
+fn published_semantic_negative_examples_are_rejected() {
+    let manifest = file(&root().join("manifest.json"));
+    let mut checked = 0;
+    for example in manifest["examples"].as_array().unwrap() {
+        if example["expected"] != "Invalid" || example["validation"] != "Semantic" {
+            continue;
+        }
+        let name = example["schema"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(".schema.json");
+        let path = root().join(example["path"].as_str().unwrap());
+        let result = parse(&fs::read(&path).unwrap()).and_then(|v| contract(name, &v));
+        assert!(
+            result.is_err(),
+            "{} ({}) was accepted",
+            path.display(),
+            name
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no published semantic negative fixtures found");
+}

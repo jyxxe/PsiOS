@@ -1,0 +1,119 @@
+"""Check that build-host-package rejects an unusable output path before any build."""
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+TOOL = REPO / "tools" / "build-host-package"
+
+# Every packaging command is replaced so the tests observe whether a build started.
+STUB = """#!/bin/bash
+set -eu
+printf '%s' "$(basename "$0")" >> "$PSIOS_TEST_PACKAGE_LOG"
+printf ' %s\\n' "$*" >> "$PSIOS_TEST_PACKAGE_LOG"
+case "$(basename "$0")" in
+  dpkg-parsechangelog)
+    case "${1:-}" in
+      -SVersion) echo "1.0.0-1" ;;
+      -SMaintainer) echo "Test Maintainer <test@example.invalid>" ;;
+      *) echo "unexpected dpkg-parsechangelog arguments: $*" >&2; exit 1 ;;
+    esac ;;
+  dpkg-buildpackage)
+    : > ../psios-core_1.0.0-1_amd64.deb
+    : > ../psios-core_1.0.0-1_amd64.buildinfo ;;
+  rustc) printf 'rustc 1.100.0 (test)\\ncommit-hash: 0000\\n' ;;
+  *) echo "unexpected command: $0" >&2; exit 1 ;;
+esac
+"""
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Test",
+                    "-c", "user.email=test@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+class HostPackageOutputTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="psios-host-package-")
+        self.addCleanup(self.directory.cleanup)
+        self.work = Path(self.directory.name)
+        self.checkout = self.work / "checkout"
+        (self.checkout / "tools").mkdir(parents=True)
+        (self.checkout / "debian").mkdir()
+        (self.checkout / "tools" / "build-host-package").write_bytes(TOOL.read_bytes())
+        (self.checkout / "debian" / "changelog").write_text("psios-core (1.0.0-1) unstable; urgency=medium\n")
+        (self.checkout / "Cargo.lock").write_text("# test lock\n")
+        git(self.checkout, "init", "-q")
+        git(self.checkout, "add", ".")
+        git(self.checkout, "commit", "-q", "-m", "test tree")
+
+        self.stubs = self.work / "stubs"
+        self.stubs.mkdir()
+        for name in ("dpkg-parsechangelog", "dpkg-buildpackage", "rustc"):
+            path = self.stubs / name
+            path.write_text(STUB)
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        self.log = self.work / "build.log"
+
+    def run_tool(self, *arguments):
+        environment = dict(os.environ)
+        environment["PATH"] = f"{self.stubs}:{environment['PATH']}"
+        environment["PSIOS_TEST_PACKAGE_LOG"] = str(self.log)
+        return subprocess.run(
+            ["bash", str(self.checkout / "tools" / "build-host-package"), *arguments],
+            capture_output=True, text=True, timeout=120, env=environment)
+
+    def started_build(self):
+        return self.log.exists()
+
+    def test_missing_parent_is_rejected_before_the_build_starts(self):
+        out = self.work / "absent" / "package"
+        result = self.run_tool(str(out))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("output parent directory does not exist", result.stderr)
+        self.assertIn(str(self.work / "absent"), result.stderr)
+        self.assertFalse(self.started_build(), "no packaging command may run")
+        self.assertFalse(out.exists())
+
+    def test_existing_target_is_still_refused(self):
+        out = self.work / "already"
+        out.mkdir()
+        result = self.run_tool(str(out))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("output directory already exists", result.stderr)
+        self.assertFalse(self.started_build())
+
+    def test_a_valid_path_still_produces_the_package_and_sums(self):
+        out = self.work / "package"
+        result = self.run_tool(str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.started_build())
+        produced = sorted(path.name for path in out.iterdir())
+        self.assertIn("SHA256SUMS", produced)
+        self.assertTrue(any(name.endswith(".deb") for name in produced), produced)
+        self.assertTrue(any(name.endswith(".buildinfo") for name in produced), produced)
+        sums = (out / "SHA256SUMS").read_text().split()
+        self.assertIn("SHA256SUMS", produced)
+        self.assertTrue(sums and len(sums) % 2 == 0)
+        # The probe directory must not survive a successful build.
+        self.assertEqual([path.name for path in self.work.iterdir() if path.name.startswith(".build-host-package.")], [])
+
+    def test_an_unwritable_parent_is_reported(self):
+        parent = self.work / "locked"
+        parent.mkdir()
+        parent.chmod(0o500)
+        self.addCleanup(parent.chmod, 0o700)
+        if os.access(parent, os.W_OK):
+            self.skipTest("the test user can still write to a 0500 directory")
+        result = self.run_tool(str(parent / "package"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot create a directory in the output parent", result.stderr)
+        self.assertFalse(self.started_build())
+
+
+if __name__ == "__main__":
+    unittest.main()

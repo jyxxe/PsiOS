@@ -1,11 +1,13 @@
 """Verify native disk identity on virtio, PCIe NVMe, and SATA AHCI storage."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from native_disk import REPO, boot, call, check_clean_shutdown, password, replace_partition, sha
 
@@ -19,16 +21,59 @@ def replace_with_unrelated_partition(work, image, name, start, size):
     partition.unlink()
 
 
+def check_changed_gpt(args, work, installed, receipt_path):
+    for change in ("disk-id", "part-uuid", "backup"):
+        changed = work / f"{change}.raw"
+        subprocess.run(["cp", "--sparse=always", installed, changed], check=True)
+        if change == "backup":
+            # Damage only an unused byte in the backup entry array. The valid
+            # primary copy still lets Linux expose the original partitions.
+            with changed.open("r+b") as disk:
+                disk.seek(-33 * 512 + 16383, 2)
+                assert disk.read(1) == b"\0"
+                disk.seek(-1, 1)
+                disk.write(b"\x01")
+        else:
+            command = ["sfdisk", f"--{change}", changed]
+            if change == "part-uuid":
+                command.append("2")
+            subprocess.run([*command, str(uuid.uuid4())], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["sfdisk", "--verify", changed], check=True, stdout=subprocess.DEVNULL)
+        before = sha(changed)
+        shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
+        with boot(work, changed) as console:
+            console.until(b"PsiOS boot stopped at deployment-gpt", reject=b" login: ")
+            assert console.vm.wait(25) == 0
+        if change == "part-uuid":
+            rejected = work / "rejected-upgrade.raw"
+            result = subprocess.run([sys.executable, args.installer, rejected, "--kernel-iso", args.kernel_iso,
+                                     "--core-archive", args.archive, "--core-sha256", sha(args.archive),
+                                     "--upgrade-from", changed, "--previous-receipt", receipt_path],
+                                    capture_output=True, text=True, timeout=150)
+            assert result.returncode != 0 and "GPT identity does not match" in result.stderr, result.stderr
+            assert not rejected.exists()
+        assert sha(changed) == before
+        changed.unlink()
+
+
 def exercise(args, work):
     shutil.copyfile(args.ovmf_dir / "OVMF_CODE_4M.fd", work / "code.fd")
     shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
     operator, op_hash = password(work, "operator.hash")
     admin, root_hash = password(work, "root.hash")
     installed = work / "installed.raw"
-    subprocess.run([sys.executable, args.installer, installed, "--kernel-iso", args.kernel_iso,
-                    "--core-archive", args.archive, "--core-sha256", sha(args.archive),
-                    "--console-hash", op_hash, "--root-console-hash", root_hash],
-                   stdout=subprocess.DEVNULL, check=True, timeout=150)
+    receipt_path = work / "installed.json"
+    with receipt_path.open("xb") as receipt:
+        subprocess.run([sys.executable, args.installer, installed, "--kernel-iso", args.kernel_iso,
+                        "--core-archive", args.archive, "--core-sha256", sha(args.archive),
+                        "--console-hash", op_hash, "--root-console-hash", root_hash],
+                       stdout=receipt, check=True, timeout=150)
+    identity = json.loads(receipt_path.read_bytes())["boot_gpt"]
+    table = json.loads(subprocess.check_output(["sfdisk", "--json", installed]))["partitiontable"]
+    assert identity["disk_uuid"] == table["id"].lower()
+    with installed.open("rb") as disk:
+        disk.seek(2 * 512)
+        assert hashlib.sha256(disk.read(32 * 512)).hexdigest() == identity["partition_table_sha256"]
     extra = work / "unrelated.raw"
     with extra.open("xb") as handle:
         handle.write(b"unrelated persistent data\n")
@@ -40,6 +85,7 @@ def exercise(args, work):
         except AssertionError as failure:
             raise AssertionError(c.buf[-2048:].decode(errors="replace")) from failure
         assert json.loads(c.run("psiosctl whoami"))["principal_id"] == "local-owner"
+        assert json.loads(c.run("cat /psios-deployment.json"))["boot_gpt"] == identity
         node = call(c, "Node.Get", {})["reference"]["resource_id"]
         task = json.loads(c.run("printf '{}' | psiosctl submit system.status --key native-storage-layout"))["task_id"]
         result = call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})
@@ -82,6 +128,7 @@ def exercise(args, work):
             assert c.vm.wait(25) == 0
         assert sha(installed) == sha(duplicate) == original
 
+    check_changed_gpt(args, work, installed, receipt_path)
     replace_with_unrelated_partition(work, installed, "first-home.ext4", 257, 64)
     replace_with_unrelated_partition(work, duplicate, "second-state.ext4", 65, 192)
     before = (sha(installed), sha(duplicate))
@@ -89,7 +136,7 @@ def exercise(args, work):
         c.until(b"PsiOS boot stopped at home-device")
         assert c.vm.wait(25) == 0
     assert (sha(installed), sha(duplicate)) == before
-    print("Verified virtio, NVMe and SATA AHCI boot, duplicate refusal and unchanged disks with split identities.")
+    print("Verified three storage buses, unchanged duplicate and split disks, and early GPT identity refusal.")
 
 
 if __name__ == "__main__":

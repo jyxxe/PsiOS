@@ -219,7 +219,10 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
         create.boot_media.pinned_copy(image, staged_image, image_sha256, size, sparse=True)
         if staged_image.stat().st_size != size:
             raise ValueError("factory image size does not match the pinned receipt")
-        gpt = gpt_facts(scratch, staged_image, layout)
+        table = create.validate_layout(scratch, staged_image, layout)
+        if "boot_gpt" in manifest and create.boot_gpt_evidence(staged_image, layout, table) != manifest["boot_gpt"]:
+            raise ValueError("factory image GPT identity does not match the trusted build receipt")
+        gpt = gpt_identity(table)
         check_efi(scratch, staged_image, manifest["efi_application_sha256"])
         with partition_copy(scratch, staged_image, layout.partitions[1], "factory-state.ext4") as state:
             config_sha256 = check_state(scratch, state, manifest)

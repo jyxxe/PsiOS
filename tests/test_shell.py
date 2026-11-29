@@ -988,6 +988,146 @@ class ShellTests(unittest.TestCase):
                     if browser.poll() is None:
                         browser.kill()
 
+    def chat_refresh_fixture(self):
+        node = self.node
+        owner, _ = node.agent(["chat.invite", "chat.read", "chat.send"])
+        viewer, viewer_grant = node.agent(["chat.read", "resource.read", "task.read", "task.submit", "system.status"])
+        extra_grant = node.call("Grant.Issue", {"principal_id": owner["principal_id"],
+                                                "actions": ["system.status"], "units": 1, "ttl_seconds": 120})
+        room = node.call("Conversation.OpenRoom",
+                         {"key": key(), "name": "现场排查", "capacity": 3, "ttl_seconds": 240}, owner["token"])
+
+        def version(chat):
+            return {"id": chat["id"], "expected_resource_version": chat["resource_version"]}
+
+        room_window = node.call("Message.OpenSendWindow",
+                                {"id": room["id"], "ttl_seconds": 180}, owner["token"])["namespace"]
+
+        def send_to(conversation_id, namespace, body):
+            prepared = node.call("Message.Prepare", {"conversation_id": conversation_id,
+                                 "client_send_id": namespace + ":" + key(), "text": body}, owner["token"])
+            node.call("Message.Send", prepared, owner["token"])
+
+        send_to(room["id"], room_window, "before membership, private")
+        invitation = node.call("Conversation.Invite", dict(version(room), principal_id=viewer["principal_id"],
+                                                           ttl_seconds=120), owner["token"])
+        member = invitation["membership_id"]
+        joined = node.call("Conversation.Respond", dict(version(invitation["conversation"]), membership_id=member,
+                                                        accept=True), viewer["token"])
+        for number in range(1, 19):
+            send_to(room["id"], room_window, f"现场记录 {number}\n<em>以文字显示</em>")
+
+        directs = [node.call("Conversation.OpenDirect", {"key": key(), "name": f"对话 {number}",
+                             "recipient_principal_id": viewer["principal_id"], "ttl_seconds": 120}, owner["token"])
+                   for number in range(12)]
+        direct = node.call("Conversation.Respond", dict(version(directs[0]), accept=True), viewer["token"])
+        direct_window = node.call("Message.OpenSendWindow",
+                                  {"id": direct["id"], "ttl_seconds": 180}, owner["token"])["namespace"]
+        send_to(direct["id"], direct_window, "私聊确认")
+
+        identity = node.base / "chat-refresh-viewer.token"
+        identity.touch(mode=0o600)
+        identity.write_text(viewer["token"])
+        return {
+            "owner": owner, "viewer": viewer, "viewer_grant": viewer_grant, "extra_grant": extra_grant,
+            "room": joined, "member": member, "direct": direct, "identity": identity, "version": version,
+            "send_room": lambda body: send_to(room["id"], room_window, body),
+        }
+
+    def test_chat_refresh_queries_preserve_pages_and_report_expiration_or_revocation(self):
+        node = self.node
+        fixture = self.chat_refresh_fixture()
+        shell = self.shell(fixture["identity"])
+        token = shell.pair()["token"]
+        room_id = fixture["room"]["id"]
+
+        status, _, page1 = shell.http("/api/conversations", {}, token)
+        self.assertEqual((status, len(page1["items"])), (200, 12))
+        after_id = page1["next_after_id"]
+        self.assertIsNotNone(after_id)
+
+        status, _, page2 = shell.http("/api/conversations", {"after_id": after_id}, token)
+        self.assertEqual((status, [c["id"] for c in page2["items"]], page2["next_after_id"]), (200, [room_id], None))
+
+        status, _, messages1 = shell.http("/api/conversation-messages", {"id": room_id}, token)
+        self.assertEqual((status, len(messages1["items"])), (200, 16))
+        cursor = messages1["next_cursor"]
+        self.assertIsNotNone(cursor)
+
+        status, _, messages2 = shell.http("/api/conversation-messages", {"id": room_id, "cursor": cursor}, token)
+        self.assertEqual((status, len(messages2["items"])), (200, 2))
+
+        fixture["send_room"]("现场记录 19\n<em>以文字显示</em>")
+        status, _, refreshed_page2 = shell.http("/api/conversations", {"after_id": after_id}, token)
+        self.assertEqual((status, [c["id"] for c in refreshed_page2["items"]]), (200, [room_id]))
+        status, _, refreshed_messages2 = shell.http("/api/conversation-messages", {"id": room_id, "cursor": cursor}, token)
+        self.assertEqual((status, len(refreshed_messages2["items"])), (200, 3))
+        self.assertEqual(refreshed_messages2["items"][0]["text"], "现场记录 17\n<em>以文字显示</em>")
+        self.assertEqual(refreshed_messages2["items"][-1]["text"], "现场记录 19\n<em>以文字显示</em>")
+
+        node.call("Grant.Revoke", target(fixture["extra_grant"]["grant_ref"]))
+        status, _, page2_after_epoch = shell.http("/api/conversations", {"after_id": after_id}, token)
+        self.assertEqual((status, [c["id"] for c in page2_after_epoch["items"]]), (200, [room_id]))
+        self.error(shell, 409, "CursorExpired", "/api/conversation-messages",
+                   data={"id": room_id, "cursor": cursor}, token=token)
+        status, _, fallback_messages1 = shell.http("/api/conversation-messages", {"id": room_id}, token)
+        self.assertEqual((status, len(fallback_messages1["items"])), (200, 16))
+        self.assertEqual(fallback_messages1["items"][0]["text"], "现场记录 1\n<em>以文字显示</em>")
+
+        current_room = node.call("Conversation.Get", {"id": room_id}, fixture["owner"]["token"])
+        node.call("Conversation.RemoveMember",
+                  dict(fixture["version"](current_room), membership_id=fixture["member"]), fixture["owner"]["token"])
+        status, _, empty_page2 = shell.http("/api/conversations", {"after_id": after_id}, token)
+        self.assertEqual((status, empty_page2), (200, {"items": [], "next_after_id": None}))
+        self.error(shell, 403, "PermissionDenied", "/api/conversation-messages", data={"id": room_id}, token=token)
+
+        node.call("Grant.Revoke", target(fixture["viewer_grant"]["grant_ref"]))
+        self.error(shell, 403, "PermissionDenied", "/api/conversations", data={}, token=token)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_chat_refresh_preserves_pages_and_falls_back(self):
+        node = self.node
+        fixture = self.chat_refresh_fixture()
+        room_id = fixture["room"]["id"]
+        baseline_read = node.call("Message.List", {"id": room_id}, fixture["viewer"]["token"])["read_sequence"]
+        shell = self.shell(fixture["identity"])
+        parent, child = socket.socketpair()
+        with parent, child:
+            parent.settimeout(45)
+            args = dict(origin=shell.origin, code=shell.code, chatRefresh=True, conversation=room_id,
+                        direct=fixture["direct"]["id"], profile=str(node.base / "browser"), control_fd=child.fileno())
+            with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                                   os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                                  stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
+                child.close()
+                try:
+                    browser.stdin.write(json.dumps(args).encode())
+                    browser.stdin.close()
+                    self.assertEqual(parent.recv(1), b"N")
+                    fixture["send_room"]("现场记录 19\n<em>以文字显示</em>")
+                    parent.sendall(b"K")
+
+                    self.assertEqual(parent.recv(1), b"E")
+                    node.call("Grant.Revoke", target(fixture["extra_grant"]["grant_ref"]))
+                    parent.sendall(b"K")
+
+                    self.assertEqual(parent.recv(1), b"M")
+                    self.assertEqual(node.call("Message.List", {"id": room_id}, fixture["viewer"]["token"])["read_sequence"],
+                                     baseline_read)
+                    current_room = node.call("Conversation.Get", {"id": room_id}, fixture["owner"]["token"])
+                    node.call("Conversation.RemoveMember",
+                              dict(fixture["version"](current_room), membership_id=fixture["member"]),
+                              fixture["owner"]["token"])
+                    parent.sendall(b"K")
+
+                    self.assertEqual(parent.recv(1), b"V")
+                    node.call("Grant.Revoke", target(fixture["viewer_grant"]["grant_ref"]))
+                    parent.sendall(b"K")
+                    self.assertEqual(browser.wait(timeout=45), 0)
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+
     def chat_sender(self):
         actor, grant = self.node.agent(["chat.invite", "chat.read", "chat.send"])
         room = self.node.call("Conversation.OpenRoom",

@@ -21,12 +21,14 @@ from urllib.parse import urlsplit
 
 from model_delivery import frame
 from test_model_fallback import publish_skill, register_provider
+from test_flatpak_inventory import installed_apps
 from support import Failure, Node, key, target
 
 
 class Shell:
     def __init__(self, node, token_file, endpoint=None, *, cancel_pending=False, send_chat=False,
-                 review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False, resolver_delegation=None):
+                 review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
+                 resolver_delegation=None, flatpak_delegation=None):
         self.process = subprocess.Popen(
             [node.binaries / "psiosctl", "--socket", endpoint or node.socket, "--token-file", token_file, "shell",
              *(["--cancel-pending-tasks"] if cancel_pending else []), *(["--send-chat"] if send_chat else []),
@@ -34,7 +36,8 @@ class Shell:
              *(["--manage-agent-sessions"] if manage_agent_sessions else []),
              *(["--files-volume", files[0], "--files-delegation", files[1]] if files else []),
              *(["--files-preview"] if files_preview else []),
-             *(["--resolver-delegation", resolver_delegation] if resolver_delegation else [])],
+             *(["--resolver-delegation", resolver_delegation] if resolver_delegation else []),
+             *(["--flatpak-delegation", flatpak_delegation] if flatpak_delegation else [])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
         try:
@@ -97,11 +100,12 @@ class ShellTests(unittest.TestCase):
         self.addCleanup(self.node.close)
 
     def shell(self, token_file=None, *, cancel_pending=False, send_chat=False,
-              review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False, resolver_delegation=None):
+              review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
+              resolver_delegation=None, flatpak_delegation=None):
         shell = Shell(self.node, token_file or self.node.witness / "owner.token",
                       cancel_pending=cancel_pending, send_chat=send_chat, review_work_items=review_work_items,
                       manage_agent_sessions=manage_agent_sessions, files=files, files_preview=files_preview,
-                      resolver_delegation=resolver_delegation)
+                      resolver_delegation=resolver_delegation, flatpak_delegation=flatpak_delegation)
         self.addCleanup(shell.close)
         return shell
 
@@ -363,6 +367,78 @@ class ShellTests(unittest.TestCase):
             args = dict(origin=shell.origin, code=shell.code, nodeResolver=True, node=node["reference"]["resource_id"],
                         boot=node["state"]["boot_id"], profile=str(self.node.base / "browser"),
                         control_fd=child.fileno())
+            with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                                   os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                                  stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
+                child.close()
+                try:
+                    browser.stdin.write(json.dumps(args).encode())
+                    browser.stdin.close()
+                    self.assertEqual(parent.recv(1), b"R")
+                    self.node.call("Grant.Revoke", target(grant))
+                    parent.sendall(b"K")
+                    self.assertEqual(browser.wait(timeout=35), 0)
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+
+    def flatpak_grant(self):
+        node = self.node.call("Node.Get", {})["reference"]["resource_id"]
+        grant = self.node.call("Grant.Issue", {
+            "principal_id": "local-owner", "actions": ["node.flatpak_apps", "task.submit", "task.read"],
+            "tool_targets": [node], "units": 10, "ttl_seconds": 180,
+        })
+        return grant["delegation_ref"]["resource_id"], grant["grant_ref"]
+
+    def test_flatpak_endpoint_needs_an_explicit_node_delegation(self):
+        route = "/api/node-flatpak"
+        default = self.shell()
+        session = default.pair()
+        self.assertFalse(session["observe_flatpak"])
+        self.error(default, 404, "NotFound", route, data={}, token=session["token"])
+
+        wrong, _ = self.resolver_grant("profile-local")
+        configured = self.shell(flatpak_delegation=wrong)
+        self.error(configured, 401, "AuthenticationRequired", route, data={})
+        self.error(configured, 403, "PermissionDenied", route, data={}, token=configured.pair()["token"])
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_endpoint_pages_real_apps_and_checks_revocation(self):
+        route = "/api/node-flatpak"
+        expected = installed_apps()
+        delegation, grant = self.flatpak_grant()
+        other, _ = self.flatpak_grant()
+        shell = self.shell(flatpak_delegation=delegation)
+        other_shell = self.shell(flatpak_delegation=other)
+        session = shell.pair()
+        self.assertTrue(session["observe_flatpak"])
+        bearer = session["token"]
+        other_token = other_shell.pair()["token"]
+        self.error(shell, 400, "InvalidArgument", route, data={"installation": "user"}, token=bearer)
+
+        status, headers, first = shell.http(route, {"limit": 1}, bearer)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"), first)
+        self.assertEqual((first["scope"], first["applications"]), ("System", expected[:1]))
+        query = {"limit": 1, "cursor": first["next_cursor"]}
+        self.error(other_shell, 409, "ResyncRequired", route, data=query, token=other_token)
+        status, _, second = shell.http(route, query, bearer)
+        self.assertEqual((status, second["applications"], second["next_cursor"]), (200, expected[1:], None))
+        self.assertEqual(second["snapshot_digest"], first["snapshot_digest"])
+        self.node.call("Grant.Revoke", target(grant))
+        self.error(shell, 403, "PermissionDenied", route, data={}, token=bearer)
+        self.assertEqual(shell.http("/api/node", {}, bearer)[0], 200)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
+                         "requires real Flatpak deployments, headless Chrome and Node.js")
+    def test_browser_flatpak_clears_results_on_minimize_and_revocation(self):
+        expected = installed_apps()
+        delegation, grant = self.flatpak_grant()
+        shell = self.shell(flatpak_delegation=delegation)
+        parent, child = socket.socketpair()
+        with parent, child:
+            parent.settimeout(20)
+            args = dict(origin=shell.origin, code=shell.code, nodeFlatpak=expected,
+                        profile=str(self.node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                   stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:

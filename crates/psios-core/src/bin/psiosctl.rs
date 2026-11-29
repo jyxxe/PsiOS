@@ -71,6 +71,9 @@ enum Cmd {
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
+        /// Allow the paired browser to read system Flatpak apps through this Node delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        flatpak_delegation: Option<String>,
     },
     Status {
         #[arg(long, default_value = "owner-delegation")]
@@ -929,6 +932,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             resolver_delegation,
+            flatpak_delegation,
         } => {
             return shell::run(
                 c,
@@ -945,6 +949,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             preview: files_preview,
                         }),
                     resolver_delegation,
+                    flatpak_delegation,
                 },
             );
         }

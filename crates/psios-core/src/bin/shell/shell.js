@@ -21,6 +21,13 @@ const resolver = byId("node-resolver");
 const resolverRead = byId("node-resolver-read");
 const resolverNotice = byId("node-resolver-status");
 const resolverView = byId("node-resolver-view");
+const flatpak = byId("node-flatpak");
+const flatpakRead = byId("node-flatpak-read");
+const flatpakNotice = byId("node-flatpak-status");
+const flatpakView = byId("node-flatpak-view");
+const flatpakPage = byId("node-flatpak-pagination");
+const flatpakPrevious = byId("node-flatpak-previous");
+const flatpakNext = byId("node-flatpak-next");
 const taskRows = byId("task-rows");
 const taskDetail = byId("task-detail");
 const taskContent = byId("task-content");
@@ -42,6 +49,9 @@ let maximized = null;
 let recentApps = [];
 let nodeUpdate = 0;
 let resolverUpdate = 0;
+let flatpakUpdate = 0;
+let flatpakCursors = [null];
+let nextFlatpakCursor = null;
 let taskUpdate = 0;
 let detailUpdate = 0;
 let cursors = [null];
@@ -67,6 +77,8 @@ function leave(text, error = false) {
   canCancelPending = false;
   resolver.hidden = true;
   clearResolver();
+  flatpak.hidden = true;
+  clearFlatpak();
   launcher.close();
   launcherQuery.value = "";
   launcherApps.replaceChildren();
@@ -548,6 +560,59 @@ async function loadResolver() {
   }
 }
 
+function clearFlatpak() {
+  flatpakUpdate += 1;
+  flatpakView.replaceChildren();
+  flatpakCursors = [null];
+  nextFlatpakCursor = null;
+  flatpakPage.hidden = true;
+  flatpakRead.disabled = false;
+  flatpakPrevious.disabled = flatpakNext.disabled = true;
+  message(flatpakNotice, "");
+}
+
+async function loadFlatpak(cursors = [null]) {
+  const revision = ++flatpakUpdate;
+  flatpakView.replaceChildren();
+  flatpakRead.disabled = flatpakPrevious.disabled = flatpakNext.disabled = true;
+  message(flatpakNotice, "正在读取…");
+  try {
+    const page = await request("/api/node-flatpak", {cursor: cursors.at(-1)});
+    if (revision !== flatpakUpdate) return;
+    flatpakCursors = cursors;
+    nextFlatpakCursor = page.next_cursor;
+    flatpakPage.hidden = cursors.length === 1 && !nextFlatpakCursor;
+    if (page.applications.length) {
+      const list = element("div", undefined, "node-grid");
+      for (const app of page.applications) {
+        list.append(card(app.reference, [["来源", app.origin], ["活动提交", app.commit, true]]));
+      }
+      flatpakView.append(list);
+    } else {
+      flatpakView.append(element("p", "没有已安装的系统 Flatpak 应用。"));
+    }
+    flatpakView.append(fields([["观测时间", page.observed_at]]));
+    message(flatpakNotice, "");
+  } catch (error) {
+    if (revision !== flatpakUpdate) return;
+    flatpakCursors = [null];
+    nextFlatpakCursor = null;
+    flatpakPage.hidden = true;
+    const messages = {
+      ResyncRequired: "应用清单已变化。请重新读取首页。",
+      PermissionDenied: "当前会话无权读取系统 Flatpak 应用。",
+      DependencyUnavailable: "当前节点的 Flatpak 后端不可用。",
+    };
+    message(flatpakNotice, messages[error.code] || error.message, true);
+  } finally {
+    if (revision === flatpakUpdate) {
+      flatpakRead.disabled = false;
+      flatpakPrevious.disabled = flatpakCursors.length === 1;
+      flatpakNext.disabled = !nextFlatpakCursor;
+    }
+  }
+}
+
 function clearTaskView() {
   detailUpdate += 1;
   taskDetail.hidden = true;
@@ -713,6 +778,7 @@ function showWindow(id, app, shown) {
     nodeUpdate += 1;
     nodeView.replaceChildren();
     clearResolver();
+    clearFlatpak();
   } else if (id === "tasks") {
     taskUpdate += 1;
     clearTaskView();
@@ -909,6 +975,7 @@ byId("pair-form").addEventListener("submit", async (event) => {
     canCancelPending = session.cancel_pending_tasks === true;
     files.capability(session.browse_files === true, session.preview_files === true);
     resolver.hidden = session.observe_resolver !== true;
+    flatpak.hidden = session.observe_flatpak !== true;
     chat.capability(session.send_chat === true);
     projects.setReviewer(session.review_work_items === true ? session.principal_id : null);
     agentRuntime.capability(session.manage_agent_sessions === true);
@@ -927,6 +994,9 @@ byId("pair-form").addEventListener("submit", async (event) => {
 });
 
 resolverRead.addEventListener("click", loadResolver);
+flatpakRead.addEventListener("click", () => loadFlatpak());
+flatpakPrevious.addEventListener("click", () => loadFlatpak(flatpakCursors.slice(0, -1)));
+flatpakNext.addEventListener("click", () => loadFlatpak([...flatpakCursors, nextFlatpakCursor]));
 
 byId("close-task").addEventListener("click", () => {
   const current = taskRows.querySelector('button[aria-pressed="true"]');

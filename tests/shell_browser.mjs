@@ -135,6 +135,29 @@ async function verifyNodeResolver() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyNodeFlatpak() {
+  await keyboardActivate("#nav-node");
+  await waitFor("Flatpak panel", '!document.getElementById("node-flatpak").hidden');
+  await keyboardActivate("#node-flatpak-read");
+  const text = 'document.getElementById("node-flatpak-view").textContent';
+  const expected = input.nodeFlatpak.flatMap(app => [app.reference, app.origin, app.commit]);
+  await waitFor("real installed Flatpak apps", JSON.stringify(expected) + ".every(value => " + text + ".includes(value))");
+  await keyboardActivate('#window-node [data-action="minimize"]');
+  assert.ok(await evaluate(text + ' === ""'));
+  writeSync(input.control_fd, Buffer.from("R"));
+  const reply = Buffer.alloc(1);
+  assert.equal(readSync(input.control_fd, reply), 1);
+  assert.equal(reply.toString(), "K");
+  await keyboardActivate("#nav-node");
+  await keyboardActivate("#node-flatpak-read");
+  await waitFor("revoked Flatpak observation", 'document.getElementById("node-flatpak-status").classList.contains("error")');
+  assert.ok(await evaluate(text + ' === ""'));
+  await click("#logout");
+  await waitFor("cleared Flatpak panel", 'document.getElementById("workspace").hidden && document.getElementById("node-flatpak").hidden');
+  assert.deepEqual(exceptions, []);
+  assert.ok(requests.every(url => new URL(url).origin === input.origin));
+}
+
 async function verifyRevokedWindow() {
   await click("#nav-node");
   await waitFor("permitted node inventory", 'document.querySelector("#node-view").textContent.includes(' + JSON.stringify(input.node) + ')');
@@ -379,6 +402,7 @@ async function test() {
   if (input.fileBrowser) return verifyFiles();
   if (input.filePreview) return verifyFilePreview();
   if (input.nodeResolver) return verifyNodeResolver();
+  if (input.nodeFlatpak) return verifyNodeFlatpak();
   if (input.windowTiling) return verifyWindowTiling();
   if (input.applicationLauncher) return verifyApplicationLauncher();
   assert.ok(await evaluate('document.activeElement.id === "nav-node" && document.querySelectorAll(".app-window:not([hidden])").length === 0'));

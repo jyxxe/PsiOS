@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{fs, io, os::unix::fs::MetadataExt};
 
 pub(crate) const TOOL: &str = "node.kernel_modules";
-pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
+pub(crate) const FORMAT: u32 = crate::storage::files::CONDITIONAL_WRITE_FORMAT + 1;
 const MODULES: usize = MAX_KERNEL_MODULE_INVENTORY_ROWS as usize;
 const USED_BY: usize = 128;
 const TABLE_BYTES: usize = 256 * 1024;

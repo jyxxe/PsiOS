@@ -102,12 +102,12 @@ class Console:
         if user == "psios":
             self.run("for i in $(seq 1 100); do psiosctl whoami >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1")
 
-    def run(self, command):
+    def run(self, command, *, timeout=75):
         marker = "PSIOSCMD" + secrets.token_hex(6)
         self.send(f"printf '\\n{marker}\\n'; ( {command} ); r=$?; printf '\\n{marker}:%s\\n' \"$r\"",
                   paced=self.pace_commands)
         self.until(("\n" + marker + "\n").encode(), phase="shell command start nonce")
-        output = self.until(("\n" + marker + ":").encode(), phase="shell command result nonce")
+        output = self.until(("\n" + marker + ":").encode(), timeout=timeout, phase="shell command result nonce")
         status = self.until(b"\n", phase="shell command exit status")
         if status != b"0":
             if self.pace_commands:
@@ -121,7 +121,7 @@ class Console:
 def boot(work, image, network_mac=None, extra_disk=None, tap=None, *, rtc_base=None,
          disk_format="raw", vars_file="vars.fd", vcpus=2, pace_commands=False,
          disk_bus="virtio", extra_bus="virtio", network_model="virtio-net-pci",
-         ipv6_network=None, ssh_port=None, usb_control=False):
+         ipv6_network=None, ssh_port=None, usb_control=False, disk_readonly=False):
     # The privileged TAP fixture has a reproducible serial stall on hosted KVM.
     # Use a portable CPU emulator for that fixture; keep its real virtio and TAP.
     accel = "kvm" if tap is None and os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
@@ -134,15 +134,18 @@ def boot(work, image, network_mac=None, extra_disk=None, tap=None, *, rtc_base=N
         cmd += ["-rtc", f"base={rtc_base},clock=vm"]
     if usb_control:
         cmd += ["-device", "qemu-xhci,id=psios-usb", "-qmp", "unix:usb-control.sock,server=on,wait=off"]
+    drive = f"format={disk_format},file={image.resolve()}"
+    if disk_readonly:
+        drive += ",readonly=on"
     if extra_disk is not None or disk_bus != "virtio":
         cmd += ["-boot", "strict=on"]
         if extra_disk is not None:
             cmd += ["-drive", f"if=none,format=raw,id=additional,file={extra_disk.name}",
                     "-device", disk_device(extra_bus, "additional")]
-        cmd += ["-drive", f"if=none,format={disk_format},id=installed,file={image.resolve()}",
+        cmd += ["-drive", f"if=none,id=installed,{drive}",
                 "-device", disk_device(disk_bus, "installed") + ",bootindex=1"]
     else:
-        cmd += ["-boot", "order=c,strict=on", "-drive", f"if=virtio,format={disk_format},file={image.resolve()}"]
+        cmd += ["-boot", "order=c,strict=on", "-drive", f"if=virtio,{drive}"]
     if network_mac:
         network = (f"tap,id=network,ifname={tap},script=no,downscript=no" if tap
                    else "user,id=network,net=192.0.2.0/24,dhcpstart=192.0.2.20")
@@ -385,6 +388,52 @@ def check_temporary_storage(c):
     c.run("rm -rf /tmp/psios-inodes && printf 'volatile\\n' > /tmp/psios-scratch-marker")
 
 
+def check_native_status(c, deployment, manifest):
+    status = json.loads(c.run("psiosctl native-status"))
+    assert status["boot_id"] == c.run("cat /proc/sys/kernel/random/boot_id")
+    assert status["kernel_release"] == c.run("uname -r")
+    assert status["boottime_ms"] > 0 and status["firmware"] == "UEFI", status
+    assert status["secure_boot_required"] is False and status["core_socket"] == "Present", status
+    assert status["deployment_manifest_sha256"] == "sha256:" + deployment["deployment_manifest_sha256"]
+    assert status["core_source_commit"] == deployment["source_commit"]
+    assert status["expected_filesystems"] == manifest["required_filesystems"]
+    for key, target in (("state", "/var/lib"), ("home", "/mnt/psios-homes"), ("operator_home", "/home/psios")):
+        mount = status["storage"][key]
+        row, = [row.split() for row in c.run("cat /proc/self/mountinfo").splitlines() if row.split()[4] == target]
+        major, minor = map(int, row[2].split(":"))
+        assert mount["mount_id"] == int(row[0]) and mount["device"] == {"major": major, "minor": minor}, mount
+        assert mount["filesystem"] == "ext4" and mount["read_only"] is False, mount
+        blocks, fragment_size, inodes = map(int, c.run(f"stat -f -c '%b %S %c' {target}").split())
+        capacity = mount["capacity"]
+        assert capacity["total_bytes"] == blocks * fragment_size, capacity
+        assert capacity["total_inodes"] == inodes, capacity
+        assert 0 <= capacity["available_bytes"] <= capacity["free_bytes"] <= capacity["total_bytes"], capacity
+        assert 0 <= capacity["free_inodes"] <= inodes, capacity
+    assert status["storage"]["home"]["device"] == status["storage"]["operator_home"]["device"]
+    assert status["storage"]["state"]["device"] != status["storage"]["home"]["device"]
+    return status
+
+
+def check_home_capacity(c):
+    def capacity():
+        storage = json.loads(c.run("psiosctl native-status"))["storage"]
+        assert storage["home"]["capacity"] == storage["operator_home"]["capacity"], storage
+        return storage["home"]["capacity"]
+
+    before = capacity()
+    try:
+        c.run("dd if=/dev/zero of=capacity-proof bs=64K count=8 conv=fsync 2>/dev/null")
+        written = capacity()
+        assert before["free_bytes"] - written["free_bytes"] >= 512 * 1024, (before, written)
+        assert before["available_bytes"] - written["available_bytes"] >= 512 * 1024, (before, written)
+        assert written["free_inodes"] == before["free_inodes"] - 1, (before, written)
+    finally:
+        c.run("rm -f capacity-proof && sync -f .")
+    restored = capacity()
+    assert restored["free_bytes"] - written["free_bytes"] >= 512 * 1024, (written, restored)
+    assert restored["free_inodes"] == before["free_inodes"], (before, restored)
+
+
 def check_runtime_directory(c):
     assert c.run("stat -c '%u:%g:%a' /run") == "0:0:755"
     assert c.run("stat -c '%u:%g:%a' /run/psios") == "1000:1000:700"
@@ -619,9 +668,14 @@ def check_machine_id_clone(work, image, operator, admin):
         observed = check_machine_identity(c)
         node = call(c, "Principal.WhoAmI", {})["authority_id"]
         initial_boot = c.run("cat /proc/sys/kernel/random/boot_id")
+        c.run("test ! -r /var/lib/.psios-boot-logs/current")
         c.send("exit")
         c.login("root", admin)
         c.run("test ! -e /var/lib/.psios-boot-failure")
+        logs = "/var/lib/.psios-boot-logs"
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {initial_boot} bootstrapped"
+        assert c.run(f"stat -c '%u:%g:%a' {logs}") == "0:0:700"
+        assert c.run(f"stat -c '%u:%g:%a:%h' {logs}/current") == "0:0:600:1"
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(clone)
@@ -638,24 +692,56 @@ def check_machine_id_clone(work, image, operator, admin):
     extract_partition(clone, state, 65, 192)
     raw = subprocess.run(["debugfs", "-R", "cat /.psios-boot-failure", state],
                          capture_output=True, text=True, check=True, timeout=15).stdout
-    state.unlink()
     failure = json.loads(raw)
     assert set(failure) == {"format", "boot_id", "stage"}, failure
     assert failure["format"] == 1 and failure["stage"] == "machine-identity", failure
     assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", failure["boot_id"])
     assert failure["boot_id"] != initial_boot
+    snapshots = {
+        name: subprocess.run(["debugfs", "-R", f"cat /.psios-boot-logs/{name}", state],
+                             capture_output=True, check=True, timeout=15).stdout
+        for name in ("current", "previous")
+    }
+    state.unlink()
+    assert snapshots["current"].splitlines()[0] == f"PSIOS-BOOT-LOG/1 {failure['boot_id']} machine-identity".encode()
+    assert snapshots["previous"].splitlines()[0] == f"PSIOS-BOOT-LOG/1 {initial_boot} bootstrapped".encode()
+    for log in snapshots.values():
+        header, body = log.split(b"\n", 1)
+        assert b"Linux version" in body and 0 < len(body) <= 65536, (header, len(body))
+        assert all(byte in (9, 10) or 32 <= byte <= 126 for byte in body)
 
     set_machine_id_fixture(work, clone, "/etc/machine-id", observed + "\n", "0100444", replace=True)
     with boot(work, clone, vars_file="machine-identity-vars.fd", pace_commands=True) as c:
         c.login("psios", operator)
         assert call(c, "Principal.WhoAmI", {})["authority_id"] == node
-        assert c.run("cat /proc/sys/kernel/random/boot_id") != failure["boot_id"]
+        restored_boot = c.run("cat /proc/sys/kernel/random/boot_id")
+        assert restored_boot != failure["boot_id"]
         c.run("test ! -r /var/lib/.psios-boot-failure")
+        c.run("test ! -r /var/lib/.psios-boot-logs/previous")
         c.send("exit")
         c.login("root", admin)
         assert c.run("stat -c '%u:%g:%a:%h' /var/lib/.psios-boot-failure") == "0:0:600:1"
         assert c.run("cat /var/lib/.psios-boot-failure") + "\n" == raw
         c.run("test ! -e /var/lib/.psios-boot-failure.pending")
+        c.run("kill -STOP $(pidof psiosd)")
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
+        assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
+        c.run("kill -CONT $(pidof psiosd)")
+        c.run(f"ln -s /var/lib/etc/machine-id {logs}/.current.pending")
+        c.send("poweroff")
+        assert c.vm.wait(35) == 0
+    check_clean_shutdown(clone)
+
+    with boot(work, clone, vars_file="machine-identity-vars.fd", pace_commands=True) as c:
+        c.until(b"PsiOS could not persist the local boot log")
+        c.login("psios", operator)
+        assert check_machine_identity(c) == observed
+        assert call(c, "Principal.WhoAmI", {})["authority_id"] == node
+        c.send("exit")
+        c.login("root", admin)
+        assert c.run(f"readlink {logs}/.current.pending") == "/var/lib/etc/machine-id"
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
+        assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(clone)
@@ -686,7 +772,18 @@ def exercise(args, work):
         c.credentials("psios", "wrong-" + secrets.token_hex(10))
         c.until(b"Login incorrect")
         c.login("root", admin)
+        c.run("awk '$5 == \"/\" && / - tmpfs psios-system / { found = 1 } END { exit !found }' /proc/self/mountinfo")
+        assert c.run("df -k / | tail -n 1").split()[1] == "262144"
+        pivot = ("mount --make-rprivate /; mkdir /tmp/psios-pivot; "
+                 "mount -t tmpfs -o size=1m pivot-proof /tmp/psios-pivot; "
+                 "cd /tmp/psios-pivot; mkdir previous; pivot_root . previous; cd /; "
+                 "test -f /previous/psios-source && test ! -e /psios-source")
+        c.run("unshare -m -- sh -ec " + shlex.quote(pivot))
+        c.run("test -f /psios-source")
         c.run("touch /tmp/psios-root-scratch")
+        hidden = c.run("unshare -m sh -c 'set -e; mount --make-rprivate /; "
+                       "mount -o bind /tmp /var; set +e; psiosctl native-status 2>&1; test $? -eq 1'")
+        assert "Conflict: native storage mount is no longer visible" in hidden, hidden
         c.send("exit")
         c.login("psios", operator)
         machine_id = check_machine_identity(c)
@@ -698,10 +795,30 @@ def exercise(args, work):
         assert manifest["kernel_input"]["sha256"] == sha(args.kernel_iso)
         assert manifest["required_filesystems"] == {"state": deployment["state_uuid"], "home": deployment["home_uuid"]}
         assert c.run("sha256sum /psios-deployment.json").split()[0] == deployment["deployment_manifest_sha256"]
+        native = check_native_status(c, deployment, manifest)
+        offline = json.loads(c.run(
+            "set -eu; socket=/run/psios/api.sock; mv \"$socket\" \"$socket.held\"; "
+            "trap 'mv \"$socket.held\" \"$socket\"' EXIT; "
+            "psiosctl --token-file /run/missing-credential native-status"))
+        assert offline.pop("core_socket") == "Absent", offline
+        assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
+        for kind, mount in offline["storage"].items():
+            observed = mount.pop("capacity")
+            initial = native["storage"][kind].pop("capacity")
+            assert observed["total_bytes"] == initial["total_bytes"], observed
+            assert observed["total_inodes"] == initial["total_inodes"], observed
+        assert offline == {key: value for key, value in native.items() if key not in ("core_socket", "boottime_ms")}
+        assert c.run("test -S /run/psios/api.sock && psiosctl whoami >/dev/null") == ""
+        print("PASS native diagnostics match Linux mounts and remain available without Core access", flush=True)
+        check_home_capacity(c)
+        print("PASS native storage reports actual space and inode use after write and release", flush=True)
         payload = ("/bin/psiosd", "/bin/psiosctl", "/psios-source", "/psios-init",
                    "/psios-disk-uuid", "/psios-home-uuid", "/psios-shutdown", "/psios-dhcp", "/psios-dhcp-event",
                    "/psios-ipv4", "/psios-ipv6", "/psios-static", "/psios-storage", "/psios-storage-layout",
                    "/psios-enroll", "/psios-zoneinfo.tar", "/usr/bin/psios-timezone")
+        if "boot_gpt" in deployment:
+            assert manifest["boot_gpt"] == deployment["boot_gpt"]
+            payload += ("/psios-boot-gpt",)
         assert c.run("psios-timezone show") == "UTC"
         with tarfile.open(args.archive, "r:gz") as archive:
             has_mcp = "psios-mcp" in archive.getnames()
@@ -745,6 +862,7 @@ def exercise(args, work):
     with boot(work, image) as c:
         c.login("psios", operator)
         assert check_machine_identity(c) == machine_id
+        assert check_native_status(c, deployment, manifest)["boot_id"] != native["boot_id"]
         assert c.run("./observe") == "persisted"
         c.run("test ! -e /run/psios/psios-run-cut && touch /run/psios/psios-run-shutdown")
         c.run("test ! -e /dev/shm/psios-cut && touch /dev/shm/psios-shutdown")

@@ -5,6 +5,7 @@ pub const MAX_DEVICE_INVENTORY_PAGE: u16 = 32;
 pub const MAX_BLOCK_INVENTORY_PAGE: u16 = MAX_DEVICE_INVENTORY_PAGE;
 pub const MAX_PCI_INVENTORY_ROWS: u16 = 256;
 pub const MAX_KERNEL_MODULE_INVENTORY_ROWS: u16 = 512;
+pub const MAX_USB_INVENTORY_ROWS: u16 = 256;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]

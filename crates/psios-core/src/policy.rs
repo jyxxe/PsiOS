@@ -31,6 +31,7 @@ pub const TOOLS: &[&str] = &[
     node::pci::TOOL,
     node::usb::TOOL,
     node::modules::TOOL,
+    node::flatpak::TOOL,
     node::network::probe::TOOL,
     node::network::probe::state::TOOL,
     node::network::trial::TOOL,
@@ -144,6 +145,7 @@ pub fn readonly(tool: &str) -> bool {
             | node::pci::TOOL
             | node::usb::TOOL
             | node::modules::TOOL
+            | node::flatpak::TOOL
             | node::network::probe::TOOL
             | node::network::probe::state::TOOL
             | node::network::trial::INSPECT
@@ -228,6 +230,7 @@ fn bootstrap_actions() -> Vec<String> {
                     | node::pci::TOOL
                     | node::usb::TOOL
                     | node::modules::TOOL
+                    | node::flatpak::TOOL
                     | node::network::probe::TOOL
                     | node::network::probe::state::TOOL
                     | node::network::trial::TOOL
@@ -671,6 +674,16 @@ pub fn grant(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         .iter()
         .any(|action| action == node::block_device::OBSERVE);
     let observes_service_resources = p.actions.iter().any(|a| a == node::service_resources::TOOL);
+    if p.actions.iter().any(|action| action == node::flatpak::TOOL) {
+        let node_id = db.meta("authority")?;
+        require(
+            p.tool_targets
+                .as_ref()
+                .is_some_and(|targets| targets.contains(&node_id)),
+            "InvalidArgument",
+            "Flatpak inventory grant requires the local Node target",
+        )?;
+    }
     require(
         !tracks_block || principal.id == OWNER,
         "PermissionDenied",

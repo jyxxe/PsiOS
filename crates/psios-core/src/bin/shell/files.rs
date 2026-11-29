@@ -1,6 +1,7 @@
 use psios_api::{
-    ApiError, ApiResult, Client, LocalReadBinding, ResourceRef, VOLUME_FILES_RESULT_BYTES,
-    VolumeFileChunkQuery, VolumeFilesQuery, parse,
+    ApiError, ApiResult, Client, LocalReadBinding, MAX_VOLUME_FILE_READ_BYTES, ResourceRef,
+    VOLUME_FILES_RESULT_BYTES, VolumeFileChunkQuery, VolumeFilesQuery, parse,
+    valid_volume_edit_text,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,6 +11,8 @@ pub(crate) struct VolumeAccess {
     pub volume: String,
     pub delegation: String,
     pub preview: bool,
+    pub download: bool,
+    pub edit: bool,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +28,73 @@ pub(super) struct Preview {
     pub key: String,
     pub path: String,
     pub volume_version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Download {
+    path: String,
+    volume_version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    key: String,
+    name: String,
+    volume_version: String,
+    file_revision: String,
+    content: String,
+}
+
+impl Edit {
+    pub(super) fn valid(&self) -> bool {
+        uuid::Uuid::parse_str(&self.key).is_ok_and(|id| !id.is_nil() && id.to_string() == self.key)
+            && VolumeFileChunkQuery::valid_file_revision(&self.file_revision)
+            && valid_volume_edit_text(&self.content)
+    }
+
+    pub(super) fn submit(
+        self,
+        access: VolumeAccess,
+        client: &Client,
+        check: &impl Fn() -> ApiResult<()>,
+    ) -> ApiResult<Value> {
+        let input = json!({
+            "id":access.volume,"expected_resource_version":self.volume_version,
+            "expected_file_revision":self.file_revision,
+            "name":self.name,"content":self.content,
+        });
+        let prepared = client.call(
+            "Task.Prepare",
+            json!({"tool":"volume.write","input":input,"key":self.key,"delegation_id":access.delegation}),
+        )?;
+        check()?;
+        let receipt = client.submit_prepared_while(prepared, || check().is_ok())?;
+        let task = receipt["task_id"].as_str().ok_or_else(|| {
+            ApiError::new("RecoveryRequired", "invalid volume write Task receipt")
+        })?;
+        check()?;
+        Ok(json!({"task_id":task}))
+    }
+}
+
+impl Download {
+    pub(super) fn read(
+        self,
+        access: VolumeAccess,
+        client: &Client,
+        check: &impl Fn() -> ApiResult<()>,
+    ) -> ApiResult<Vec<u8>> {
+        client.volume_file_bytes_checked(
+            &access.volume,
+            &self.volume_version,
+            &self.path,
+            &access.delegation,
+            MAX_VOLUME_FILE_READ_BYTES,
+            check,
+        )
+    }
 }
 
 impl Directory {
@@ -79,6 +149,9 @@ impl Preview {
             || result["offset"] != 0
             || !result["data_base64"].is_string()
             || !result["eof"].is_boolean()
+            || !result["file_revision"]
+                .as_str()
+                .is_some_and(VolumeFileChunkQuery::valid_file_revision)
         {
             return Err(ApiError::new("RecoveryRequired", "invalid file preview result").into());
         }

@@ -6,7 +6,7 @@ use clap::{Parser, ValueEnum};
 use psios_api::{
     ApiError, ApiResult, Client, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
     MAX_DEVICE_INVENTORY_PAGE, MAX_KERNEL_MODULE_INVENTORY_ROWS, MAX_PCI_INVENTORY_ROWS,
-    MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,
+    MAX_USB_INVENTORY_ROWS, MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,
     ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef, VolumeFileChunkQuery,
     VolumeFilesQuery, id, parse,
 };
@@ -78,7 +78,7 @@ struct Options {
 
 fn parse_tool(name: &str) -> Result<LocalReadTool, &'static str> {
     serde_json::from_value(json!(name)).map_err(
-        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci or node.kernel_modules",
+        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci node.usb or node.kernel_modules",
     )
 }
 
@@ -320,15 +320,23 @@ impl Adapter {
                     };
                     LocalReadBinding::NodeDevices(query)
                 }
-                LocalReadBinding::NodePci(_) | LocalReadBinding::NodeKernelModules(_) => {
+                LocalReadBinding::NodePci(_) => {
                     let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
                         return Ok(tool_error("InvalidArgument", None));
                     };
-                    if matches!(configured, LocalReadBinding::NodeKernelModules(_)) {
-                        LocalReadBinding::NodeKernelModules(query)
-                    } else {
-                        LocalReadBinding::NodePci(query)
-                    }
+                    LocalReadBinding::NodePci(query)
+                }
+                LocalReadBinding::NodeUsb(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeUsb(query)
+                }
+                LocalReadBinding::NodeKernelModules(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeKernelModules(query)
                 }
                 LocalReadBinding::VolumeFiles { target_id, .. } => {
                     let Ok(query) =
@@ -549,6 +557,9 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeKernelModules(_) => {
             "Read a bounded page of loaded Linux kernel modules and their usage on the local node."
         }
+        LocalReadBinding::NodeUsb(_) => {
+            "Read a bounded page of verified USB devices, ports and root hubs on the local node."
+        }
         LocalReadBinding::VolumeUsage { .. } => {
             "Measure file and allocation usage of the configured volume root."
         }
@@ -570,6 +581,7 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeDevices(_) => Some(1023),
         LocalReadBinding::NodePci(_) => Some(MAX_PCI_INVENTORY_ROWS - 1),
         LocalReadBinding::NodeKernelModules(_) => Some(MAX_KERNEL_MODULE_INVENTORY_ROWS - 1),
+        LocalReadBinding::NodeUsb(_) => Some(MAX_USB_INVENTORY_ROWS - 1),
         _ => None,
     };
     if let Some(maximum) = inventory_offset_maximum {

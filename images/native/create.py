@@ -165,7 +165,6 @@ class CoreLimits:
 class TrialInput:
     disk_uuid: uuid.UUID
     configuration_sha256: str
-    secure_boot_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -559,7 +558,7 @@ def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, net
 
 
 def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, *, core_limits, trial,
-                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, tools=None):
+                   wired_driver=None, ssh_enabled=False, tools=None):
     (work / "psios-disk-uuid").write_text(str(instance) + "\n")
     (work / "psios-home-uuid").write_text(str(home_id) + "\n")
     sectors = [str(mib * 2048) for start, size, _ in layout.partitions[1:] for mib in (start, size)]
@@ -583,12 +582,10 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         (work / "psios-trial-config.sha256").write_text(f"{trial.configuration_sha256}  /psios-trial-core.json\n")
         (work / "psios-trial-disk-id").write_text(trial.disk_uuid.bytes_le.hex() + "\n")
         files.extend(["psios-trial-config.sha256", "psios-trial-disk-id"])
-        if trial.secure_boot_required:
-            (work / "psios-trial-secure-boot-required").write_text("required\n")
-            files.append("psios-trial-secure-boot-required")
-    if require_secure_boot:
-        (work / "psios-secure-boot-required").write_text("required\n")
-        files.append("psios-secure-boot-required")
+    if signing:
+        marker = "psios-trial-secure-boot-required" if trial else "psios-secure-boot-required"
+        (work / marker).write_text("required\n")
+        files.append(marker)
     for script in boot_scripts:
         shutil.copyfile(HERE / script, work / f"psios-{script}")
     files.extend(f"psios-{script}" for script in boot_scripts)
@@ -606,6 +603,7 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         inputs["raw_disk_bytes"] = layout.raw_disk_bytes
     if signing:
         inputs["secure_boot"] = signing.receipt()
+        inputs["secure_boot_enforcement_required"] = True
     if network_profile:
         inputs["network_profile"] = network_profile
     if wired_driver:
@@ -616,8 +614,6 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         inputs["core_limits"] = asdict(core_limits)
     if trial:
         inputs.update(boot_mode=TRIAL_BOOT_MODE, trial_disk_uuid=str(trial.disk_uuid))
-    if require_secure_boot or (trial and trial.secure_boot_required):
-        inputs["secure_boot_enforcement_required"] = True
     manifest = work / "psios-deployment.json"
     manifest.write_text(json.dumps(inputs, sort_keys=True, separators=(",", ":")) + "\n")
     # BusyBox can verify the exact extracted bytes without a JSON interpreter.
@@ -807,6 +803,9 @@ def parse_receipt(raw):
             raise ValueError("invalid Secure Boot evidence in previous build receipt")
     elif "secure_boot" in prior:
         raise ValueError("Secure Boot evidence requires build receipt format 3 or later")
+    if "secure_boot_enforcement_required" in prior and (
+            prior["secure_boot_enforcement_required"] is not True or "secure_boot" not in prior):
+        raise ValueError("invalid Secure Boot enforcement in previous build receipt")
     return prior, layout, limits
 
 
@@ -1017,8 +1016,8 @@ def verify_authority(work, disk, core_config, max_copy_mib):
     return report
 
 
-def prepare_trial_disk(work, disk, layout, configuration, *, secure_boot_required=False):
-    trial = TrialInput(uuid.uuid4(), hashlib.sha256(configuration).hexdigest(), secure_boot_required)
+def prepare_trial_disk(work, disk, layout, configuration):
+    trial = TrialInput(uuid.uuid4(), hashlib.sha256(configuration).hexdigest())
     # A trial EFI payload can only open its own copied authority writable.
     boot_media.run(work, ["sfdisk", "--disk-id", disk, str(trial.disk_uuid)])
     validate_layout(work, disk, layout)
@@ -1110,8 +1109,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         raise ValueError("trial disk clone does not match the normalized source")
     for disk in (candidate_disk, trial_disk):
         disk.chmod(0o600)
-    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration,
-                               secure_boot_required=signing is not None)
+    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration)
 
     wired_driver = prior.get("wired_driver")
     ssh_enabled = "ssh_console" in prior
@@ -1134,7 +1132,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     for directory, mode in ((candidate_work, None), (trial_work, trial)):
         assemble_ramfs(directory, args, base, instance, home_id, layout, signing, network_profile,
                        core_limits=core_limits, trial=mode, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                       require_secure_boot=signing is not None and mode is None, tools=tools)
+                       tools=tools)
     candidate_manifest = json.loads((candidate_work / "psios-deployment.json").read_bytes())
     trial_manifest = json.loads((trial_work / "psios-deployment.json").read_bytes())
     del trial_manifest["boot_mode"], trial_manifest["trial_disk_uuid"]

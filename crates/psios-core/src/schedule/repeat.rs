@@ -61,7 +61,14 @@ impl Repeat {
             "InvalidArgument",
             "invalid interval, occurrence count or catch-up limit",
         )?;
-        Ok(deadline + self.offset(self.count - 1))
+        deadline
+            .checked_add_signed(self.offset(self.count - 1))
+            .ok_or_else(|| {
+                err(
+                    "InvalidArgument",
+                    "schedule exceeds the supported time range",
+                )
+            })
     }
 
     fn offset(&self, count: u32) -> TimeDelta {
@@ -143,12 +150,18 @@ impl Series {
                 let windows = (0..=rules.count - next.ordinal)
                     .map(|index| {
                         let delta = rules.offset(index);
-                        Window {
-                            run_at: run + delta,
-                            deadline_at: deadline + delta,
-                        }
+                        let run = run.checked_add_signed(delta).ok_or_else(|| {
+                            err("RecoveryRequired", "invalid pending interval schedule")
+                        })?;
+                        let deadline = deadline.checked_add_signed(delta).ok_or_else(|| {
+                            err("RecoveryRequired", "invalid pending interval schedule")
+                        })?;
+                        Ok(Window {
+                            run_at: run,
+                            deadline_at: deadline,
+                        })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>>>()?;
                 (rules.missed, rules.overlap, windows)
             }
             (None, Some(calendar)) => {

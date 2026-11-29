@@ -2,7 +2,7 @@
 use super::{
     Window, due_ms, elapsed, instant,
     repeat::{Occurrence, Series, persisted},
-    timestamp,
+    timestamp, trigger_id,
 };
 use crate::{
     Result, broker,
@@ -23,6 +23,7 @@ pub(crate) const SCHEMA: &str =
 pub(super) const COVERED: &str = "Coalesced";
 pub(super) const REJECTED: &str = "RepresentativeRejected";
 const INDEX_ERROR: &str = "Coalesce schedule disagrees with its pending index";
+const TIMED_INDEX_ERROR: &str = "Timed schedule disagrees with its pending index";
 const CLOCK_ERROR: &str = "Coalesce schedule lost its original elapsed cutoff";
 
 pub(super) fn configured(spec: &Value) -> bool {
@@ -104,6 +105,14 @@ fn marked_pending(conn: &Connection, schedule: &str) -> Result<bool> {
     )?)
 }
 
+fn index_error(schedule: &Doc) -> &'static str {
+    if configured(&schedule.spec) {
+        INDEX_ERROR
+    } else {
+        TIMED_INDEX_ERROR
+    }
+}
+
 fn verify_index(conn: &Connection, schedule: &Doc, expected: Option<(i64, i64)>) -> Result<()> {
     let index: Option<(i64, i64)> = conn
         .query_row(
@@ -112,38 +121,76 @@ fn verify_index(conn: &Connection, schedule: &Doc, expected: Option<(i64, i64)>)
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    let marked = marked_pending(conn, &schedule.id)?;
+    let message = if configured(&schedule.spec) || marked {
+        INDEX_ERROR
+    } else {
+        TIMED_INDEX_ERROR
+    };
     require(
-        index == expected && marked_pending(conn, &schedule.id)? == expected.is_some(),
+        index == expected && marked == (expected.is_some() && configured(&schedule.spec)),
         "RecoveryRequired",
-        INDEX_ERROR,
+        message,
     )
 }
 
 pub(super) fn verify_pending(conn: &Connection, schedule: &Doc) -> Result<()> {
-    if !configured(&schedule.spec) {
-        return Ok(());
-    }
+    let marked = marked_pending(conn, &schedule.id)?;
+    let message = if configured(&schedule.spec) || marked {
+        INDEX_ERROR
+    } else {
+        TIMED_INDEX_ERROR
+    };
     require(
         schedule.kind == "Schedule" && schedule.body["lifecycle"] == "Pending",
         "RecoveryRequired",
-        INDEX_ERROR,
+        message,
     )?;
-    let invalid_index = || err("RecoveryRequired", INDEX_ERROR);
-    let next: Occurrence = persisted(&schedule.body["next"]).map_err(|_| invalid_index())?;
-    let start = instant(&next.run_at).map_err(|_| invalid_index())?;
-    let deadline = instant(&next.deadline_at).map_err(|_| invalid_index())?;
-    let window = Window {
-        run_at: start,
-        deadline_at: deadline,
+    if schedule.spec["event"].is_object() {
+        require(
+            !configured(&schedule.spec)
+                && schedule.spec["repeat"].is_null()
+                && schedule.spec["calendar"].is_null(),
+            "RecoveryRequired",
+            INDEX_ERROR,
+        )?;
+        return verify_index(conn, schedule, None);
+    }
+    let invalid_index = || err("RecoveryRequired", index_error(schedule));
+    let first = if let Some(series) = Series::load(schedule).map_err(|_| invalid_index())? {
+        let first = series.upcoming[0];
+        require(
+            first.run_at < first.deadline_at,
+            "RecoveryRequired",
+            index_error(schedule),
+        )?;
+        first
+    } else {
+        let run = schedule.body["run_at"].as_str().ok_or_else(invalid_index)?;
+        let deadline = schedule.body["deadline_at"]
+            .as_str()
+            .ok_or_else(invalid_index)?;
+        let run = instant(run).map_err(|_| invalid_index())?;
+        let deadline = instant(deadline).map_err(|_| invalid_index())?;
+        require(
+            run < deadline
+                && schedule.body["trigger_id"] == trigger_id(&schedule.id, &timestamp(run))
+                && schedule.spec["request"]["idempotency_key"] == schedule.body["trigger_id"]
+                && schedule.spec["request"]["deadline_at"] == timestamp(deadline),
+            "RecoveryRequired",
+            index_error(schedule),
+        )?;
+        Window {
+            run_at: run,
+            deadline_at: deadline,
+        }
     };
-    require(
-        start < deadline && next == Occurrence::new(&schedule.id, next.ordinal, window),
-        "RecoveryRequired",
-        INDEX_ERROR,
-    )?;
-    let deadline = due_ms(deadline);
-    verify_index(conn, schedule, Some((due_ms(start), deadline)))?;
-    verify_clock(conn, schedule, deadline)
+    let deadline = due_ms(first.deadline_at);
+    verify_index(conn, schedule, Some((due_ms(first.run_at), deadline)))?;
+    if configured(&schedule.spec) {
+        verify_clock(conn, schedule, deadline)?;
+    }
+    Ok(())
 }
 
 /// Validate only the bounded active indexes as part of opening the authority.
@@ -160,20 +207,25 @@ pub(crate) fn check_active(conn: &Connection) -> Result<()> {
     require(!orphan, "RecoveryRequired", INDEX_ERROR)?;
 
     let limit = crate::config::MAX_QUEUE_LIMIT as usize;
-    let mut pending = conn.prepare("SELECT p.schedule,c.schedule IS NOT NULL FROM pending_schedules p
-        LEFT JOIN pending_coalescing_schedules c ON c.schedule=p.schedule ORDER BY p.schedule LIMIT ?1")?;
-    let rows = pending.query_map([bound], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-    })?;
+    let mut active = conn.prepare(
+        "SELECT * FROM current WHERE kind='Schedule'
+        AND body->>'lifecycle'='Pending' ORDER BY id LIMIT ?1",
+    )?;
+    let rows = active.query_map([bound], row)?;
     for (index, record) in rows.enumerate() {
-        require(index < limit, "RecoveryRequired", INDEX_ERROR)?;
-        let (id, marked) = record?;
-        let schedule = db::find(conn, &id)?;
-        if let Some(schedule) = schedule.filter(|doc| configured(&doc.spec)) {
-            verify_pending(conn, &schedule)?;
-        } else {
-            require(!marked, "RecoveryRequired", INDEX_ERROR)?;
-        }
+        require(index < limit, "RecoveryRequired", TIMED_INDEX_ERROR)?;
+        verify_pending(conn, &record?)?;
+    }
+
+    let mut pending =
+        conn.prepare("SELECT p.schedule FROM pending_schedules p ORDER BY p.schedule LIMIT ?1")?;
+    let rows = pending.query_map([bound], |r| r.get::<_, String>(0))?;
+    for (index, record) in rows.enumerate() {
+        require(index < limit, "RecoveryRequired", TIMED_INDEX_ERROR)?;
+        let id = record?;
+        let schedule =
+            db::find(conn, &id)?.ok_or_else(|| err("RecoveryRequired", TIMED_INDEX_ERROR))?;
+        verify_pending(conn, &schedule)?;
     }
     Ok(())
 }

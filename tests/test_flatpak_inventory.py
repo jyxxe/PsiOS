@@ -6,11 +6,22 @@ import subprocess
 import unittest
 
 from support import Failure, Node, target
+from test_mcp_modern_stdio import PROFILE as MODERN, params, request
+from test_mcp_stdio import McpFixture, PROFILE as LEGACY, Wire
 
 
 FLATPAK = Path("/usr/bin/flatpak")
 TOOL = "node.flatpak_apps"
 FIXTURE_APPS = ("org.psios.Diagnostics", "org.psios.SystemGauge")
+
+
+def installed_apps():
+    def info(app, field):
+        return subprocess.check_output([FLATPAK, "info", "--system", f"--show-{field}", app],
+                                       text=True, timeout=12).strip()
+
+    return [dict(reference=info(app, "ref"), origin=info(app, "origin"), commit=info(app, "commit"))
+            for app in FIXTURE_APPS]
 
 
 class FlatpakInventory(unittest.TestCase):
@@ -45,12 +56,7 @@ class FlatpakInventory(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
     def test_observes_installed_references_and_rejects_stale_or_foreign_cursors(self):
-        def info(app, field):
-            return subprocess.check_output([FLATPAK, "info", "--system", f"--show-{field}", app],
-                                           text=True, timeout=12).strip()
-
-        expected = [dict(reference=info(app, "ref"), origin=info(app, "origin"), commit=info(app, "commit"))
-                    for app in FIXTURE_APPS]
+        expected = installed_apps()
         node, scope = self.open_node()
         spec = node.get("tool-" + TOOL)["resource"]["spec"]
         self.assertEqual(spec["effect_class"], "ReadOnly")
@@ -78,6 +84,9 @@ class FlatpakInventory(unittest.TestCase):
 
         subprocess.run([FLATPAK, "uninstall", "--system", "--noninteractive", FIXTURE_APPS[1]],
                        check=True, stdout=subprocess.DEVNULL, timeout=20)
+        self.addCleanup(subprocess.run, [FLATPAK, "install", "--system", "--noninteractive", "--no-related",
+                                       expected[1]["origin"], FIXTURE_APPS[1]],
+                        check=True, stdout=subprocess.DEVNULL, timeout=20)
         stale = self.submit(node, grant, {"limit": 1, "cursor": cursor})
         self.assertEqual(stale["conditions"][0]["type"], "ResyncRequired", stale)
         _, current = self.page(node, grant, {})
@@ -89,3 +98,56 @@ class FlatpakInventory(unittest.TestCase):
         with self.assertRaises(Failure) as denied:
             self.page(node, grant, {})
         self.assertEqual(denied.exception.code, "PermissionDenied")
+
+
+@unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+class FlatpakMcp(McpFixture, unittest.TestCase):
+    def assert_protocol(self, protocol, expected):
+        grant = self.grant([self.node_id], units=4, tools=[TOOL])
+        other = self.grant([self.node_id], tools=["node.pressure"])
+
+        def open_wire(delegation):
+            wire = Wire([*self.adapter_command(delegation), "--protocol", protocol, "--tool", TOOL])
+            self.addCleanup(wire.close)
+            if protocol == LEGACY:
+                wire.initialize()
+            return wire
+
+        def invoke(wire, method, fields):
+            if protocol == LEGACY:
+                return wire.request(method, fields)["result"]
+            wire.id += 1
+            return request(wire, wire.id, method, params(fields))["result"]
+
+        def call(wire, arguments):
+            return invoke(wire, "tools/call", {"name": TOOL, "arguments": arguments})
+
+        client = open_wire(grant)
+        restricted = open_wire(other)
+        before = self.tasks()
+        self.assertEqual(invoke(restricted, "tools/list", {})["tools"], [])
+        self.assertEqual(call(restricted, {})["structuredContent"], {"code": "PermissionDenied"})
+        [descriptor] = invoke(client, "tools/list", {})["tools"]
+        self.assertEqual(descriptor["name"], TOOL)
+        self.assertTrue(descriptor["annotations"]["readOnlyHint"])
+        self.assertEqual(set(descriptor["inputSchema"]["properties"]), {"limit", "cursor"})
+        self.assertEqual(call(client, {"installation": "user"})["structuredContent"], {"code": "InvalidArgument"})
+        self.assertEqual(self.tasks(), before)
+
+        first = self.check_receipt(call(client, {"limit": 1}), TOOL, grant)["result"]
+        self.assertEqual(first["applications"], expected[:1])
+        self.assertIsNotNone(first["next_cursor"])
+        second = self.check_receipt(call(client, {"limit": 1, "cursor": first["next_cursor"]}), TOOL, grant)["result"]
+        self.assertEqual(second["applications"], expected[1:])
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual(second["snapshot_digest"], first["snapshot_digest"])
+
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.assertEqual(invoke(client, "tools/list", {})["tools"], [])
+        self.assertEqual(call(client, {})["structuredContent"], {"code": "PermissionDenied"})
+
+    def test_both_stdio_versions_use_the_exact_node_grant_and_native_result(self):
+        expected = installed_apps()
+        for protocol in (LEGACY, MODERN):
+            with self.subTest(protocol=protocol):
+                self.assert_protocol(protocol, expected)

@@ -47,6 +47,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 每页最多 32 条且条目总量不超过 12 KiB，整次观测最多 256 个应用。设置 `limit` 控制页长，续页原样传入 `next_cursor`。安装内容、启动、挂载命名空间或委托范围发生变化时，旧游标返回 `ResyncRequired`。历史页继续按原任务的制品权限读取。当前范围是默认系统安装的只读应用诊断。[真实部署验收](../tests/test_flatpak_inventory.py)
 
+本机 `psios-mcp --tool node.flatpak_apps` 可在两版 STDIO 协议中使用同一 Node 委托访问应用清单。调用返回原生 Task ID 和已结算的页面，分页与撤销行为沿用 System API。配置该工具的 Agent 仍需获得上述 Node 授权。[MCP 真实部署验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

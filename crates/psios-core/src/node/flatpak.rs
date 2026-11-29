@@ -1,7 +1,7 @@
 //! Bounded observations of installed applications through the local Flatpak backend.
 use super::sysfs::{inventory_page, validate_inventory};
 use crate::{Result, command, err, host::Work, linux_clock, now, require};
-use psios_api::{DeviceInventoryQuery, sha256};
+use psios_api::{DeviceInventoryQuery, MAX_FLATPAK_INVENTORY_ROWS, sha256};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -13,7 +13,7 @@ use std::{
 
 pub(crate) const TOOL: &str = "node.flatpak_apps";
 pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
-const MAX_ROWS: usize = 256;
+const MAX_ROWS: usize = MAX_FLATPAK_INVENTORY_ROWS as usize;
 const LABEL: &str = "Flatpak application inventory";
 
 #[derive(PartialEq, Eq, Serialize)]

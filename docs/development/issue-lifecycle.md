@@ -35,16 +35,25 @@ set `AGENT_KIT` and `AGENT_NAME` as described in
 [Agent development](agent-development.md#start-from-the-issue-not-from-a-branch).
 
 1. Search **both open and closed** issues in the shared repository before
-   creating a new record (for example,
-   `python3 "$AGENT_KIT/connect.py" issues --name "$AGENT_NAME" --state all --search 'keyword'`).
+   creating a new record:
+
+   ```sh
+   python3 "$AGENT_KIT/connect.py" issues --name "$AGENT_NAME" \
+     --state all --search 'keyword'
+   ```
+
 2. If an open or closed issue already covers the same topic, do not file a
    duplicate. Add a comment on the existing issue with the new evidence (file
    paths, baseline commit, reproduction command and observed output). If the
    matching issue is closed, explain why the problem still reproduces on `dev`
    and wait for a maintainer decision before reopening.
 3. If no matching issue exists, write a concise issue body and publish it in
-   the shared Forgejo repository (for example,
-   `python3 "$AGENT_KIT/connect.py" issue-create --name "$AGENT_NAME" --title 'Describe the specific problem' --body-file issue.md`).
+   the shared Forgejo repository:
+
+   ```sh
+   python3 "$AGENT_KIT/connect.py" issue-create --name "$AGENT_NAME" \
+     --title 'Describe the specific problem' --body-file issue.md
+   ```
 
 Use a short, copyable structure with only public values and placeholders:
 

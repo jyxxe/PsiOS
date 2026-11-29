@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
+pub(crate) const FORMAT: u32 = super::flatpak::FORMAT + 1;
 const PURPOSE: &str = policy::secrets::NODE_CREDENTIAL_USE;
 
 #[derive(Deserialize)]

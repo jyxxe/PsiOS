@@ -82,6 +82,7 @@ class RoomTests(unittest.TestCase):
         self.rejected("NotFound", "Grant.Issue", dict(principal_id=self.bob["principal_id"],
                       actions=["chat.export"], tool_targets=["profile-local"], units=1, ttl_seconds=180), None)
         issued = grant(self.bob["principal_id"], room["id"])
+        replacement = grant(self.bob["principal_id"], room["id"])
         request = dict(id=room["id"], delegation_id=delegation(issued), limit=1)
         self.rejected("PermissionDenied", "Conversation.Export", dict(
             request, delegation_id=delegation(self.bob_grant)), self.b)
@@ -106,7 +107,6 @@ class RoomTests(unittest.TestCase):
         n.start()
         self.rejected("CursorExpired", "Conversation.Export", dict(request, cursor=dict(continuation, through="3")),
                       self.b)
-        replacement = grant(self.bob["principal_id"], room["id"])
         self.rejected("CursorExpired", "Conversation.Export", dict(
             request, cursor=continuation, delegation_id=delegation(replacement)), self.b)
         end = n.call("Conversation.Export", dict(request, cursor=continuation), self.b)

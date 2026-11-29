@@ -320,15 +320,17 @@ impl Adapter {
                     };
                     LocalReadBinding::NodeDevices(query)
                 }
-                LocalReadBinding::NodePci(_) | LocalReadBinding::NodeUsb(_) => {
+                LocalReadBinding::NodePci(_) => {
                     let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
                         return Ok(tool_error("InvalidArgument", None));
                     };
-                    if matches!(configured, LocalReadBinding::NodePci(_)) {
-                        LocalReadBinding::NodePci(query)
-                    } else {
-                        LocalReadBinding::NodeUsb(query)
-                    }
+                    LocalReadBinding::NodePci(query)
+                }
+                LocalReadBinding::NodeUsb(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeUsb(query)
                 }
                 LocalReadBinding::VolumeFiles { target_id, .. } => {
                     let Ok(query) =

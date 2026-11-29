@@ -261,7 +261,12 @@ impl LocalReadBinding {
         let Some((id, _)) = self.target() else {
             return Some(match self {
                 Self::NodeDevices(query) => json!(query),
-                Self::NodePci(query) | Self::NodeUsb(query) => {
+                Self::NodePci(query) => {
+                    let mut page = query.clone();
+                    page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
+                    json!(page)
+                }
+                Self::NodeUsb(query) => {
                     let mut page = query.clone();
                     page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
                     json!(page)

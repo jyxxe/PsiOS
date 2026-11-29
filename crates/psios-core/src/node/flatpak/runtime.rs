@@ -1,0 +1,63 @@
+//! Observe the installed runtime of one exact system Flatpak deployment.
+use super::{deployment_ref, flatpak, full_commit};
+use crate::{Result, err, linux_clock, now, require};
+use psios_api::FlatpakContextQuery;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    time::{Duration, Instant},
+};
+
+pub(crate) const TOOL: &str = "node.flatpak_runtime";
+pub(crate) const FORMAT: u32 = crate::mcp_tasks::FLATPAK_BINDING_FORMAT + 1;
+
+#[derive(Eq, PartialEq, Serialize)]
+struct Runtime {
+    reference: String,
+    commit: String,
+}
+
+fn installed_runtime(application: &str, deadline: Instant) -> Result<Runtime> {
+    let bytes = flatpak(
+        &["info", "--system", "--show-runtime", "--", application],
+        deadline,
+    )?;
+    let invalid = || {
+        err(
+            "DependencyUnavailable",
+            "Flatpak returned an invalid runtime reference",
+        )
+    };
+    let reported = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let reported = reported.strip_suffix('\n').unwrap_or(reported);
+    let reference = deployment_ref(reported, "runtime/").ok_or_else(invalid)?;
+    let commit = full_commit(&reference, deadline)?;
+    Ok(Runtime { reference, commit })
+}
+
+pub(crate) fn observe(query: &FlatpakContextQuery) -> Result<Value> {
+    let boot_id = linux_clock::boot_id()?;
+    let mount_namespace = fs::metadata("/proc/self/ns/mnt")?.ino();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let application = &query.reference;
+    let commit = full_commit(application, deadline)?;
+    require(
+        commit == query.expected_commit,
+        "PreconditionFailed",
+        "Flatpak deployment commit changed",
+    )?;
+    let runtime = installed_runtime(application, deadline)?;
+    require(
+        runtime == installed_runtime(application, deadline)?
+            && commit == full_commit(application, deadline)?
+            && mount_namespace == fs::metadata("/proc/self/ns/mnt")?.ino(),
+        "Conflict",
+        "Flatpak application or runtime changed during observation",
+    )?;
+    Ok(
+        json!({"scope":"System","application":{"reference":application,"commit":commit},
+        "runtime":runtime,"boot_id":boot_id,"mount_namespace_inode":mount_namespace.to_string(),"observed_at":now()}),
+    )
+}

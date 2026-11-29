@@ -123,6 +123,8 @@ pub enum Action {
     FlatpakApplications(DeviceInventoryQuery),
     #[serde(rename = "node.flatpak_context")]
     FlatpakContext(psios_api::FlatpakContextQuery),
+    #[serde(rename = "node.flatpak_runtime")]
+    FlatpakRuntime(psios_api::FlatpakContextQuery),
     #[serde(rename = "node.routing_rules")]
     RoutingRules(node::network::RuleQuery),
     #[serde(rename = "node.network_probe")]
@@ -285,7 +287,9 @@ impl Action {
             Self::Pci(q) => node::pci::validate_inventory(q)?,
             Self::Usb(q) => node::usb::validate_inventory(q)?,
             Self::FlatpakApplications(q) => node::flatpak::validate(q)?,
-            Self::FlatpakContext(q) => node::flatpak::context::validate(q)?,
+            Self::FlatpakContext(q) | Self::FlatpakRuntime(q) => {
+                node::flatpak::validate_deployment(q)?
+            }
             Self::BlockLayout(q) => q.validate()?,
             Self::TrackBlockDevice(q) => q.validate()?,
             Self::ServiceLogs(q) => q.validate()?,
@@ -492,6 +496,7 @@ impl Action {
             | Self::Usb(_)
             | Self::FlatpakApplications(_)
             | Self::FlatpakContext(_)
+            | Self::FlatpakRuntime(_)
             | Self::RoutingRules(_)
             | Self::Inventory {}
             | Self::Pressure {}
@@ -1013,6 +1018,7 @@ impl Work {
             | Action::Usb(_)
             | Action::FlatpakApplications(_)
             | Action::FlatpakContext(_)
+            | Action::FlatpakRuntime(_)
             | Action::RoutingRules(_)
             | Action::Mounts {}
             | Action::BlockLayout(_)

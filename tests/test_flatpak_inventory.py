@@ -16,6 +16,7 @@ from test_mcp_tasks import McpTaskFixture
 FLATPAK = Path("/usr/bin/flatpak")
 TOOL = "node.flatpak_apps"
 CONTEXT_TOOL = "node.flatpak_context"
+RUNTIME_TOOL = "node.flatpak_runtime"
 FIXTURE_APPS = ("org.psios.Diagnostics", "org.psios.SystemGauge")
 
 
@@ -156,6 +157,53 @@ class FlatpakInventory(unittest.TestCase):
         node.call("Grant.Revoke", target(grant["grant_ref"]))
         with self.assertRaises(Failure) as denied:
             self.page(node, grant, {})
+        self.assertEqual(denied.exception.code, "PermissionDenied")
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_runtime_pins_the_installed_dependency_and_denies_a_missing_runtime(self):
+        application = installed_apps()[0]
+
+        def info(reference, field):
+            return subprocess.check_output([FLATPAK, "info", "--system", f"--show-{field}", "--", reference],
+                                           text=True, timeout=12).strip()
+
+        runtime = info(application["reference"], "runtime")
+        runtime_ref = runtime if runtime.startswith("runtime/") else "runtime/" + runtime
+        runtime_commit = info(runtime_ref, "commit")
+        runtime_origin = info(runtime_ref, "origin")
+        self.assertRegex(runtime_commit, r"^[0-9a-f]{64}$")
+        node, scope = self.open_node()
+        query = dict(reference=application["reference"], expected_commit=application["commit"])
+        with self.assertRaises(Failure) as denied:
+            self.issue(node, tool=RUNTIME_TOOL)
+        self.assertEqual(denied.exception.code, "InvalidArgument")
+        context = self.issue(node, scope, CONTEXT_TOOL)
+        with self.assertRaises(Failure) as denied:
+            self.submit(node, context, query, RUNTIME_TOOL)
+        self.assertEqual(denied.exception.code, "PermissionDenied")
+        grant = self.issue(node, scope, RUNTIME_TOOL)
+        stale = self.submit(node, grant, dict(query, expected_commit="0" * 64), RUNTIME_TOOL)
+        self.assertEqual(stale["conditions"][0]["type"], "PreconditionFailed", stale)
+        reference, report = self.page(node, grant, query, RUNTIME_TOOL)
+        self.assertEqual(report["scope"], "System")
+        self.assertEqual(report["application"], {key: application[key] for key in ("reference", "commit")})
+        self.assertEqual(report["runtime"], dict(reference=runtime_ref, commit=runtime_commit))
+        node.stop(signal.SIGKILL)
+        node.start()
+        self.assertEqual(node.call("Artifact.Read", {"reference": reference}), report)
+
+        subprocess.run([FLATPAK, "uninstall", "--system", "--noninteractive", "--force-remove", runtime_ref],
+                       check=True, stdout=subprocess.DEVNULL, timeout=20)
+        self.addCleanup(subprocess.run, [FLATPAK, "install", "--system", "--noninteractive", "--no-related",
+                                       runtime_origin, runtime_ref], check=True, stdout=subprocess.DEVNULL, timeout=20)
+        absent = self.submit(node, grant, query, RUNTIME_TOOL)
+        self.assertEqual(absent["lifecycle"], "Failed", absent)
+        self.assertEqual(absent["conditions"][0]["type"], "DependencyUnavailable", absent)
+        _, permissions = self.page(node, context, query, CONTEXT_TOOL)
+        self.assertEqual(permissions["commit"], application["commit"])
+        node.call("Grant.Revoke", target(grant["grant_ref"]))
+        with self.assertRaises(Failure) as denied:
+            self.submit(node, grant, query, RUNTIME_TOOL)
         self.assertEqual(denied.exception.code, "PermissionDenied")
 
 

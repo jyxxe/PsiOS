@@ -32,6 +32,7 @@ pub const TOOLS: &[&str] = &[
     node::usb::TOOL,
     node::flatpak::TOOL,
     node::flatpak::context::TOOL,
+    node::flatpak::runtime::TOOL,
     node::network::probe::TOOL,
     node::network::probe::state::TOOL,
     node::network::trial::TOOL,
@@ -146,6 +147,7 @@ pub fn readonly(tool: &str) -> bool {
             | node::usb::TOOL
             | node::flatpak::TOOL
             | node::flatpak::context::TOOL
+            | node::flatpak::runtime::TOOL
             | node::network::probe::TOOL
             | node::network::probe::state::TOOL
             | node::network::trial::INSPECT
@@ -231,6 +233,7 @@ fn bootstrap_actions() -> Vec<String> {
                     | node::usb::TOOL
                     | node::flatpak::TOOL
                     | node::flatpak::context::TOOL
+                    | node::flatpak::runtime::TOOL
                     | node::network::probe::TOOL
                     | node::network::probe::state::TOOL
                     | node::network::trial::TOOL
@@ -677,7 +680,7 @@ pub fn grant(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     if p.actions.iter().any(|action| {
         matches!(
             action.as_str(),
-            node::flatpak::TOOL | node::flatpak::context::TOOL
+            node::flatpak::TOOL | node::flatpak::context::TOOL | node::flatpak::runtime::TOOL
         )
     }) {
         let node_id = db.meta("authority")?;

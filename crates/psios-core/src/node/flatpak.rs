@@ -1,9 +1,10 @@
 //! Bounded observations of installed applications through the local Flatpak backend.
 pub(crate) mod context;
+pub(crate) mod runtime;
 
 use super::sysfs::{inventory_page, validate_inventory};
 use crate::{Result, command, err, host::Work, linux_clock, now, require};
-use psios_api::{DeviceInventoryQuery, MAX_FLATPAK_INVENTORY_ROWS, sha256};
+use psios_api::{DeviceInventoryQuery, FlatpakContextQuery, MAX_FLATPAK_INVENTORY_ROWS, sha256};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -34,7 +35,11 @@ fn name(part: &str, maximum: usize) -> bool {
 }
 
 fn application_ref(reference: &str) -> Option<String> {
-    let reference = reference.strip_prefix("app/").unwrap_or(reference);
+    deployment_ref(reference, "app/")
+}
+
+fn deployment_ref(reference: &str, prefix: &str) -> Option<String> {
+    let reference = reference.strip_prefix(prefix).unwrap_or(reference);
     let mut segments = reference.split('/');
     let (id, arch, branch) = (segments.next()?, segments.next()?, segments.next()?);
     (segments.next().is_none()
@@ -42,13 +47,23 @@ fn application_ref(reference: &str) -> Option<String> {
         && name(id, 255)
         && name(arch, 32)
         && name(branch, 128))
-    .then(|| format!("app/{reference}"))
+    .then(|| format!("{prefix}{reference}"))
 }
 
 fn commit_bytes(value: &str) -> bool {
     value
         .bytes()
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn validate_deployment(query: &FlatpakContextQuery) -> Result<()> {
+    require(
+        application_ref(&query.reference).as_deref() == Some(query.reference.as_str())
+            && query.expected_commit.len() == 64
+            && commit_bytes(&query.expected_commit),
+        "InvalidArgument",
+        "expected an exact Flatpak application reference and full commit",
+    )
 }
 
 fn applications(bytes: &[u8]) -> Result<Vec<Application>> {

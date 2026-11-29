@@ -976,6 +976,13 @@ jobs:
           tools/build-compatibility-core "$RUNNER_TEMP/psios-format149" "$RUNNER_TEMP/psios-compatibility-target"
           PSIOS_TEST_PCI_PREVIOUS_BIN_DIR="$RUNNER_TEMP/psios-compatibility-target/debug" \
             python3 -B -m unittest discover -s tests -p test_pci_observation.py -k test_installing -v
+      - name: Preserve format 151 conversation messages and room cursors while enabling threads
+        run: |
+          mkdir "$RUNNER_TEMP/psios-format151-chat"
+          git archive b9e3e1432dd93c5ca1798a8c20d1317fd6445da6 Cargo.toml Cargo.lock rust-toolchain.toml crates docs/v1/schemas | tar -x -C "$RUNNER_TEMP/psios-format151-chat"
+          tools/build-compatibility-core "$RUNNER_TEMP/psios-format151-chat" "$RUNNER_TEMP/psios-compatibility-target"
+          PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR="$RUNNER_TEMP/psios-compatibility-target/debug" \
+            python3 -B -m unittest discover -s tests -p test_chat_rooms.py -k test_thread_migration -v
   oci-archive:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

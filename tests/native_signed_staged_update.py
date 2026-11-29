@@ -71,7 +71,8 @@ def boot_operator(console, operator, admin, build, *, check_native_status=True):
     return durable_fact(console)
 
 
-def isolated_boot(work, disk, code, original_vars, credentials, build, baseline, token, *, pace_commands=False):
+def isolated_boot(work, disk, code, original_vars, credentials, build, baseline, token, *,
+                  pace_commands=False, check_native_status=True):
     operator, admin = credentials
     with tempfile.TemporaryDirectory(dir=work, prefix="secure-boot-view-") as directory:
         view = Path(directory)
@@ -82,7 +83,7 @@ def isolated_boot(work, disk, code, original_vars, credentials, build, baseline,
         succeeded(invoke(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                           "-b", str(disk), overlay], 30))
         with secure_vm(view, overlay, disk_format="qcow2", pace_commands=pace_commands) as console:
-            observed = boot_operator(console, operator, admin, build)
+            observed = boot_operator(console, operator, admin, build, check_native_status=check_native_status)
             assert observed[0] == baseline[0], observed
             assert observed[1]["task_id"] == baseline[1]["task_id"] and observed[1]["deduplicated"] is True
             assert observed[2] == baseline[2] and observed[4] == baseline[4], observed
@@ -125,9 +126,10 @@ def exercise(args, work):
     assert signed["certificate_sha256"] == signer_digest and signed["efi_stub_sha256"] == sha(args.efi_stub), signed
     assert sha(old) == original_build["initial_image_sha256"], original_build
     token = secrets.token_hex(12)
+    check_previous_native_status = not args.previous_without_native_status
     with secure_vm(work, old, vars_file=original_vars.name) as console:
         baseline = boot_operator(console, operator, admin, original_build,
-                                 check_native_status=not args.previous_without_native_status)
+                                 check_native_status=check_previous_native_status)
         console.run(f"printf '%s\\n' {shlex.quote(token)} > $HOME/signed-staged-update-fact; sync")
         shutdown(console, admin)
 
@@ -170,7 +172,8 @@ def exercise(args, work):
     verify_uki(work, candidate, build, cert, other_cert)
     credentials = (operator, admin)
     active_boot = isolated_boot(work, candidate, code, original_vars, credentials, build, baseline, token)
-    old_boot = isolated_boot(work, old, code, original_vars, credentials, original_build, baseline, token)
+    old_boot = isolated_boot(work, old, code, original_vars, credentials, original_build, baseline, token,
+                             check_native_status=check_previous_native_status)
     assert active_boot != old_boot
     assert digest_map(frozen) == frozen and digest_map(bundle) == bundle
     print("PASS signed staged update, exact UKI validation, and independent enforced Secure Boot")

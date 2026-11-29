@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 pub(crate) const JOIN_FORMAT: u32 = crate::node::credentials::FORMAT + 1;
 pub(crate) const CANCEL_FORMAT: u32 = JOIN_FORMAT + 1;
 pub(crate) const CONTROLLER_FORMAT: u32 = CANCEL_FORMAT + 1;
+pub(crate) const OFFER_RECEIPT_FORMAT: u32 = CONTROLLER_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]
@@ -34,6 +35,7 @@ struct Prepare {
 struct Confirm {
     challenge: ResourceRef,
     signed: SignedNodeJoinProof,
+    offer: Option<SignedClusterJoinOffer>,
 }
 
 #[derive(Deserialize)]
@@ -134,7 +136,7 @@ pub(crate) fn prepare(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     db.of(&local, "Node")?;
     valid_pin(&request.credential, &local)?;
     let audience = match &request.controller {
-        Some(reference) => controller::scope(db, actor, reference)?.0,
+        Some(reference) => controller::scope(db, actor, reference)?.0.cluster_id,
         None => local,
     };
     let clock = policy::deadline::Clock::sample()?;
@@ -203,10 +205,15 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     )?;
     let expected = serde_json::to_value(&request.challenge)?;
     let proof_digest = sha256(&canonical(&serde_json::to_value(&request.signed)?));
+    let offer_digest = request
+        .offer
+        .as_ref()
+        .map(|offer| sha256(&canonical(&json!(offer))));
     if record.body["lifecycle"] == "Consumed" {
         require(
             record.body["confirmation"]["challenge_ref"] == expected
-                && record.body["confirmation"]["proof_digest"] == proof_digest,
+                && record.body["confirmation"]["proof_digest"] == proof_digest
+                && record.body["confirmation"]["offer_digest"] == json!(offer_digest),
             "PreconditionFailed",
             "Node join challenge was already consumed",
         )?;
@@ -226,8 +233,13 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     let audience = record.spec["audience"]
         .as_str()
         .ok_or_else(|| err("RecoveryRequired", "Node join challenge has no audience"))?;
-    let scoped_audience = match record.spec.get("controller") {
-        Some(reference) => controller::scope(db, actor, &decode(reference)?)?.0,
+    let scope = record
+        .spec
+        .get("controller")
+        .map(|reference| controller::scope(db, actor, &decode(reference)?))
+        .transpose()?;
+    let scoped_audience = match &scope {
+        Some((controller, _)) => controller.cluster_id.clone(),
         None => db.meta("authority")?,
     };
     require(
@@ -235,14 +247,35 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
         "RecoveryRequired",
         "Node join challenge belongs to another authority",
     )?;
-    let challenge = record.spec["challenge"]
-        .as_str()
-        .ok_or_else(|| err("RecoveryRequired", "Node join challenge has no nonce"))?;
-    request.signed.verify(&credential, audience, challenge)?;
+    let nonce = if let Some(offer) = &request.offer {
+        let (controller, key) = scope.as_ref().ok_or_else(|| {
+            err(
+                "PreconditionFailed",
+                "an authenticated offer requires a Cluster-scoped challenge",
+            )
+        })?;
+        let pending: NodeJoinChallenge = decode(&public(&record, false))?;
+        require(
+            offer.challenge == pending,
+            "PreconditionFailed",
+            "signed offer names another challenge",
+        )?;
+        offer.verify(controller, key, &credential)?;
+        offer.peer_proof_nonce()?
+    } else {
+        record.spec["challenge"]
+            .as_str()
+            .ok_or_else(|| err("RecoveryRequired", "Node join challenge has no nonce"))?
+            .to_owned()
+    };
+    request.signed.verify(&credential, audience, &nonce)?;
     let mut body = record.body.clone();
     body["lifecycle"] = json!("Consumed");
     body["confirmation"] =
         json!({"challenge_ref":expected,"proof_digest":proof_digest,"confirmed_at":now()});
+    if let Some(digest) = offer_digest {
+        body["confirmation"]["offer_digest"] = json!(digest);
+    }
     Ok(public(&db.status(&record, body)?, false))
 }
 
@@ -299,9 +332,9 @@ pub(crate) fn attest(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> 
             "attestation requires a Cluster-scoped challenge",
         )
     })?;
-    let (audience, credential) = controller::scope(db, actor, reference)?;
+    let (controller, credential) = controller::scope(db, actor, reference)?;
     require(
-        challenge.signing_request.audience == audience,
+        challenge.signing_request.audience == controller.cluster_id,
         "RecoveryRequired",
         "Node join challenge belongs to another Cluster",
     )?;

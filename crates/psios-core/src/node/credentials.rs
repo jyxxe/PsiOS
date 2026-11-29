@@ -207,9 +207,8 @@ pub(crate) fn prove_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Res
     request
         .offer
         .verify(&request.cluster, &request.controller, &local)?;
-    prove(
-        db,
-        actor,
-        &serde_json::to_value(request.offer.challenge.signing_request)?,
-    )
+    let nonce = request.offer.peer_proof_nonce()?;
+    let mut signing = request.offer.challenge.signing_request;
+    signing.challenge = nonce;
+    prove(db, actor, &serde_json::to_value(signing)?)
 }

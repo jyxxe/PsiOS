@@ -640,6 +640,13 @@ enum JoinChallengeCommand {
         #[arg(default_value = "-")]
         file: String,
     },
+    /// Validate both signatures and persist an authenticated join receipt.
+    ConfirmOffer {
+        #[arg(long)]
+        offer: String,
+        #[arg(long, default_value = "-")]
+        proof: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1165,6 +1172,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let challenge: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
                 serde_json::to_value(c.attest_cluster_join_challenge(&challenge)?)?
+            }
+            JoinChallengeCommand::ConfirmOffer { offer, proof } => {
+                if offer == "-" && proof == "-" {
+                    return Err("offer and proof cannot both read standard input".into());
+                }
+                let offer: SignedClusterJoinOffer = serde_json::from_value(input(&offer)?)?;
+                let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
+                serde_json::to_value(c.confirm_cluster_join_offer(&offer, &signed)?)?
             }
         },
         Cmd::BlockDevice { id } => c.block_device(&id)?,

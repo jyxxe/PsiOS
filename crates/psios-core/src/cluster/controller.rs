@@ -6,7 +6,7 @@ use crate::{
     node::credentials,
     policy, require,
 };
-use psios_api::{NodeCredential, NodeCredentialState, ResourceRef};
+use psios_api::{ClusterController, NodeCredential, NodeCredentialState, ResourceRef};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -135,8 +135,9 @@ pub(super) fn scope(
     db: &Db<'_>,
     actor: &str,
     expected: &ResourceRef,
-) -> Result<(String, NodeCredential)> {
+) -> Result<(ClusterController, NodeCredential)> {
     let record = exact_controller(db, expected)?;
     let pinned = decode(&record.body["credential"])?;
-    Ok((record.id, active_key(db, actor, &pinned)?))
+    let credential = active_key(db, actor, &pinned)?;
+    Ok((decode(&public(&record, true))?, credential))
 }

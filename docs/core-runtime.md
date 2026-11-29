@@ -69,7 +69,7 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 控制端所有者可把待处理挑战的完整引用交给 `Cluster.JoinChallenge.Attest`，取得含 `challenge` 和 `controller_proof` 的签名邀请。对端通过受信渠道取得集群绑定和控制器公钥后，调用 `Node.Credential.ProveForCluster`，传入 `offer`、`cluster` 和 `controller`。Core 先验证控制器签名覆盖的集群、挑战、期限和对端凭据，再用本机当前密钥签名。控制端继续核对实际期限并对确认裁决。[双向签名验收](../tests/test_cluster_join_offers.py)
 
-在本机 CLI 中，控制端运行 `psiosctl cluster-join-challenge attest challenge.json > offer.json`。对端使用独立取得的控制器绑定与公钥，运行 `psiosctl node-credential prove-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > proof.json`。控制端以原挑战和对端的证明完成确认。
+在本机 CLI 中，控制端运行 `psiosctl cluster-join-challenge attest challenge.json > offer.json`。对端使用独立取得的控制器绑定与公钥，运行 `psiosctl node-credential prove-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > proof.json`。控制端用 `psiosctl cluster-join-challenge confirm-offer --offer offer.json --proof proof.json` 验证双方签名并记录回执。对端签名绑定完整邀请和控制器原签名。回执包含 `offer_digest`，重试需提供相同邀请和证明。
 
 ### 块设备代次与布局核对
 

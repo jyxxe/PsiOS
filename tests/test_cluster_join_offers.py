@@ -73,8 +73,24 @@ class ClusterJoinOffers(unittest.TestCase):
         signed = peer.cli(peer.witness / "owner.token", "node-credential", "prove-from-cluster",
                           str(offer_file), "--cluster", str(cluster_file), "--controller-key", str(key_file))
         self.assertEqual(signed, peer.call(prove, request))
-        accepted = controller.call("Cluster.JoinChallenge.Confirm", dict(reference, signed=signed))
+        transcript = dict(domain="psios/cluster-join-response/1", offer=offer)
+        encoded = json.dumps(transcript, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertEqual(signed["proof"]["challenge"], hashlib.sha256(encoded).hexdigest())
+        confirm = "Cluster.JoinChallenge.Confirm"
+        self.denied(controller, confirm, dict(reference, signed=signed), "PreconditionFailed")
+        plain = peer.call("Node.Credential.Prove", {key: pending[key] for key in ("credential", "audience", "challenge")})
+        self.denied(controller, confirm, dict(reference, signed=plain, offer=offer), "PreconditionFailed")
+        local_offer_file = controller.base / "offer.json"
+        local_offer_file.write_text(json.dumps(offer))
+        proof_file = controller.base / "peer-proof.json"
+        proof_file.write_text(json.dumps(signed))
+        accepted = controller.cli(controller.witness / "owner.token", "cluster-join-challenge", "confirm-offer",
+                                  "--offer", str(local_offer_file), "--proof", str(proof_file))
         self.assertEqual(accepted["lifecycle"], "Consumed")
+        encoded = json.dumps(offer, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertEqual(accepted["confirmation"]["offer_digest"], "sha256:" + hashlib.sha256(encoded).hexdigest())
+        self.assertEqual(accepted, controller.call(confirm, dict(reference, signed=signed, offer=offer)))
+        self.denied(controller, confirm, dict(reference, signed=signed), "PreconditionFailed")
         self.denied(controller, attest, reference, "PreconditionFailed")
         peer.call("Node.Credential.Rotate", {"expected_version": peer_key["reference"]["version"]})
         self.denied(peer, prove, request, "PreconditionFailed")

@@ -62,6 +62,8 @@ pub struct NodeJoinConfirmation {
     pub challenge_ref: ResourceRef,
     pub proof_digest: String,
     pub confirmed_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -144,6 +146,17 @@ impl NodeJoinChallenge {
 }
 
 impl SignedClusterJoinOffer {
+    /// Bind the peer proof to the exact invitation and controller signature.
+    pub fn peer_proof_nonce(&self) -> ApiResult<String> {
+        let message = json!({"domain":"psios/cluster-join-response/1","offer":self});
+        sha256(&canonical(&message))
+            .strip_prefix("sha256:")
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                ApiError::new("InternalError", "invalid Cluster join response digest").into()
+            })
+    }
+
     /// Check the independently pinned Cluster and controller key before signing as the local Node.
     pub fn verify(
         &self,
@@ -311,6 +324,20 @@ impl Client {
             json!({"offer":offer,"cluster":cluster,"controller":controller}),
         )?)
         .map_err(|_| invalid("invalid signed Node proof response"))
+    }
+
+    pub fn confirm_cluster_join_offer(
+        &self,
+        offer: &SignedClusterJoinOffer,
+        peer_proof: &SignedNodeJoinProof,
+    ) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Confirm",
+            json!({
+                "challenge":offer.challenge.reference,"signed":peer_proof,"offer":offer
+            }),
+        )?)
+        .map_err(|_| invalid("invalid authenticated Cluster join confirmation response"))
     }
 }
 

@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use psios_api::{
-    Client, LocalInventoryModel, MAX_SECRET_BYTES, OciImageCaptureRequest, OciPublisherSignature,
-    ResourceRef, SessionModel, StatusProvider, TaskOutputRequirement, WorkAdmissionMode,
-    WorkItemPriority, parse,
+    Client, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential, OciImageCaptureRequest,
+    OciPublisherSignature, ResourceRef, SessionModel, SignedNodeJoinProof, StatusProvider,
+    TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -519,6 +519,16 @@ enum Cmd {
         wait_ms: u32,
     },
     Node,
+    /// Manage this Node's local signing credential.
+    NodeCredential {
+        #[command(subcommand)]
+        command: NodeCredentialCommand,
+    },
+    /// Verify a peer Node's signature against an independently pinned credential.
+    ClusterJoinChallenge {
+        #[command(subcommand)]
+        command: JoinChallengeCommand,
+    },
     /// Read the state of a specifically authorized enrolled block device.
     BlockDevice {
         id: String,
@@ -562,6 +572,46 @@ enum Cmd {
 enum WorkAdmissionCommandMode {
     Open,
     Draining,
+}
+
+#[derive(Subcommand)]
+enum NodeCredentialCommand {
+    Get,
+    /// Generate the first key or replace the exact current revision.
+    Rotate {
+        #[arg(long)]
+        revision: Option<String>,
+    },
+    Revoke {
+        #[arg(long)]
+        revision: String,
+    },
+    /// Sign a challenge JSON received from the controller.
+    Prove {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum JoinChallengeCommand {
+    /// Read the trusted public credential JSON and issue a scoped challenge.
+    Prepare {
+        #[arg(default_value = "-")]
+        file: String,
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
+        ttl_seconds: u32,
+    },
+    Get {
+        id: String,
+    },
+    /// Verify a signed response against the original challenge JSON.
+    Confirm {
+        #[arg(long)]
+        challenge: String,
+        #[arg(long, default_value = "-")]
+        proof: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -979,6 +1029,52 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Cmd::Node => c.call("Node.Get", json!({}))?,
+        Cmd::NodeCredential { command } => match command {
+            NodeCredentialCommand::Get => c.call("Node.Credential.Get", json!({}))?,
+            NodeCredentialCommand::Rotate { revision } => c.call(
+                "Node.Credential.Rotate",
+                json!({"expected_version":revision}),
+            )?,
+            NodeCredentialCommand::Revoke { revision } => c.call(
+                "Node.Credential.Revoke",
+                json!({"expected_version":revision}),
+            )?,
+            NodeCredentialCommand::Prove { file } => {
+                let challenge = input(&file)?;
+                c.call(
+                    "Node.Credential.Prove",
+                    json!({
+                        "credential":challenge["credential"],
+                        "audience":challenge["audience"],
+                        "challenge":challenge["challenge"]
+                    }),
+                )?
+            }
+        },
+        Cmd::ClusterJoinChallenge { command } => match command {
+            JoinChallengeCommand::Prepare { file, ttl_seconds } => {
+                let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
+                c.call(
+                    "Cluster.JoinChallenge.Prepare",
+                    json!({"credential":credential,"ttl_seconds":ttl_seconds}),
+                )?
+            }
+            JoinChallengeCommand::Get { id } => {
+                c.call("Cluster.JoinChallenge.Get", json!({"id":id}))?
+            }
+            JoinChallengeCommand::Confirm { challenge, proof } => {
+                if challenge == "-" && proof == "-" {
+                    return Err("challenge and proof cannot both read standard input".into());
+                }
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&challenge)?["reference"].clone())?;
+                let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
+                c.call(
+                    "Cluster.JoinChallenge.Confirm",
+                    json!({"challenge":challenge,"signed":signed}),
+                )?
+            }
+        },
         Cmd::BlockDevice { id } => c.block_device(&id)?,
         Cmd::BlockDeviceRetire { id, revision } => c.retire_block_device(&id, &revision)?,
         Cmd::NodeWorkAdmission => serde_json::to_value(c.node_work_admission()?)?,

@@ -87,6 +87,33 @@ class ClusterJoinChallenges(unittest.TestCase):
         self.denied("Confirm", request, "DeadlineExceeded")
         self.assertNotEqual(self.prepare()["reference"], pending["reference"])
 
+    def test_real_cli_manages_the_signer_and_exchanges_complete_proof_files(self):
+        peer, controller = self.peer, self.controller
+        peer_token = peer.witness / "owner.token"
+        controller_token = controller.witness / "owner.token"
+        credential = peer.cli(peer_token, "node-credential", "get")
+        self.assertEqual(credential, self.pin)
+        peer_file = controller.base / "peer.json"
+        peer_file.write_text(json.dumps(credential))
+        challenge = controller.cli(controller_token, "cluster-join-challenge", "prepare",
+                                   str(peer_file), "--ttl-seconds", "30")
+        challenge_file = peer.base / "challenge.json"
+        challenge_file.write_text(json.dumps(challenge))
+        signed = peer.cli(peer_token, "node-credential", "prove", str(challenge_file))
+        proof_file = controller.base / "proof.json"
+        proof_file.write_text(json.dumps(signed))
+        confirmed = controller.cli(controller_token, "cluster-join-challenge", "confirm",
+                                   "--challenge", str(challenge_file), "--proof", str(proof_file))
+        self.assertEqual(confirmed["lifecycle"], "Consumed")
+        self.assertEqual(confirmed, controller.cli(controller_token, "cluster-join-challenge", "get",
+                                                   challenge["reference"]["resource_id"]))
+        rotated = peer.cli(peer_token, "node-credential", "rotate", "--revision",
+                           credential["reference"]["version"])
+        self.assertEqual(rotated["generation"], credential["generation"] + 1)
+        self.assertNotEqual(rotated["public_key"], credential["public_key"])
+        revoked = peer.cli(peer_token, "node-credential", "revoke", "--revision", rotated["reference"]["version"])
+        self.assertEqual(revoked["lifecycle"], "Revoked")
+
 
 if __name__ == "__main__":
     unittest.main()

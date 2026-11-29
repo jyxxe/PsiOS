@@ -245,11 +245,13 @@ impl Config {
     }
 
     pub fn local(path: &Path) -> Self {
-        let mut witness = path.as_os_str().to_owned();
-        witness.push(".witness");
+        // file_name ignores trailing separators, so the witness remains a sibling.
+        let mut witness_name = path.file_name().unwrap_or_default().to_os_string();
+        witness_name.push(".witness");
+        let witness = path.with_file_name(witness_name);
         Self {
             state_dir: path.into(),
-            witness_dir: witness.into(),
+            witness_dir: witness,
             socket: path.join("api.sock"),
             queue_limit: default_queue(),
             principal_queue_limit: None,

@@ -60,3 +60,27 @@ class CliPaths(unittest.TestCase):
                 finally:
                     process.terminate()
                     self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_explicit_local_state_layout_with_trailing_slash(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state_path = Path(temp) / "local"
+            state = ["--state", str(state_path) + "/"]
+            daemon = [binaries / "psiosd", *state]
+            client = [binaries / "psiosctl", *state]
+            initialized = subprocess.run(daemon + ["init"], capture_output=True)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr.decode())
+            self.assertTrue((Path(temp) / "local.witness" / "owner.token").is_file())
+            self.assertFalse((state_path / ".witness").exists())
+            with subprocess.Popen(daemon + ["serve"]) as process:
+                try:
+                    for _ in range(100):
+                        if (state_path / "api.sock").exists():
+                            break
+                        time.sleep(0.025)
+                    self.assertTrue((state_path / "api.sock").exists())
+                    result = json.loads(subprocess.check_output(client + ["node"]))
+                    self.assertEqual(result["state"]["lifecycle"], "Ready")
+                finally:
+                    process.terminate()
+                    self.assertEqual(process.wait(timeout=10), 0)

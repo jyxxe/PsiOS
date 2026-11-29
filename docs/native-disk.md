@@ -26,7 +26,7 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 ```
 
 生成新盘时，用 `--state-mib` 和 `--home-mib` 分别指定两个 ext4 分区的容量。默认值和最小值分别为 192 MiB 和 64 MiB。完整 raw 镜像最多 8192 MiB，含 EFI 分区和 GPT 空间。安装回执和来宾的 `/psios-deployment.json` 均记录 `geometry_mib`。
-只看布局而不构建时，可在任意空目录运行 `python3 images/native/create.py --preview-layout --state-mib 256 --home-mib 96`。该命令复用同一 `Layout` 的计算与容量校验，输出总 MiB、总字节数以及 EFI、状态、主目录三个分区的起点、大小和单位，不创建任何文件；容量越界时以非零退出码说明原因。
+只看布局而不构建时，在仓库根目录运行 `python3 images/native/create.py --preview-layout --state-mib 256 --home-mib 96`（也可用该文件的绝对路径在任何目录运行）。该命令复用同一 `Layout` 的计算与容量校验，输出总 MiB、总字节数以及 EFI、状态、主目录三个分区的起点、大小和单位，不向当前工作目录写入文件；容量越界时以非零退出码说明原因。
 
 生产和隔离试启动均先核验 EFI 载荷，再由 PID 1 切换到独立的 `psios-system` tmpfs 根。该根限制为 256 MiB 和 16384 个 inode，启用 `nodev` 与 `nosuid`。容量包括 Core 归档的 128 MiB 解包额度、固定启动环境和附加验证载荷。引导随后重新核对载荷并按原 UUID 挂载状态和主目录。独立挂载的根允许受控运行时在自己的挂载命名空间内执行 Linux `pivot_root`。[原生引导验收](../tests/native_disk.py)
 

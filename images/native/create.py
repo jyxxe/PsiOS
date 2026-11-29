@@ -1233,8 +1233,7 @@ def build(args):
             if args.trial_boot:
                 trial = prepare_trial_disk(work, disk, layout, core_config, boot_gpt)
         else:
-            layout = Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
-                            MIN_HOME_MIB if args.home_mib is None else args.home_mib)
+            layout = requested_layout(args)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
         base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
                                    network_profile=network_profile, tools=tools)
@@ -1261,6 +1260,11 @@ def build(args):
         finally:
             os.close(fd)
     print(json.dumps(receipt))
+
+
+def requested_layout(args):
+    return Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
+                  MIN_HOME_MIB if args.home_mib is None else args.home_mib)
 
 
 def layout_preview(state_mib=MIN_STATE_MIB, home_mib=MIN_HOME_MIB):
@@ -1325,8 +1329,8 @@ def main():
     if args.preview_layout:
         if args.upgrade_from or args.previous_receipt or args.source_size_bytes:
             parser.error("--preview-layout describes a new disk and cannot be combined with upgrade options")
-        print(json.dumps(layout_preview(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
-                                        MIN_HOME_MIB if args.home_mib is None else args.home_mib), indent=2))
+        layout = requested_layout(args)
+        print(json.dumps(layout_preview(layout.state_mib, layout.home_mib), indent=2))
         return
     if args.output is None:
         parser.error("output is required unless --preview-layout is given")

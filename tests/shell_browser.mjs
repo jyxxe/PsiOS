@@ -18,6 +18,7 @@ const [, , , commands, replies] = chrome.stdio;
 const pending = new Map();
 const requests = [];
 const exceptions = [];
+let applicationActionResponse;
 let nextId = 0;
 let sessionId;
 let buffer = "";
@@ -45,6 +46,9 @@ replies.setEncoding("utf8").on("data", (chunk) => {
     }
     if (message.method === "Network.requestWillBeSent") {
       requests.push(message.params.request.url);
+    } else if (message.method === "Network.responseReceived" && input.applicationAction &&
+               new URL(message.params.response.url).pathname === "/api/application-action") {
+      applicationActionResponse = message.params;
     } else if (message.method === "Runtime.exceptionThrown") {
       exceptions.push(message.params.exceptionDetails.text);
     }
@@ -194,6 +198,75 @@ async function verifyNodeFlatpak() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function createWorkspace(name) {
+  await keyboardActivate("#open-workspaces");
+  await evaluate('document.getElementById("workspace-name").focus()');
+  await send("Input.insertText", { text: name });
+  await keyboardActivate("#workspace-name");
+}
+
+async function verifyNamedWorkspaces() {
+  await keyboardActivate("#nav-tasks");
+  await waitFor("first workspace task", 'document.querySelector("#task-rows button") !== null');
+  await keyboardActivate('#window-tasks [data-tile-side="left"]');
+  await createWorkspace("运维");
+  assert.ok(await evaluate(`document.querySelector("#window-tasks").hidden &&
+    document.querySelector("#task-rows").children.length === 0 &&
+    document.querySelector("#open-workspaces").textContent.includes("运维")`));
+  await keyboardActivate("#nav-node");
+  await waitFor("second workspace node", 'document.getElementById("node-view").textContent.includes(' +
+    JSON.stringify(input.node) + ')');
+  await keyboardActivate('#window-node [data-tile-side="left"]');
+  await keyboardActivate('#window-node [data-action="maximize"]');
+
+  await keyboardActivate("#open-workspaces");
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-current")'), "true");
+  assert.equal(await evaluate('document.querySelectorAll("#workspace-list [aria-label]").length'), 0);
+  await keyboardActivate('#workspace-list [data-workspace-id="0"]');
+  assert.ok(await evaluate(`document.activeElement.id === "title-tasks" &&
+    document.querySelector("#window-tasks").dataset.tile === "left" &&
+    document.querySelector("#window-node").hidden && document.querySelector("#node-view").textContent === ""`));
+  await keyboardActivate("#nav-node");
+  assert.ok(await evaluate(`document.activeElement.id === "title-node" &&
+    document.querySelector("#window-node").classList.contains("maximized") &&
+    document.querySelector("#open-workspaces").textContent.includes("运维")`));
+
+  await keyboardActivate("#open-workspaces");
+  const move = '#workspace-windows [data-move-window="node"]';
+  await evaluate(`document.querySelector(${JSON.stringify(move)}).focus()`);
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+  await waitFor("moved node window", `document.querySelector(${JSON.stringify(move)}).value === "0" &&
+    document.querySelector("#window-node").hidden && !document.querySelector("#desktop").classList.contains("has-maximized")`);
+  await keyboardActivate('#workspace-list [data-workspace-id="0"]');
+  assert.ok(await evaluate(`!document.querySelector("#window-node").hidden &&
+    !document.querySelector("#window-node").hasAttribute("data-tile") &&
+    document.querySelector("#window-tasks").dataset.tile === "left"`));
+  await keyboardActivate('#window-node [data-action="minimize"]');
+  await createWorkspace("运维");
+  assert.ok(await evaluate('document.getElementById("workspaces").open && document.getElementById("workspace-message").classList.contains("error")'));
+  await keyboardActivate('#workspace-list button[aria-label="删除空工作区 运维"]');
+  assert.equal(await evaluate('document.querySelectorAll("#workspace-list [data-workspace-id]").length'), 1);
+  await keyboardActivate('#workspace-windows li:has([data-move-window="node"]) button');
+  await waitFor("restored node window", 'document.activeElement.id === "title-node" && document.querySelector("#node-view").textContent.includes(' +
+    JSON.stringify(input.node) + ')');
+
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 360, height: 800, screenWidth: 360, screenHeight: 800, deviceScaleFactor: 1, mobile: true,
+  });
+  await keyboardActivate("#open-workspaces");
+  assert.equal(await evaluate("document.documentElement.scrollWidth"), 360);
+  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor("workspace dialog focus restored", '!document.getElementById("workspaces").open && document.activeElement.id === "open-workspaces"');
+  await keyboardActivate("#logout");
+  await waitFor("workspace data cleared", 'document.getElementById("workspace").hidden && ' +
+    'document.getElementById("workspace-list").childElementCount === 0 && ' +
+    'document.getElementById("workspace-windows").childElementCount === 0 && !document.getElementById("workspace-name").value');
+  assert.deepEqual(exceptions, []);
+  assert.ok(requests.every(url => new URL(url).origin === input.origin));
+}
+
 async function verifyRevokedWindow() {
   await click("#nav-node");
   await waitFor("permitted node inventory", 'document.querySelector("#node-view").textContent.includes(' + JSON.stringify(input.node) + ')');
@@ -202,13 +275,14 @@ async function verifyRevokedWindow() {
   await selectTask(input.task);
   await waitFor("completed Task", 'document.querySelector("#task-content").textContent.includes("成功")');
   const cover = '#window-tasks [data-action="maximize"]';
-  await keyboardActivate(input.covered ? cover : '#window-node [data-action="minimize"]');
+  if (input.windowTransition === "workspace") await createWorkspace("隔离观测");
+  else await keyboardActivate(input.windowTransition === "cover" ? cover : '#window-node [data-action="minimize"]');
   assert.ok(await evaluate('document.querySelector("#node-view").textContent === ""'));
   writeSync(input.control_fd, Buffer.from("R"));
   const reply = Buffer.alloc(1);
   assert.equal(readSync(input.control_fd, reply), 1);
   assert.equal(reply.toString(), "K");
-  await keyboardActivate(input.covered ? cover : "#nav-node");
+  await keyboardActivate(input.windowTransition === "cover" ? cover : "#nav-node");
   await waitFor("refused inventory after restoration", 'document.querySelector("#status-node").classList.contains("error")');
   assert.ok(await evaluate('document.querySelector("#node-view").textContent === "" && !document.querySelector("#window-tasks").hidden && ' +
     'document.querySelector("#task-content").textContent.includes(' + JSON.stringify(input.task) + ')'));
@@ -439,6 +513,7 @@ async function test() {
   if (input.filePreview) return verifyFilePreview();
   if (input.nodeResolver) return verifyNodeResolver();
   if (input.nodeFlatpak) return verifyNodeFlatpak();
+  if (input.namedWorkspaces) return verifyNamedWorkspaces();
   if (input.windowTiling) return verifyWindowTiling();
   if (input.applicationLauncher) return verifyApplicationLauncher();
   assert.ok(await evaluate('document.activeElement.id === "nav-node" && document.querySelectorAll(".app-window:not([hidden])").length === 0'));
@@ -700,6 +775,31 @@ async function test() {
     assert.deepEqual(exceptions, []);
     return;
   }
+  if (input.applicationAction) {
+    await keyboardActivate("#nav-applications");
+    const application = '#application-rows button[data-application-id="' + input.application + '"]';
+    await waitFor("scoped application", 'document.querySelector(' + JSON.stringify(application) + ') !== null');
+    await keyboardActivate(application);
+    const action = input.applicationAction === "Stop" ? "申请停止" : "申请启动";
+    await waitFor("application lifecycle request", 'document.querySelector(".application-actions button")?.textContent === ' + JSON.stringify(action));
+    await keyboardActivate(".application-actions button");
+    await waitFor("the accepted application request", 'document.querySelector(".application-actions button")?.textContent === "查看任务"');
+    assert.equal(applicationActionResponse?.response.status, 202);
+    const response = await send("Network.getResponseBody", { requestId: applicationActionResponse.requestId });
+    const { task_id: taskId } = JSON.parse(response.body);
+    assert.match(taskId, /^task-/);
+    await keyboardActivate(".application-actions button");
+    const content = 'document.querySelector("#task-content").textContent';
+    await waitFor("the original application task", '!document.querySelector("#task-detail").hidden && ' +
+      content + '.includes(' + JSON.stringify(taskId) + ')');
+    if (input.applicationAction === "Start") assert.ok(await evaluate(content + '.includes("等待审批")'));
+    assert.equal(requests.filter(url => new URL(url).pathname === "/api/application-action").length, 1);
+    await click("#logout");
+    await waitFor("cleared application controls", 'document.querySelector("#workspace").hidden && document.querySelector(".application-actions") === null');
+    assert.deepEqual(exceptions, []);
+    console.log(taskId);
+    return;
+  }
   if (input.applicationCatalog) {
     await click("#nav-applications");
     await waitFor("first application page", 'document.querySelectorAll("#application-rows button").length === 8');
@@ -709,6 +809,7 @@ async function test() {
     await waitFor("return to the first application page", 'document.querySelectorAll("#application-rows button").length === 8');
     await click('#application-rows button[data-application-id="' + input.application + '"]');
     await waitFor("first release page", 'document.querySelectorAll(".release-list li").length === 8');
+    assert.ok(await evaluate('document.querySelector(".application-actions") === null'));
     assert.ok(await evaluate('document.activeElement.id === "application-detail" && document.querySelector(".release-list").textContent.includes("已选用")'));
     await click("#releases-next");
     await waitFor("second release page", 'document.querySelectorAll(".release-list li").length === 1 && document.querySelector(".release-list li strong").textContent === "9.0.0"');

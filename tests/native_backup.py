@@ -73,6 +73,18 @@ def exercise(args, work):
     check_clean_shutdown(restored)
     assert sha(disk) == original and {p.name: sha(p) for p in bundle.iterdir()} == files
 
+    with boot(work, restored) as console:
+        console.login("psios", operator)
+        console.run("printf 'after restore\n' >> ~/backup-evidence; sync")
+        console.vm.kill()
+        console.vm.wait(15)
+    dirty = sha(restored)
+    dirty_output = work / "must-not-publish-dirty"
+    refused = subprocess.run([*backup, "capture", restored, dirty_output, *capture[-4:]],
+                             capture_output=True, text=True, timeout=160)
+    assert refused.returncode == 1 and "filesystem must be clean" in refused.stderr, refused.stderr
+    assert not dirty_output.exists() and sha(restored) == dirty and sha(disk) == original
+
     rejected = work / "rejected.raw"
     contents = bundle / "disk.raw"
     with contents.open("r+b") as raw:
@@ -85,7 +97,7 @@ def exercise(args, work):
         refused = subprocess.run(command, capture_output=True, text=True, timeout=150)
         assert refused.returncode == 1 and "backup image SHA-256 mismatch" in refused.stderr, refused.stderr
     assert not rejected.exists() and sha(contents) == changed and sha(disk) == original
-    print("PASS native cold capture, live-writer refusal, pinned verification, and independently booted restore")
+    print("PASS native cold capture, live-writer and power-cut refusal, pinned verification, and booted restore")
 
 
 if __name__ == "__main__":

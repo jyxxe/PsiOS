@@ -118,10 +118,10 @@ def verify_backup(args, work, restored=None):
                 digest = create.copy_stopped_disk(disk, original.fileno(), layout.disk_bytes)
             require(digest == manifest["image_sha256"], "backup image SHA-256 mismatch")
             require(verify_disk(work, disk, build, layout) == manifest["boot_gpt"], "backup GPT differs from the manifest")
+            open_cold_raw(original)
             unchanged = identity(before)
             require(identity(os.fstat(original.fileno())) == unchanged
                     and identity((bundle / IMAGE).lstat()) == unchanged, "backup image changed during verification")
-            open_cold_raw(original)
     return manifest
 
 
@@ -136,7 +136,11 @@ def restore(args):
             manifest = verify_backup(args, work, restored=disk)
             sync_image(disk)
             os.link(disk, output.name, dst_dir_fd=parent_fd)
-            os.fsync(parent_fd)
+            try:
+                os.fsync(parent_fd)
+            except OSError as error:
+                raise ValueError(f"complete restored disk is visible but its publication sync is unconfirmed: "
+                                 f"{output.name}") from error
     return {"status": "Restored", **manifest}
 
 

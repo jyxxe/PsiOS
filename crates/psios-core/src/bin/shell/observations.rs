@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
+const RESOLVER_RESULT_BYTES: usize = 8 * 1024;
+const PCI_RESULT_BYTES: usize = 16 * 1024;
+const PCI_PAGE_SIZE: u16 = 6;
+
 #[derive(Deserialize, Serialize)]
 struct NameServer {
     address: IpAddr,
@@ -13,8 +17,29 @@ struct NameServer {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ResolverObservation {
+struct Resolver {
     nameservers: Vec<NameServer>,
+    boot_id: String,
+    observed_at: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PciDevice {
+    address: String,
+    parent_address: Option<String>,
+    vendor_id: String,
+    device_id: String,
+    subsystem_vendor_id: String,
+    subsystem_device_id: String,
+    class_code: String,
+    revision: String,
+    driver: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PciPage {
+    devices: Vec<PciDevice>,
+    next_cursor: Option<DeviceInventoryCursor>,
     boot_id: String,
     observed_at: String,
 }
@@ -93,15 +118,11 @@ fn check_scope(
             "local observation delegation is unavailable",
         )
         .into()),
-        None => Err(ApiError::new(
-            "RecoveryRequired",
-            "invalid local observation scope response",
-        )
-        .into()),
+        None => Err(ApiError::new("RecoveryRequired", "invalid local observation scope").into()),
     }
 }
 
-fn observe<T: DeserializeOwned>(
+fn read<T: DeserializeOwned>(
     client: &Client,
     delegation: &str,
     tool: ObservationTool,
@@ -109,13 +130,12 @@ fn observe<T: DeserializeOwned>(
     limits: (usize, Duration),
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<T> {
-    let (max_bytes, wait) = limits;
+    let (maximum, wait) = limits;
     check_scope(client, delegation, tool, &input)?;
     check()?;
     let prepared = client.call(
         "Task.Prepare",
-        json!({"tool":tool.name(),"input":input,
-               "key":id("shell-observation"),"delegation_id":delegation}),
+        json!({"tool":tool.name(),"input":input,"key":id("shell-observation"),"delegation_id":delegation}),
     )?;
     check()?;
     let submission = client.submit_prepared_while(prepared, || check().is_ok())?;
@@ -146,9 +166,9 @@ fn observe<T: DeserializeOwned>(
             "invalid local observation artifact reference",
         )
     })?;
-    let bytes = client.artifact_bytes_checked(&reference, max_bytes, check)?;
+    let bytes = client.artifact_bytes_checked(&reference, maximum, check)?;
     let report = serde_json::from_value(parse(&bytes)?)
-        .map_err(|_| ApiError::new("RecoveryRequired", "invalid local observation report"))?;
+        .map_err(|_| ApiError::new("RecoveryRequired", "invalid local observation result"))?;
     check()?;
     check_scope(client, delegation, tool, &input)?;
     Ok(report)
@@ -159,12 +179,33 @@ pub(super) fn resolver(
     delegation: &str,
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
-    let report: ResolverObservation = observe(
+    let report: Resolver = read(
         client,
         delegation,
         ObservationTool::Standard(LocalReadTool::NodeResolver),
         json!({}),
-        (8 * 1024, Duration::from_secs(6)),
+        (RESOLVER_RESULT_BYTES, Duration::from_secs(6)),
+        check,
+    )?;
+    Ok(json!(report))
+}
+
+pub(super) fn pci(
+    client: &Client,
+    delegation: &str,
+    cursor: Option<DeviceInventoryCursor>,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let query = DeviceInventoryQuery {
+        limit: Some(PCI_PAGE_SIZE),
+        cursor,
+    };
+    let report: PciPage = read(
+        client,
+        delegation,
+        ObservationTool::Standard(LocalReadTool::NodePci),
+        json!(query),
+        (PCI_RESULT_BYTES, Duration::from_secs(6)),
         check,
     )?;
     Ok(json!(report))
@@ -177,7 +218,7 @@ pub(super) fn flatpak(
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
     query.limit.get_or_insert(16);
-    let report: FlatpakPage = observe(
+    let report: FlatpakPage = read(
         client,
         delegation,
         ObservationTool::Standard(LocalReadTool::NodeFlatpakApplications),
@@ -194,7 +235,7 @@ pub(super) fn flatpak_context(
     query: FlatpakContextQuery,
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
-    let report: ContextObservation = observe(
+    let report: ContextObservation = read(
         client,
         delegation,
         ObservationTool::FlatpakContext,

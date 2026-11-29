@@ -27,6 +27,14 @@ const resolver = byId("node-resolver");
 const resolverRead = byId("node-resolver-read");
 const resolverNotice = byId("node-resolver-status");
 const resolverView = byId("node-resolver-view");
+const pciPanel = byId("node-pci");
+const pciRead = byId("node-pci-read");
+const pciPrevious = byId("node-pci-prev");
+const pciNext = byId("node-pci-next");
+const pciNotice = byId("node-pci-status");
+const pciTable = byId("node-pci-table");
+const pciRows = byId("node-pci-rows");
+const pciMeta = byId("node-pci-meta");
 const flatpak = byId("node-flatpak");
 const flatpakRead = byId("node-flatpak-read");
 const flatpakNotice = byId("node-flatpak-status");
@@ -61,6 +69,9 @@ let nextWorkspace = 1;
 let recentApps = [];
 let nodeUpdate = 0;
 let resolverUpdate = 0;
+let pciUpdate = 0;
+let pciCursors = [null];
+let pciNextCursor = null;
 let flatpakUpdate = 0;
 let flatpakContextUpdate = 0;
 let canObserveFlatpakContext = false;
@@ -92,6 +103,8 @@ function leave(text, error = false) {
   canManageApplications = false;
   resolver.hidden = true;
   clearResolver();
+  pciPanel.hidden = true;
+  clearPci();
   flatpak.hidden = true;
   canObserveFlatpakContext = false;
   clearFlatpak();
@@ -587,6 +600,50 @@ async function loadResolver() {
   }
 }
 
+function clearPci() {
+  pciUpdate += 1;
+  pciCursors = [null];
+  pciNextCursor = null;
+  pciRead.disabled = false;
+  pciPrevious.disabled = pciNext.disabled = true;
+  pciTable.hidden = true;
+  pciRows.replaceChildren();
+  pciMeta.replaceChildren();
+  message(pciNotice, "");
+}
+
+async function loadPci(page = [null]) {
+  clearPci();
+  const revision = pciUpdate;
+  pciRead.disabled = true;
+  message(pciNotice, "正在读取…");
+  try {
+    const result = await request("/api/node-pci", { cursor: page.at(-1) });
+    if (revision !== pciUpdate) return;
+    for (const device of result.devices) {
+      const row = element("tr");
+      const address = element("th", device.address, "mono");
+      address.scope = "row";
+      row.append(address, element("td", device.vendor_id + " / " + device.device_id, "mono"),
+        element("td", device.class_code, "mono"), element("td", device.driver ?? "未绑定", "mono"),
+        element("td", device.parent_address ?? "—", "mono"));
+      pciRows.append(row);
+    }
+    pciTable.hidden = result.devices.length === 0;
+    pciMeta.append(fields([["观测时间", result.observed_at], ["启动 ID", result.boot_id, true]]));
+    pciCursors = page;
+    pciNextCursor = result.next_cursor;
+    pciPrevious.disabled = page.length <= 1;
+    pciNext.disabled = pciNextCursor === null;
+    message(pciNotice, result.devices.length ? "" : "当前未发现 PCI 设备。");
+  } catch (error) {
+    if (revision !== pciUpdate) return;
+    message(pciNotice, error.code === "ResyncRequired" ? "设备已变化，请重新读取首页。" : error.message, true);
+  } finally {
+    if (revision === pciUpdate) pciRead.disabled = false;
+  }
+}
+
 function clearFlatpakContext() {
   flatpakContextUpdate += 1;
   flatpakContext.hidden = true;
@@ -893,6 +950,7 @@ function showWindow(id, app, shown) {
     nodeUpdate += 1;
     nodeView.replaceChildren();
     clearResolver();
+    clearPci();
     clearFlatpak();
   } else if (id === "tasks") {
     taskUpdate += 1;
@@ -1342,6 +1400,7 @@ byId("pair-form").addEventListener("submit", async (event) => {
     canManageApplications = session.manage_applications === true;
     files.capability(session.browse_files === true, session.preview_files === true);
     resolver.hidden = session.observe_resolver !== true;
+    pciPanel.hidden = session.observe_pci !== true;
     flatpak.hidden = session.observe_flatpak !== true;
     canObserveFlatpakContext = session.observe_flatpak_context === true;
     chat.capability(session.send_chat === true);
@@ -1362,6 +1421,9 @@ byId("pair-form").addEventListener("submit", async (event) => {
 });
 
 resolverRead.addEventListener("click", loadResolver);
+pciRead.addEventListener("click", () => loadPci());
+pciPrevious.addEventListener("click", () => loadPci(pciCursors.slice(0, -1)));
+pciNext.addEventListener("click", () => loadPci([...pciCursors, pciNextCursor]));
 flatpakRead.addEventListener("click", () => loadFlatpak());
 flatpakPrevious.addEventListener("click", () => loadFlatpak(flatpakCursors.slice(0, -1)));
 flatpakNext.addEventListener("click", () => loadFlatpak([...flatpakCursors, nextFlatpakCursor]));

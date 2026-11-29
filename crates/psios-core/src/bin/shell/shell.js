@@ -28,9 +28,22 @@ const flatpakView = byId("node-flatpak-view");
 const flatpakPage = byId("node-flatpak-pagination");
 const flatpakPrevious = byId("node-flatpak-previous");
 const flatpakNext = byId("node-flatpak-next");
-const flatpakContext = byId("node-flatpak-context");
-const flatpakContextView = byId("node-flatpak-context-view");
-const flatpakContextNotice = byId("node-flatpak-context-status");
+const flatpakDetails = {
+  context: {
+    panel: byId("node-flatpak-context"),
+    view: byId("node-flatpak-context-view"),
+    notice: byId("node-flatpak-context-status"),
+    title: "静态权限",
+    render: renderFlatpakContext,
+  },
+  runtime: {
+    panel: byId("node-flatpak-runtime"),
+    view: byId("node-flatpak-runtime-view"),
+    notice: byId("node-flatpak-runtime-status"),
+    title: "已安装运行时",
+    render: renderFlatpakRuntime,
+  },
+};
 const taskRows = byId("task-rows");
 const taskDetail = byId("task-detail");
 const taskContent = byId("task-content");
@@ -53,8 +66,8 @@ let recentApps = [];
 let nodeUpdate = 0;
 let resolverUpdate = 0;
 let flatpakUpdate = 0;
-let flatpakContextUpdate = 0;
-let canObserveFlatpakContext = false;
+let flatpakDetailUpdate = 0;
+let flatpakDetailKinds = [];
 let flatpakCursors = [null];
 let nextFlatpakCursor = null;
 let taskUpdate = 0;
@@ -83,7 +96,7 @@ function leave(text, error = false) {
   resolver.hidden = true;
   clearResolver();
   flatpak.hidden = true;
-  canObserveFlatpakContext = false;
+  flatpakDetailKinds = [];
   clearFlatpak();
   launcher.close();
   launcherQuery.value = "";
@@ -566,45 +579,61 @@ async function loadResolver() {
   }
 }
 
-function clearFlatpakContext() {
-  flatpakContextUpdate += 1;
-  flatpakContext.hidden = true;
-  flatpakContextView.replaceChildren();
-  message(flatpakContextNotice, "");
+function renderFlatpakContext(view, report) {
+  view.append(fields([["应用", report.reference, true], ["活动提交", report.commit, true], ["观测时间", report.observed_at]]));
+  for (const [title, group] of [["沙箱", "context"], ["会话总线", "session_bus_policy"], ["系统总线", "system_bus_policy"]]) {
+    const entries = Object.entries(report.permissions[group]);
+    const section = element("section", undefined, "card");
+    section.append(element("h2", title));
+    section.append(entries.length ? fields(entries.map(([name, value]) => [name, value, true])) : element("p", "没有报告条目。"));
+    view.append(section);
+  }
 }
 
-async function loadFlatpakContext(app) {
-  clearFlatpakContext();
-  const revision = flatpakContextUpdate;
-  flatpakContext.hidden = false;
-  message(flatpakContextNotice, "正在读取…");
+function renderFlatpakRuntime(view, report) {
+  view.append(fields([
+    ["应用", report.application.reference, true],
+    ["应用提交", report.application.commit, true],
+    ["运行时", report.runtime.reference, true],
+    ["运行时提交", report.runtime.commit, true],
+    ["观测时间", report.observed_at],
+  ]));
+}
+
+function clearFlatpakDetails() {
+  flatpakDetailUpdate += 1;
+  for (const {panel, view, notice} of Object.values(flatpakDetails)) {
+    panel.hidden = true;
+    view.replaceChildren();
+    message(notice, "");
+  }
+}
+
+async function loadFlatpakDetail(app, kind) {
+  clearFlatpakDetails();
+  const revision = flatpakDetailUpdate;
+  const {panel, view, notice, title, render} = flatpakDetails[kind];
+  panel.hidden = false;
+  message(notice, "正在读取…");
   try {
-    const report = await request("/api/node-flatpak-context", {reference: app.reference, expected_commit: app.commit});
-    if (revision !== flatpakContextUpdate) return;
-    const details = [["应用", report.reference, true], ["活动提交", report.commit, true], ["观测时间", report.observed_at]];
-    flatpakContextView.append(fields(details));
-    for (const [title, group] of [["沙箱", "context"], ["会话总线", "session_bus_policy"], ["系统总线", "system_bus_policy"]]) {
-      const entries = Object.entries(report.permissions[group]);
-      const section = element("section", undefined, "card");
-      section.append(element("h2", title));
-      section.append(entries.length ? fields(entries.map(([name, value]) => [name, value, true])) : element("p", "没有报告条目。"));
-      flatpakContextView.append(section);
-    }
-    message(flatpakContextNotice, "");
+    const report = await request("/api/node-flatpak-" + kind, {reference: app.reference, expected_commit: app.commit});
+    if (revision !== flatpakDetailUpdate) return;
+    render(view, report);
+    message(notice, "");
   } catch (error) {
-    if (revision !== flatpakContextUpdate) return;
+    if (revision !== flatpakDetailUpdate) return;
     const messages = {
-      PermissionDenied: "当前会话无权读取此应用的静态权限。",
+      PermissionDenied: "当前会话无权读取此应用的" + title + "。",
       PreconditionFailed: "应用部署已变化。请重新读取应用清单。",
-      Conflict: "权限或部署已变化。请重新读取。",
+      Conflict: "观测期间状态已变化。请重新读取。",
     };
-    message(flatpakContextNotice, messages[error.code] || error.message, true);
+    message(notice, messages[error.code] || error.message, true);
   }
 }
 
 function clearFlatpak() {
   flatpakUpdate += 1;
-  clearFlatpakContext();
+  clearFlatpakDetails();
   flatpakView.replaceChildren();
   flatpakCursors = [null];
   nextFlatpakCursor = null;
@@ -616,7 +645,7 @@ function clearFlatpak() {
 
 async function loadFlatpak(cursors = [null]) {
   const revision = ++flatpakUpdate;
-  clearFlatpakContext();
+  clearFlatpakDetails();
   flatpakView.replaceChildren();
   flatpakRead.disabled = flatpakPrevious.disabled = flatpakNext.disabled = true;
   message(flatpakNotice, "正在读取…");
@@ -630,12 +659,14 @@ async function loadFlatpak(cursors = [null]) {
       const list = element("div", undefined, "node-grid");
       for (const app of page.applications) {
         const entry = card(app.reference, [["来源", app.origin], ["活动提交", app.commit, true]]);
-        if (canObserveFlatpakContext) {
-          const read = element("button", "查看静态权限");
+        for (const kind of flatpakDetailKinds) {
+          const {title} = flatpakDetails[kind];
+          const read = element("button", "查看" + title);
           read.type = "button";
           read.dataset.flatpakRef = app.reference;
-          read.setAttribute("aria-label", app.reference + " 的静态权限");
-          read.addEventListener("click", () => loadFlatpakContext(app));
+          read.dataset.flatpakDetail = kind;
+          read.setAttribute("aria-label", app.reference + " 的" + title);
+          read.addEventListener("click", () => loadFlatpakDetail(app, kind));
           entry.append(read);
         }
         list.append(entry);
@@ -1029,7 +1060,7 @@ byId("pair-form").addEventListener("submit", async (event) => {
     files.capability(session.browse_files === true, session.preview_files === true);
     resolver.hidden = session.observe_resolver !== true;
     flatpak.hidden = session.observe_flatpak !== true;
-    canObserveFlatpakContext = session.observe_flatpak_context === true;
+    flatpakDetailKinds = Object.keys(flatpakDetails).filter(kind => session["observe_flatpak_" + kind] === true);
     chat.capability(session.send_chat === true);
     projects.setReviewer(session.review_work_items === true ? session.principal_id : null);
     agentRuntime.capability(session.manage_agent_sessions === true);

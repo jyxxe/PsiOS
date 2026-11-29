@@ -21,7 +21,7 @@ pub use device_inventory::{
     MAX_BLOCK_INVENTORY_PAGE, MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS,
     MAX_PCI_INVENTORY_ROWS,
 };
-pub use flatpak::{FlatpakContextQuery, NODE_FLATPAK_CONTEXT_TOOL};
+pub use flatpak::{FlatpakContextQuery, NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL};
 pub use mcp::{
     LocalReadBinding, LocalReadTool, LocalReadToolsRequest, MAX_LOCAL_READ_BINDINGS,
     MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,

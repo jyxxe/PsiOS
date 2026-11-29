@@ -89,6 +89,7 @@ pub(super) struct Options {
     pub resolver_delegation: Option<String>,
     pub flatpak_delegation: Option<String>,
     pub flatpak_context_delegation: Option<String>,
+    pub flatpak_runtime_delegation: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -100,6 +101,7 @@ enum Endpoint {
     NodeResolver,
     NodeFlatpak,
     NodeFlatpakContext,
+    NodeFlatpakRuntime,
     Tasks,
     Applications,
     ApplicationReleases,
@@ -273,6 +275,7 @@ enum CoreRequest {
     NodeResolver(String),
     NodeFlatpak(String, DeviceInventoryQuery),
     NodeFlatpakContext(String, FlatpakContextQuery),
+    NodeFlatpakRuntime(String, FlatpakContextQuery),
     Applications(Page),
     ApplicationReleases(ApplicationReleases),
     VolumeDirectory(files::Directory, VolumeAccess),
@@ -315,6 +318,10 @@ impl CoreRequest {
             Self::NodeFlatpakContext(delegation, query) => Ok(json_response(
                 StatusCode::OK,
                 observations::flatpak_context(client, &delegation, query, &check)?,
+            )),
+            Self::NodeFlatpakRuntime(delegation, query) => Ok(json_response(
+                StatusCode::OK,
+                observations::flatpak_runtime(client, &delegation, query, &check)?,
             )),
             Self::VolumeDirectory(directory, access) => Ok(json_response(
                 StatusCode::OK,
@@ -936,6 +943,13 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
                 query,
             ))
         }
+        Endpoint::NodeFlatpakRuntime => {
+            let query = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodeFlatpakRuntime(
+                options.flatpak_runtime_delegation.clone().ok_or(INVALID)?,
+                query,
+            ))
+        }
         Endpoint::Tasks => {
             let page: Page = serde_json::from_value(data).map_err(|_| INVALID)?;
             Ok(CoreRequest::Call(
@@ -1094,6 +1108,9 @@ impl Shell {
             "/api/node-flatpak-context" if self.options.flatpak_context_delegation.is_some() => {
                 Endpoint::NodeFlatpakContext
             }
+            "/api/node-flatpak-runtime" if self.options.flatpak_runtime_delegation.is_some() => {
+                Endpoint::NodeFlatpakRuntime
+            }
             "/api/tasks" => Endpoint::Tasks,
             "/api/applications" => Endpoint::Applications,
             "/api/application-releases" => Endpoint::ApplicationReleases,
@@ -1144,6 +1161,7 @@ impl Shell {
                 "observe_resolver":self.options.resolver_delegation.is_some(),
                 "observe_flatpak":self.options.flatpak_delegation.is_some(),
                 "observe_flatpak_context":self.options.flatpak_context_delegation.is_some(),
+                "observe_flatpak_runtime":self.options.flatpak_runtime_delegation.is_some(),
             });
             if let Some(files) = &self.options.files {
                 reply["browse_files"] = json!(true);

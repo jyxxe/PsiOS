@@ -1,6 +1,6 @@
 use psios_api::{
     ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
-    LocalReadTool, NODE_FLATPAK_CONTEXT_TOOL, ResourceRef, id, parse,
+    LocalReadTool, NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, ResourceRef, id, parse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -60,17 +60,33 @@ struct ContextObservation {
     permissions: StaticPermissions,
 }
 
+#[derive(Deserialize, Serialize)]
+struct FlatpakDeployment {
+    reference: String,
+    commit: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RuntimeObservation {
+    scope: FlatpakScope,
+    application: FlatpakDeployment,
+    runtime: FlatpakDeployment,
+    boot_id: String,
+    mount_namespace_inode: String,
+    observed_at: String,
+}
+
 #[derive(Clone, Copy)]
 enum ObservationTool {
     Standard(LocalReadTool),
-    FlatpakContext,
+    ExactFlatpak(&'static str),
 }
 
 impl ObservationTool {
     fn name(self) -> &'static str {
         match self {
             Self::Standard(tool) => tool.name(),
-            Self::FlatpakContext => NODE_FLATPAK_CONTEXT_TOOL,
+            Self::ExactFlatpak(tool) => tool,
         }
     }
 }
@@ -82,7 +98,7 @@ fn check_scope(
     input: &Value,
 ) -> ApiResult<()> {
     let mut params = json!({"delegation_id":delegation,"tool":tool.name()});
-    if matches!(tool, ObservationTool::FlatpakContext) {
+    if matches!(tool, ObservationTool::ExactFlatpak(_)) {
         params["input"] = input.clone();
     }
     let response = client.call("Capability.CheckLocalReadTool", params)?;
@@ -197,7 +213,7 @@ pub(super) fn flatpak_context(
     let report: ContextObservation = observe(
         client,
         delegation,
-        ObservationTool::FlatpakContext,
+        ObservationTool::ExactFlatpak(NODE_FLATPAK_CONTEXT_TOOL),
         json!(query),
         (32 * 1024, Duration::from_secs(8)),
         check,
@@ -206,6 +222,32 @@ pub(super) fn flatpak_context(
         return Err(ApiError::new(
             "RecoveryRequired",
             "the Flatpak permission report has a different deployment",
+        )
+        .into());
+    }
+    Ok(json!(report))
+}
+
+pub(super) fn flatpak_runtime(
+    client: &Client,
+    delegation: &str,
+    query: FlatpakContextQuery,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let report: RuntimeObservation = observe(
+        client,
+        delegation,
+        ObservationTool::ExactFlatpak(NODE_FLATPAK_RUNTIME_TOOL),
+        json!(query),
+        (4 * 1024, Duration::from_secs(8)),
+        check,
+    )?;
+    if report.application.reference != query.reference
+        || report.application.commit != query.expected_commit
+    {
+        return Err(ApiError::new(
+            "RecoveryRequired",
+            "the Flatpak runtime report has a different application deployment",
         )
         .into());
     }

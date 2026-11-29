@@ -141,28 +141,47 @@ async function verifyNodeFlatpak() {
   await keyboardActivate("#node-flatpak-read");
   const text = 'document.getElementById("node-flatpak-view").textContent';
   const context = 'document.getElementById("node-flatpak-context-view").textContent';
+  const runtime = 'document.getElementById("node-flatpak-runtime-view").textContent';
   const expected = input.nodeFlatpak.flatMap(app => [app.reference, app.origin, app.commit]);
   const catalog = JSON.stringify(expected) + ".every(value => " + text + ".includes(value))";
   await waitFor("real installed Flatpak apps", catalog);
-  const details = "#node-flatpak-view [data-flatpak-ref=" + JSON.stringify(input.nodeFlatpak[0].reference) + "]";
+  const app = input.nodeFlatpak[0];
+  const details = "#node-flatpak-view [data-flatpak-ref=" + JSON.stringify(app.reference) + "]";
+  const contextButton = details + '[data-flatpak-detail="context"]';
+  const runtimeButton = details + '[data-flatpak-detail="runtime"]';
   if (input.flatpakContext) {
-    await keyboardActivate(details);
+    await keyboardActivate(contextButton);
     const words = ["wayland;", "xdg-documents:ro;", "org.freedesktop.Notifications"];
     await waitFor("real static permissions", JSON.stringify(words) + ".every(value => " + context + ".includes(value))");
     assert.ok(await evaluate("!" + context + '.includes("hidden-sample")'));
   }
+  if (input.flatpakRuntime) {
+    await keyboardActivate(runtimeButton);
+    const values = [app.reference, app.commit, input.flatpakRuntime.reference, input.flatpakRuntime.commit];
+    await waitFor("exact installed Flatpak runtime", JSON.stringify(values) + ".every(value => " + runtime + ".includes(value))");
+    assert.ok(await evaluate(context + ' === ""'));
+  }
   await keyboardActivate('#window-node [data-action="minimize"]');
   assert.ok(await evaluate(text + ' === ""'));
   assert.ok(await evaluate(context + ' === ""'));
+  assert.ok(await evaluate(runtime + ' === ""'));
   writeSync(input.control_fd, Buffer.from("R"));
   const reply = Buffer.alloc(1);
   assert.equal(readSync(input.control_fd, reply), 1);
   assert.equal(reply.toString(), "K");
   await keyboardActivate("#nav-node");
   await keyboardActivate("#node-flatpak-read");
-  if (input.flatpakContext) {
+  if (input.flatpakRuntime) {
     await waitFor("Flatpak catalog remains authorized", catalog);
-    await keyboardActivate(details);
+    await keyboardActivate(runtimeButton);
+    await waitFor("revoked Flatpak runtime", 'document.getElementById("node-flatpak-runtime-status").classList.contains("error")');
+    assert.ok(await evaluate(runtime + ' === ""'));
+    await keyboardActivate(contextButton);
+    await waitFor("Flatpak context remains authorized", context + '.includes("wayland;")');
+    assert.ok(await evaluate('document.getElementById("node-flatpak-runtime").hidden'));
+  } else if (input.flatpakContext) {
+    await waitFor("Flatpak catalog remains authorized", catalog);
+    await keyboardActivate(contextButton);
     await waitFor("revoked Flatpak context", 'document.getElementById("node-flatpak-context-status").classList.contains("error")');
     assert.ok(await evaluate(context + ' === ""'));
   } else {

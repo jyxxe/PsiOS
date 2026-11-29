@@ -55,6 +55,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 `node.flatpak_runtime` 为固定系统应用部署读取已安装的主运行时。给当前 Node 单独授予 `node.flatpak_runtime`、`task.submit` 和 `task.read`，传入应用完整 `reference` 及 `expected_commit`。结果含应用和运行时的完整部署引用与提交。Core 在同一挂载命名空间内复核两个提交。若运行时缺失，则任务以 `DependencyUnavailable` 结束。应用权限检查可另行调用。[真实部署与运行时缺失验收](../tests/test_flatpak_inventory.py)
 
+Shell 启动时可同时配置 `--flatpak-delegation` 和 `--flatpak-runtime-delegation`。在节点的已安装应用列表中选择「查看已安装运行时」，即可读取所列应用提交对应的运行时引用与提交。Shell 在交付制品前复核当前委托。关闭、最小化或切换列表页会清除详情。静态权限使用独立委托。[真实部署与 Chromium 验收](../tests/test_shell.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

@@ -1,7 +1,7 @@
 //! Observe the installed runtime of one exact system Flatpak deployment.
 use super::{deployment_ref, flatpak, full_commit};
 use crate::{Result, err, linux_clock, now, require};
-use psios_api::FlatpakContextQuery;
+use psios_api::{FlatpakContextQuery, NODE_FLATPAK_RUNTIME_TOOL};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const TOOL: &str = "node.flatpak_runtime";
+pub(crate) const TOOL: &str = NODE_FLATPAK_RUNTIME_TOOL;
 pub(crate) const FORMAT: u32 = crate::mcp_tasks::FLATPAK_BINDING_FORMAT + 1;
 
 #[derive(Eq, PartialEq, Serialize)]

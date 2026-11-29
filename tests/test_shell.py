@@ -21,14 +21,15 @@ from urllib.parse import urlsplit
 
 from model_delivery import frame
 from test_model_fallback import publish_skill, register_provider
-from test_flatpak_inventory import CONTEXT_TOOL, FLATPAK, FIXTURE_APPS, installed_apps
+from test_flatpak_inventory import CONTEXT_TOOL, FLATPAK, FIXTURE_APPS, RUNTIME_TOOL, installed_apps
 from support import Failure, Node, key, target
 
 
 class Shell:
     def __init__(self, node, token_file, endpoint=None, *, cancel_pending=False, send_chat=False,
                  review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-                 resolver_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None):
+                 resolver_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None,
+                 flatpak_runtime_delegation=None):
         self.process = subprocess.Popen(
             [node.binaries / "psiosctl", "--socket", endpoint or node.socket, "--token-file", token_file, "shell",
              *(["--cancel-pending-tasks"] if cancel_pending else []), *(["--send-chat"] if send_chat else []),
@@ -38,7 +39,8 @@ class Shell:
              *(["--files-preview"] if files_preview else []),
              *(["--resolver-delegation", resolver_delegation] if resolver_delegation else []),
              *(["--flatpak-delegation", flatpak_delegation] if flatpak_delegation else []),
-             *(["--flatpak-context-delegation", flatpak_context_delegation] if flatpak_context_delegation else [])],
+             *(["--flatpak-context-delegation", flatpak_context_delegation] if flatpak_context_delegation else []),
+             *(["--flatpak-runtime-delegation", flatpak_runtime_delegation] if flatpak_runtime_delegation else [])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
         try:
@@ -102,12 +104,14 @@ class ShellTests(unittest.TestCase):
 
     def shell(self, token_file=None, *, cancel_pending=False, send_chat=False,
               review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-              resolver_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None):
+              resolver_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None,
+              flatpak_runtime_delegation=None):
         shell = Shell(self.node, token_file or self.node.witness / "owner.token",
                       cancel_pending=cancel_pending, send_chat=send_chat, review_work_items=review_work_items,
                       manage_agent_sessions=manage_agent_sessions, files=files, files_preview=files_preview,
                       resolver_delegation=resolver_delegation, flatpak_delegation=flatpak_delegation,
-                      flatpak_context_delegation=flatpak_context_delegation)
+                      flatpak_context_delegation=flatpak_context_delegation,
+                      flatpak_runtime_delegation=flatpak_runtime_delegation)
         self.addCleanup(shell.close)
         return shell
 
@@ -520,12 +524,67 @@ class ShellTests(unittest.TestCase):
         shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context)
         self.check_flatpak_browser(shell, grant, expected, context=True)
 
-    def check_flatpak_browser(self, shell, grant, expected, context=False):
+    def flatpak_runtime(self, application):
+        def info(field, reference):
+            return subprocess.check_output([FLATPAK, "info", "--system", "--show-" + field, reference],
+                                           text=True, timeout=12).strip()
+
+        runtime = info("runtime", application["reference"])
+        reference = runtime if runtime.startswith("runtime/") else "runtime/" + runtime
+        return dict(reference=reference, commit=info("commit", reference))
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_runtime_projects_the_exact_deployment_under_its_own_grant(self):
+        route = "/api/node-flatpak-runtime"
+        app = installed_apps()[0]
+        query = dict(reference=app["reference"], expected_commit=app["commit"])
+        inventory, _ = self.flatpak_grant()
+        context, _ = self.flatpak_grant(CONTEXT_TOOL)
+        runtime, grant = self.flatpak_grant(RUNTIME_TOOL)
+
+        plain = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context)
+        session = plain.pair()
+        self.assertFalse(session["observe_flatpak_runtime"])
+        self.error(plain, 404, "NotFound", route, data=query, token=session["token"])
+
+        wrong = self.shell(flatpak_delegation=inventory, flatpak_runtime_delegation=context)
+        self.error(wrong, 403, "PermissionDenied", route, data=query, token=wrong.pair()["token"])
+
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context,
+                           flatpak_runtime_delegation=runtime)
+        self.error(shell, 401, "AuthenticationRequired", route, data=query)
+        session = shell.pair()
+        self.assertTrue(session["observe_flatpak_runtime"])
+        bearer = session["token"]
+        self.error(shell, 400, "InvalidArgument", route, data=dict(query, installation="user"), token=bearer)
+        self.error(shell, 409, "PreconditionFailed", route, data=dict(query, expected_commit="0" * 64), token=bearer)
+        status, headers, report = shell.http(route, query, bearer)
+        self.assertEqual((status, headers["Cache-Control"], report["scope"]), (200, "no-store", "System"))
+        self.assertEqual(report["application"], dict(reference=app["reference"], commit=app["commit"]))
+        self.assertEqual(report["runtime"], self.flatpak_runtime(app))
+        self.node.call("Grant.Revoke", target(grant))
+        self.error(shell, 403, "PermissionDenied", route, data=query, token=bearer)
+        self.assertEqual(shell.http("/api/node-flatpak-context", query, bearer)[0], 200)
+        self.assertEqual(shell.http("/api/node-flatpak", {}, bearer)[0], 200)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
+                         "requires Flatpak and headless Chrome")
+    def test_browser_flatpak_runtime_clears_and_keeps_the_separate_permission_view(self):
+        self.apply_flatpak_override()
+        expected = installed_apps()
+        inventory, _ = self.flatpak_grant()
+        context, _ = self.flatpak_grant(CONTEXT_TOOL)
+        runtime, grant = self.flatpak_grant(RUNTIME_TOOL)
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context,
+                           flatpak_runtime_delegation=runtime)
+        self.check_flatpak_browser(shell, grant, expected, context=True, runtime=self.flatpak_runtime(expected[0]))
+
+    def check_flatpak_browser(self, shell, grant, expected, context=False, runtime=None):
         parent, child = socket.socketpair()
         with parent, child:
             parent.settimeout(20)
             args = dict(origin=shell.origin, code=shell.code, nodeFlatpak=expected, flatpakContext=context,
-                        profile=str(self.node.base / "browser"), control_fd=child.fileno())
+                        flatpakRuntime=runtime, profile=str(self.node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                   stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:

@@ -43,6 +43,9 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Node.Credential.Rotate" => node::credentials::rotate(db, actor, p),
         "Node.Credential.Revoke" => node::credentials::revoke(db, actor, p),
         "Node.Credential.Prove" => node::credentials::prove(db, actor, p),
+        "Cluster.JoinChallenge.Prepare" => crate::cluster::prepare(db, actor, p),
+        "Cluster.JoinChallenge.Get" => crate::cluster::get(db, actor, p),
+        "Cluster.JoinChallenge.Confirm" => crate::cluster::confirm(db, actor, p),
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),
@@ -397,6 +400,8 @@ impl Store {
                     | "Node.Credential.Rotate"
                     | "Node.Credential.Revoke"
                     | "Node.Credential.Prove"
+                    | "Cluster.JoinChallenge.Prepare"
+                    | "Cluster.JoinChallenge.Confirm"
                     | "BlockDevice.Retire"
                     | "Principal.Revoke"
                     | "Delegation.Create"
@@ -442,6 +447,7 @@ impl Store {
                     r.params["id"].as_str().or_else(|| out["id"].as_str())
                 } else if method == "BlockDevice.Retire"
                     || method.starts_with("Node.Credential.")
+                    || method.starts_with("Cluster.JoinChallenge.")
                     || method.starts_with("Project.")
                     || method.starts_with("WorkItem.")
                     || method.starts_with("Milestone.")

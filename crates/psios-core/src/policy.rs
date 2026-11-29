@@ -436,6 +436,7 @@ pub(crate) const PRIVATE_RESOURCE_KINDS: &[&str] = &[
     crate::project::review_signal::RECEIPT,
     crate::artifact::retention::delayed::KIND,
     storage::entry_retirement::KIND,
+    crate::cluster::JOIN_CHALLENGE_KIND,
 ];
 
 pub fn visible(actor: &str, d: &Doc) -> bool {

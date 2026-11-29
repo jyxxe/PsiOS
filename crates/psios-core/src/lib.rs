@@ -4,6 +4,7 @@ mod apps;
 mod artifact;
 mod broker;
 mod chat;
+mod cluster;
 mod command;
 mod config;
 mod db;

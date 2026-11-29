@@ -74,6 +74,13 @@ filter did not match, verify whether policy still requires its coverage rather
 than assuming the skip is harmless. Infrastructure outages are reported as
 blocked, not converted into exceptions.
 
+Tests gated by an environment variable count the same way: a
+`@unittest.skipUnless(os.getenv("PSIOS_TEST_..."))` test does not run unless a
+workflow sets that variable. Every gate must either be assigned by a workflow or
+be recorded with a reason in `WAIVED` inside `tests/test_test_gates.py`.
+`python3 -m unittest discover -s tests -p 'test_test_gates.py' -v` names any gate
+that is neither wired nor waived, and any waiver that a workflow now covers.
+
 ## Check candidate head and base freshness
 
 1. Confirm the PR head equals the commit you reviewed and tested:

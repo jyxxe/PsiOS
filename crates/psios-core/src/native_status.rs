@@ -1,22 +1,26 @@
 //! Read evidence visible to a local operator even when Core is unavailable.
 use crate::{Result, err, linux_clock, linux_proc, node::mounts, require};
-use rustix::fs::OFlags;
+use rustix::fs::{Mode, OFlags, fstat, fstatfs, open};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
     io::{self, Read},
-    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    },
     path::Path,
 };
 use uuid::Uuid;
 
 const MANIFEST: &str = "/psios-deployment.json";
-const BOOT_EVIDENCE: &str = "/run/psios-boot.json";
+const BOOT_EVIDENCE: &str = "psios-boot.json";
+const TMPFS_MAGIC: u32 = 0x0102_1994;
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 const EVIDENCE_LIMIT: u64 = 1024;
 
-fn read_record(path: &Path, mode: u32, limit: u64) -> Result<Option<Vec<u8>>> {
+fn read_record(path: &Path, mode: u32, limit: u64, device: Option<u64>) -> Result<Option<Vec<u8>>> {
     let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -32,6 +36,7 @@ fn read_record(path: &Path, mode: u32, limit: u64) -> Result<Option<Vec<u8>>> {
             && info.uid() == 0
             && info.gid() == 0
             && info.nlink() == 1
+            && device.is_none_or(|dev| info.dev() == dev)
             && info.mode() & 0o7777 == mode
             && (1..=limit).contains(&info.len()),
         "UnsupportedCapability",
@@ -66,7 +71,7 @@ fn manifest(path: &Path) -> Result<(Value, String)> {
             "expected a native PsiOS deployment manifest",
         )
     };
-    let bytes = read_record(path, 0o644, MANIFEST_LIMIT)?.ok_or_else(unavailable)?;
+    let bytes = read_record(path, 0o644, MANIFEST_LIMIT, None)?.ok_or_else(unavailable)?;
     let data = psios_api::parse(&bytes)?;
     let source = data["core_source_commit"].as_str().unwrap_or_default();
     let volumes = &data["required_filesystems"];
@@ -94,8 +99,40 @@ fn manifest(path: &Path) -> Result<(Value, String)> {
     Ok((data, psios_api::sha256(&bytes)))
 }
 
-fn boot_evidence(path: &Path, boot_id: &str, digest: &str) -> Result<Option<Value>> {
-    let Some(bytes) = read_record(path, 0o444, EVIDENCE_LIMIT)? else {
+fn boot_evidence(boot_id: &str, digest: &str) -> Result<Option<Value>> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let runtime = open("/run", flags, Mode::empty()).map_err(io::Error::from)?;
+    let info = fstat(&runtime).map_err(io::Error::from)?;
+    require(
+        fstatfs(&runtime).map_err(io::Error::from)?.f_type as u32 == TMPFS_MAGIC
+            && info.st_uid == 0
+            && info.st_gid == 0
+            && info.st_mode & 0o7777 == 0o755,
+        "UnsupportedCapability",
+        "native firmware evidence requires the protected runtime mount",
+    )?;
+    let path = format!("/proc/self/fd/{}/{BOOT_EVIDENCE}", runtime.as_raw_fd());
+    let evidence = read_record(Path::new(&path), 0o444, EVIDENCE_LIMIT, Some(info.st_dev))?;
+    let current = open("/run", flags, Mode::empty()).map_err(io::Error::from)?;
+    let after = fstat(current).map_err(io::Error::from)?;
+    require(
+        (
+            info.st_dev,
+            info.st_ino,
+            info.st_mode,
+            info.st_uid,
+            info.st_gid,
+        ) == (
+            after.st_dev,
+            after.st_ino,
+            after.st_mode,
+            after.st_uid,
+            after.st_gid,
+        ),
+        "Conflict",
+        "native runtime mount changed during firmware observation",
+    )?;
+    let Some(bytes) = evidence else {
         return Ok(None);
     };
     let record = psios_api::parse(&bytes)?;
@@ -167,7 +204,7 @@ pub fn native_status() -> Result<Value> {
     let kernel = linux_proc::kernel_release(&proc)?;
     let storage = mounts::native_storage(&proc)?;
     let secure_boot_required = manifest["secure_boot_enforcement_required"] == true;
-    let evidence = boot_evidence(Path::new(BOOT_EVIDENCE), &boot_id, &digest);
+    let evidence = boot_evidence(&boot_id, &digest);
     Ok(json!({
         "boot_id": boot_id,
         "kernel_release": kernel,

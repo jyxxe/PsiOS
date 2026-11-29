@@ -66,6 +66,14 @@ def sample(work, image, operator, admin, *, enabled, damage_record=False):
         else:
             assert evidence == {"status": "NotRequested"}, evidence
         if damage_record:
+            console.run("cp /run/psios-boot.json /tmp/psios-boot-test.json; "
+                        "chmod 0444 /tmp/psios-boot-test.json; "
+                        "mount --bind /tmp/psios-boot-test.json /run/psios-boot.json")
+            rebound = status(console)
+            assert rebound["secure_boot_observation"] == "Invalid", rebound
+            assert rebound["uefi_boot_entries"] == {"status": "Invalid"}, rebound
+            console.run("umount /run/psios-boot.json; rm /tmp/psios-boot-test.json")
+            assert status(console)["uefi_boot_entries"] == observation["uefi_boot_entries"]
             console.run("mv /run/psios-boot.json /run/psios-boot-test.json")
             assert status(console)["uefi_boot_entries"] == {"status": "Unavailable"}
             console.run(r"""sed 's/"order":\[[0-9,]*\]/"order":[7,7]/' /run/psios-boot-test.json """

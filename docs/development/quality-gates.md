@@ -26,6 +26,7 @@ Run the fast local checks before opening or updating a PR:
 
 ```bash
 git diff --check
+git diff --check <base-sha>...HEAD
 cargo +1.100.0 fmt --all --check
 cargo +1.100.0 clippy --locked --workspace --all-targets -- -D warnings
 cargo +1.100.0 test --locked --workspace
@@ -34,6 +35,11 @@ python3 -m venv /tmp/psios-docs
 /tmp/psios-docs/bin/pip install -r docs/v1/tools/requirements.txt
 /tmp/psios-docs/bin/python docs/v1/tools/validate_package.py
 ```
+
+The bare `git diff --check` compares the working tree with the index and is the
+pre-commit check for uncommitted changes. After committing, fetch and verify the
+PR base SHA, then use `git diff --check <base-sha>...HEAD` so whitespace errors in
+the committed candidate are included.
 
 These commands are preliminary. The ordinary 1 CPU/1 GiB/10 GiB sandbox cannot
 execute the workflows' privileged and environment-specific steps, such as

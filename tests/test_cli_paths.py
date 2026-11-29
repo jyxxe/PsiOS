@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import tempfile
 import time
@@ -24,6 +25,51 @@ class CliPaths(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"expected a private credential file", result.stderr)
+
+    def test_config_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            fifo = Path(temp) / "config.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", fifo, command],
+                    capture_output=True, timeout=2,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"configuration must be a regular file", result.stderr)
+
+    def test_config_refuses_a_device_without_unbounded_reads(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (64 * 1024 * 1024, 64 * 1024 * 1024))
+
+        for binary, command in ((binaries / "psiosd", "check"),
+                                (binaries / "psiosctl", "whoami")):
+            result = subprocess.run(
+                [binary, "--config", "/dev/zero", command],
+                capture_output=True, timeout=2, preexec_fn=limit_memory,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"configuration must be a regular file", result.stderr)
+            self.assertNotIn(b"out of memory", result.stderr)
+
+    def test_config_rejects_input_over_the_frame_limit_before_parsing(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "oversized.json"
+            with config.open("wb") as output:
+                output.truncate(512 * 1024 + 1)
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", config, command],
+                    capture_output=True, timeout=2,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"configuration exceeds frame limit", result.stderr)
 
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")

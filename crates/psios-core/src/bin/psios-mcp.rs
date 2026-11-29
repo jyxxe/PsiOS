@@ -6,9 +6,9 @@ use clap::{Parser, ValueEnum};
 use psios_api::{
     ApiError, ApiResult, Client, FlatpakContextQuery, LocalReadBinding, LocalReadTool,
     LocalReadToolsRequest, MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS,
-    MAX_LOCAL_READ_BINDINGS, MAX_PCI_INVENTORY_ROWS, MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET,
-    MAX_VOLUME_FILES_PAGE, ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef,
-    VolumeFileChunkQuery, VolumeFilesQuery, id, parse,
+    MAX_LOCAL_READ_BINDINGS, MAX_PCI_INVENTORY_ROWS, MAX_USB_INVENTORY_ROWS, MAX_VOLUME_FILE_CHUNK,
+    MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE, ResolveLocalReadToolsRequest,
+    ResolvedLocalReadTool, ResourceRef, VolumeFileChunkQuery, VolumeFilesQuery, id, parse,
 };
 use rustix::{fs::OFlags, process::geteuid};
 use serde_json::{Map, Value, json};
@@ -84,7 +84,7 @@ struct Options {
 
 fn parse_tool(name: &str) -> Result<LocalReadTool, &'static str> {
     serde_json::from_value(json!(name)).map_err(
-        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci or node.flatpak_apps",
+        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci, node.usb or node.flatpak_apps",
     )
 }
 
@@ -346,11 +346,15 @@ impl Adapter {
                     };
                     LocalReadBinding::NodeDevices(query)
                 }
-                LocalReadBinding::NodePci(_) => {
+                LocalReadBinding::NodePci(_) | LocalReadBinding::NodeUsb(_) => {
                     let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
                         return Ok(tool_error("InvalidArgument", None));
                     };
-                    LocalReadBinding::NodePci(query)
+                    if matches!(configured, LocalReadBinding::NodePci(_)) {
+                        LocalReadBinding::NodePci(query)
+                    } else {
+                        LocalReadBinding::NodeUsb(query)
+                    }
                 }
                 LocalReadBinding::NodeFlatpakApplications(_) => {
                     let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
@@ -583,6 +587,9 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeFlatpakRuntime(_) => {
             "Read the installed primary runtime and full commit of the exact configured system Flatpak deployment."
         }
+        LocalReadBinding::NodeUsb(_) => {
+            "Read a bounded page of verified USB devices, ports and root hubs on the local node."
+        }
         LocalReadBinding::VolumeUsage { .. } => {
             "Measure file and allocation usage of the configured volume root."
         }
@@ -604,6 +611,7 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeDevices(_) => Some(1023),
         LocalReadBinding::NodePci(_) => Some(MAX_PCI_INVENTORY_ROWS - 1),
         LocalReadBinding::NodeFlatpakApplications(_) => Some(MAX_FLATPAK_INVENTORY_ROWS - 1),
+        LocalReadBinding::NodeUsb(_) => Some(MAX_USB_INVENTORY_ROWS - 1),
         _ => None,
     };
     if let Some(maximum) = inventory_offset_maximum {

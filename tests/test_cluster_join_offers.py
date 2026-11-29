@@ -1,0 +1,84 @@
+"""Authenticate both Node signers across independently initialized Core processes."""
+from copy import deepcopy
+import hashlib
+import json
+import unittest
+
+from support import Failure, Node
+
+
+class ClusterJoinOffers(unittest.TestCase):
+    def node(self):
+        node = Node()
+        self.addCleanup(node.close)
+        return node, node.call("Node.Credential.Rotate", {})
+
+    def denied(self, node, method, params, code, token=None):
+        with self.assertRaises(Failure) as error:
+            node.call(method, params, token)
+        self.assertEqual(error.exception.code, code)
+
+    def test_peer_signs_only_after_verifying_the_exact_controller_offer(self):
+        controller, controller_key = self.node()
+        peer, peer_key = self.node()
+        other, other_key = self.node()
+        cluster = controller.call("Cluster.Controller.Initialize", {"credential": controller_key["reference"]})
+        prepare = "Cluster.JoinChallenge.Prepare"
+        attest = "Cluster.JoinChallenge.Attest"
+        prove = "Node.Credential.ProveForCluster"
+        attempted = controller.call(prepare, dict(credential=peer_key, ttl_seconds=120))
+        self.denied(controller, attest, {"challenge": attempted["reference"]}, "InvalidArgument")
+        controller.call("Cluster.JoinChallenge.Cancel", {"challenge": attempted["reference"]})
+        pending = controller.call(prepare, dict(controller=cluster["reference"], credential=peer_key, ttl_seconds=120))
+        reference = {"challenge": pending["reference"]}
+        observer, _ = controller.agent(["task.read"])
+        self.denied(controller, attest, reference, "PermissionDenied", observer["token"])
+        pending_file = controller.base / "challenge.json"
+        pending_file.write_text(json.dumps(pending))
+        offer = controller.cli(controller.witness / "owner.token", "cluster-join-challenge", "attest",
+                               str(pending_file))
+        self.assertEqual(offer["challenge"], pending)
+        self.assertEqual(offer, controller.call(attest, reference))
+
+        signed_payload = dict(
+            domain="psios/cluster-join-offer/1",
+            challenge_ref=pending["reference"],
+            controller_ref=cluster["reference"],
+            peer_node_id=peer_key["node_id"],
+            credential=peer_key["reference"],
+            cluster_id=cluster["cluster_id"],
+            challenge=pending["challenge"],
+            expires_at=pending["expires_at"],
+        )
+        encoded = json.dumps(signed_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertEqual(offer["controller_proof"]["proof"]["challenge"], hashlib.sha256(encoded).hexdigest())
+        self.assertEqual(offer["controller_proof"]["proof"]["audience"], peer_key["node_id"])
+
+        request = dict(offer=offer, cluster=cluster, controller=controller_key)
+        rejected = deepcopy(request)
+        rejected["offer"]["challenge"]["expires_at"] = "2040-01-01T00:00:00.000Z"
+        self.denied(peer, prove, rejected, "PreconditionFailed")
+        self.denied(other, prove, request, "PreconditionFailed")
+        self.denied(peer, prove, dict(request, controller=other_key), "PreconditionFailed")
+        false_pin = dict(controller_key, public_key=other_key["public_key"])
+        self.denied(peer, prove, dict(request, controller=false_pin), "IntegrityMismatch")
+        agent, _ = peer.agent(["task.read"])
+        self.denied(peer, prove, request, "PermissionDenied", agent["token"])
+
+        offer_file = peer.base / "offer.json"
+        cluster_file = peer.base / "cluster.json"
+        key_file = peer.base / "controller-key.json"
+        for path, value in ((offer_file, offer), (cluster_file, cluster), (key_file, controller_key)):
+            path.write_text(json.dumps(value))
+        signed = peer.cli(peer.witness / "owner.token", "node-credential", "prove-from-cluster",
+                          str(offer_file), "--cluster", str(cluster_file), "--controller-key", str(key_file))
+        self.assertEqual(signed, peer.call(prove, request))
+        accepted = controller.call("Cluster.JoinChallenge.Confirm", dict(reference, signed=signed))
+        self.assertEqual(accepted["lifecycle"], "Consumed")
+        self.denied(controller, attest, reference, "PreconditionFailed")
+        peer.call("Node.Credential.Rotate", {"expected_version": peer_key["reference"]["version"]})
+        self.denied(peer, prove, request, "PreconditionFailed")
+
+
+if __name__ == "__main__":
+    unittest.main()

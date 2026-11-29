@@ -1,4 +1,4 @@
-use crate::{ApiError, ApiResult, Client, ResourceRef, canonical, invalid};
+use crate::{ApiError, ApiResult, Client, ResourceRef, canonical, invalid, sha256};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,80 @@ pub struct ClusterController {
     pub credential: ResourceRef,
     pub mode: String,
     pub lifecycle: ClusterControllerState,
+}
+
+/// A cluster-scoped challenge signed by the local controller's bound Node credential.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedClusterJoinOffer {
+    pub challenge: NodeJoinChallenge,
+    pub controller_proof: SignedNodeJoinProof,
+}
+
+impl NodeJoinChallenge {
+    /// A domain-separated digest of the pending offer, carried as the controller proof nonce.
+    pub fn controller_offer_nonce(&self) -> ApiResult<String> {
+        let Some(controller) = &self.controller else {
+            return Err(invalid(
+                "a Cluster join offer requires a controller binding",
+            ));
+        };
+        if self.lifecycle != NodeJoinChallengeState::Pending
+            || self.confirmation.is_some()
+            || self.cancellation.is_some()
+            || !valid_node_join_challenge(&self.signing_request.challenge)
+        {
+            return Err(invalid("expected an unconsumed Cluster join challenge"));
+        }
+        let message = json!({
+            "domain": "psios/cluster-join-offer/1",
+            "challenge_ref": self.reference,
+            "controller_ref": controller,
+            "peer_node_id": self.peer_node_id,
+            "credential": self.signing_request.credential,
+            "cluster_id": self.signing_request.audience,
+            "challenge": self.signing_request.challenge,
+            "expires_at": self.expires_at
+        });
+        sha256(&canonical(&message))
+            .strip_prefix("sha256:")
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                ApiError::new("InternalError", "invalid Cluster join offer digest").into()
+            })
+    }
+}
+
+impl SignedClusterJoinOffer {
+    /// Check the independently pinned Cluster and controller key before signing as the local Node.
+    pub fn verify(
+        &self,
+        cluster: &ClusterController,
+        controller: &NodeCredential,
+        local: &NodeCredential,
+    ) -> ApiResult<()> {
+        let offer = &self.challenge;
+        if cluster.mode != "SingleController"
+            || cluster.lifecycle != ClusterControllerState::Active
+            || cluster.reference.resource_id != cluster.cluster_id
+            || offer.controller.as_ref() != Some(&cluster.reference)
+            || offer.signing_request.audience != cluster.cluster_id
+            || cluster.controller_node != controller.node_id
+            || cluster.credential != controller.reference
+            || local.lifecycle != NodeCredentialState::Active
+            || offer.peer_node_id != local.node_id
+            || offer.signing_request.credential != local.reference
+            || controller.node_id == local.node_id
+        {
+            return Err(ApiError::new(
+                "PreconditionFailed",
+                "Cluster join offer does not match the pinned identities",
+            )
+            .into());
+        }
+        self.controller_proof
+            .verify(controller, &local.node_id, &offer.controller_offer_nonce()?)
+    }
 }
 
 impl Client {
@@ -213,6 +287,30 @@ impl Client {
             json!({"challenge":challenge}),
         )?)
         .map_err(|_| invalid("invalid Node join cancellation response"))
+    }
+
+    pub fn attest_cluster_join_challenge(
+        &self,
+        challenge: &ResourceRef,
+    ) -> ApiResult<SignedClusterJoinOffer> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Attest",
+            json!({"challenge":challenge}),
+        )?)
+        .map_err(|_| invalid("invalid signed Cluster join offer response"))
+    }
+
+    pub fn prove_cluster_join_offer(
+        &self,
+        offer: &SignedClusterJoinOffer,
+        cluster: &ClusterController,
+        controller: &NodeCredential,
+    ) -> ApiResult<SignedNodeJoinProof> {
+        serde_json::from_value(self.call(
+            "Node.Credential.ProveForCluster",
+            json!({"offer":offer,"cluster":cluster,"controller":controller}),
+        )?)
+        .map_err(|_| invalid("invalid signed Node proof response"))
     }
 }
 

@@ -1,8 +1,9 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use psios_api::{
-    Client, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential, NodeJoinChallengeInput,
-    OciImageCaptureRequest, OciPublisherSignature, ResourceRef, SessionModel, SignedNodeJoinProof,
-    StatusProvider, TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
+    Client, ClusterController, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential,
+    NodeJoinChallengeInput, OciImageCaptureRequest, OciPublisherSignature, ResourceRef,
+    SessionModel, SignedClusterJoinOffer, SignedNodeJoinProof, StatusProvider,
+    TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -596,6 +597,15 @@ enum NodeCredentialCommand {
         #[arg(default_value = "-")]
         file: String,
     },
+    /// Verify the pinned controller before signing the offer as this Node.
+    ProveFromCluster {
+        #[arg(default_value = "-")]
+        file: String,
+        #[arg(long)]
+        cluster: String,
+        #[arg(long)]
+        controller_key: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -622,6 +632,11 @@ enum JoinChallengeCommand {
     },
     /// Cancel the exact pending challenge from its original JSON.
     Cancel {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Sign the exact pending challenge with the controller's current key.
+    Attest {
         #[arg(default_value = "-")]
         file: String,
     },
@@ -1071,6 +1086,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let challenge: NodeJoinChallengeInput = serde_json::from_value(input(&file)?)?;
                 serde_json::to_value(c.prove_node_credential(&challenge)?)?
             }
+            NodeCredentialCommand::ProveFromCluster {
+                file,
+                cluster,
+                controller_key,
+            } => {
+                let inputs = [file.as_str(), cluster.as_str(), controller_key.as_str()];
+                if inputs.into_iter().filter(|value| *value == "-").count() > 1 {
+                    return Err("only one Cluster offer input can read standard input".into());
+                }
+                let offer: SignedClusterJoinOffer = serde_json::from_value(input(&file)?)?;
+                let cluster: ClusterController = serde_json::from_value(input(&cluster)?)?;
+                let controller: NodeCredential = serde_json::from_value(input(&controller_key)?)?;
+                serde_json::to_value(c.prove_cluster_join_offer(&offer, &cluster, &controller)?)?
+            }
         },
         Cmd::ClusterController { command } => serde_json::to_value(match command {
             ClusterControllerCommand::Get => c.cluster_controller()?,
@@ -1091,7 +1120,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 c.rebind_cluster_controller(&controller, &credential.reference)?
             }
         })?,
-        Cmd::ClusterJoinChallenge { command } => serde_json::to_value(match command {
+        Cmd::ClusterJoinChallenge { command } => match command {
             JoinChallengeCommand::Prepare {
                 file,
                 ttl_seconds,
@@ -1103,7 +1132,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
-                match controller {
+                let challenge = match controller {
                     Some(controller) => {
                         let controller: ResourceRef =
                             serde_json::from_value(input(&controller)?["reference"].clone())?;
@@ -1114,9 +1143,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         )?
                     }
                     None => c.prepare_node_join_challenge(&credential, ttl_seconds)?,
-                }
+                };
+                serde_json::to_value(challenge)?
             }
-            JoinChallengeCommand::Get { id } => c.node_join_challenge(&id)?,
+            JoinChallengeCommand::Get { id } => serde_json::to_value(c.node_join_challenge(&id)?)?,
             JoinChallengeCommand::Confirm { challenge, proof } => {
                 if challenge == "-" && proof == "-" {
                     return Err("challenge and proof cannot both read standard input".into());
@@ -1124,14 +1154,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let challenge: ResourceRef =
                     serde_json::from_value(input(&challenge)?["reference"].clone())?;
                 let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
-                c.confirm_node_join_challenge(&challenge, &signed)?
+                serde_json::to_value(c.confirm_node_join_challenge(&challenge, &signed)?)?
             }
             JoinChallengeCommand::Cancel { file } => {
                 let challenge: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
-                c.cancel_node_join_challenge(&challenge)?
+                serde_json::to_value(c.cancel_node_join_challenge(&challenge)?)?
             }
-        })?,
+            JoinChallengeCommand::Attest { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.attest_cluster_join_challenge(&challenge)?)?
+            }
+        },
         Cmd::BlockDevice { id } => c.block_device(&id)?,
         Cmd::BlockDeviceRetire { id, revision } => c.retire_block_device(&id, &revision)?,
         Cmd::NodeWorkAdmission => serde_json::to_value(c.node_work_admission()?)?,

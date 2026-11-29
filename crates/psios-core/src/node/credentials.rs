@@ -6,8 +6,8 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use psios_api::{
-    NODE_JOIN_PROOF_DOMAIN, NodeJoinProof, ResourceRef, SignedNodeJoinProof, canonical,
-    valid_node_join_challenge,
+    ClusterController, NODE_JOIN_PROOF_DOMAIN, NodeCredential, NodeJoinProof, ResourceRef,
+    SignedClusterJoinOffer, SignedNodeJoinProof, canonical, valid_node_join_challenge,
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -42,6 +42,14 @@ struct Prove {
     credential: ResourceRef,
     audience: String,
     challenge: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClusterOffer {
+    offer: SignedClusterJoinOffer,
+    cluster: ClusterController,
+    controller: NodeCredential,
 }
 
 fn current(db: &Db<'_>) -> Result<(String, String, Option<Doc>)> {
@@ -190,4 +198,18 @@ pub(crate) fn prove(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
         proof,
         signature: STANDARD.encode(signature.as_ref()),
     })?)
+}
+
+pub(crate) fn prove_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: ClusterOffer = decode(params)?;
+    let local: NodeCredential = decode(&get(db, actor, &json!({}))?)?;
+    request
+        .offer
+        .verify(&request.cluster, &request.controller, &local)?;
+    prove(
+        db,
+        actor,
+        &serde_json::to_value(request.offer.challenge.signing_request)?,
+    )
 }

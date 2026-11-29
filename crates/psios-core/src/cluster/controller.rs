@@ -131,9 +131,12 @@ fn exact_controller(db: &Db<'_>, expected: &ResourceRef) -> Result<Doc> {
     Ok(record)
 }
 
-pub(super) fn audience(db: &Db<'_>, actor: &str, expected: &ResourceRef) -> Result<String> {
+pub(super) fn scope(
+    db: &Db<'_>,
+    actor: &str,
+    expected: &ResourceRef,
+) -> Result<(String, NodeCredential)> {
     let record = exact_controller(db, expected)?;
     let pinned = decode(&record.body["credential"])?;
-    active_key(db, actor, &pinned)?;
-    Ok(record.id)
+    Ok((record.id, active_key(db, actor, &pinned)?))
 }

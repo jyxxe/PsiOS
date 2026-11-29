@@ -67,6 +67,10 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 用 `psiosctl cluster-controller initialize local-key.json > controller.json` 登记控制器，再用 `psiosctl cluster-join-challenge prepare peer.json --controller controller.json` 签发集群范围的挑战。轮换后用 `psiosctl cluster-controller rebind --controller controller.json --credential local-key.json` 获得新绑定，后续挑战使用其响应。
 
+控制端所有者可把待处理挑战的完整引用交给 `Cluster.JoinChallenge.Attest`，取得含 `challenge` 和 `controller_proof` 的签名邀请。对端通过受信渠道取得集群绑定和控制器公钥后，调用 `Node.Credential.ProveForCluster`，传入 `offer`、`cluster` 和 `controller`。Core 先验证控制器签名覆盖的集群、挑战、期限和对端凭据，再用本机当前密钥签名。控制端继续核对实际期限并对确认裁决。[双向签名验收](../tests/test_cluster_join_offers.py)
+
+在本机 CLI 中，控制端运行 `psiosctl cluster-join-challenge attest challenge.json > offer.json`。对端使用独立取得的控制器绑定与公钥，运行 `psiosctl node-credential prove-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > proof.json`。控制端以原挑战和对端的证明完成确认。
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

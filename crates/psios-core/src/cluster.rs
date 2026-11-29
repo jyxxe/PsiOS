@@ -8,7 +8,8 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use psios_api::{
-    NodeCredential, NodeCredentialState, ResourceRef, SignedNodeJoinProof, canonical, sha256,
+    NodeCredential, NodeCredentialState, NodeJoinChallenge, ResourceRef, SignedClusterJoinOffer,
+    SignedNodeJoinProof, canonical, sha256,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
@@ -37,7 +38,7 @@ struct Confirm {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Cancel {
+struct ExactChallenge {
     challenge: ResourceRef,
 }
 
@@ -133,7 +134,7 @@ pub(crate) fn prepare(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     db.of(&local, "Node")?;
     valid_pin(&request.credential, &local)?;
     let audience = match &request.controller {
-        Some(reference) => controller::audience(db, actor, reference)?,
+        Some(reference) => controller::scope(db, actor, reference)?.0,
         None => local,
     };
     let clock = policy::deadline::Clock::sample()?;
@@ -226,7 +227,7 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
         .as_str()
         .ok_or_else(|| err("RecoveryRequired", "Node join challenge has no audience"))?;
     let scoped_audience = match record.spec.get("controller") {
-        Some(reference) => controller::audience(db, actor, &decode(reference)?)?,
+        Some(reference) => controller::scope(db, actor, &decode(reference)?)?.0,
         None => db.meta("authority")?,
     };
     require(
@@ -247,7 +248,7 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
 
 pub(crate) fn cancel(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     policy::admin(actor)?;
-    let request: Cancel = decode(params)?;
+    let request: ExactChallenge = decode(params)?;
     let record = db.of(&request.challenge.resource_id, JOIN_CHALLENGE_KIND)?;
     validate_record(&record)?;
     let expected = serde_json::to_value(&request.challenge)?;
@@ -273,4 +274,48 @@ pub(crate) fn cancel(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> 
     body["lifecycle"] = json!("Cancelled");
     body["cancellation"] = json!({"challenge_ref":expected,"cancelled_at":now()});
     Ok(public(&db.status(&record, body)?, false))
+}
+
+pub(crate) fn attest(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: ExactChallenge = decode(params)?;
+    let record = db.of(&request.challenge.resource_id, JOIN_CHALLENGE_KIND)?;
+    validate_record(&record)?;
+    require(
+        record.body["lifecycle"] == "Pending"
+            && record.reference() == serde_json::to_value(request.challenge)?,
+        "PreconditionFailed",
+        "expected the original pending Cluster join challenge revision",
+    )?;
+    require(
+        live(db, &record, &policy::deadline::Clock::sample()?)?,
+        "DeadlineExceeded",
+        "Node join challenge expired",
+    )?;
+    let challenge: NodeJoinChallenge = decode(&public(&record, false))?;
+    let reference = challenge.controller.as_ref().ok_or_else(|| {
+        err(
+            "InvalidArgument",
+            "attestation requires a Cluster-scoped challenge",
+        )
+    })?;
+    let (audience, credential) = controller::scope(db, actor, reference)?;
+    require(
+        challenge.signing_request.audience == audience,
+        "RecoveryRequired",
+        "Node join challenge belongs to another Cluster",
+    )?;
+    let signed = crate::node::credentials::prove(
+        db,
+        actor,
+        &json!({
+            "credential":credential.reference,
+            "audience":challenge.peer_node_id,
+            "challenge":challenge.controller_offer_nonce()?
+        }),
+    )?;
+    Ok(serde_json::to_value(SignedClusterJoinOffer {
+        challenge,
+        controller_proof: decode(&signed)?,
+    })?)
 }

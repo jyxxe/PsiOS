@@ -43,10 +43,12 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Node.Credential.Rotate" => node::credentials::rotate(db, actor, p),
         "Node.Credential.Revoke" => node::credentials::revoke(db, actor, p),
         "Node.Credential.Prove" => node::credentials::prove(db, actor, p),
+        "Node.Credential.ProveForCluster" => node::credentials::prove_for_cluster(db, actor, p),
         "Cluster.JoinChallenge.Prepare" => crate::cluster::prepare(db, actor, p),
         "Cluster.JoinChallenge.Get" => crate::cluster::get(db, actor, p),
         "Cluster.JoinChallenge.Confirm" => crate::cluster::confirm(db, actor, p),
         "Cluster.JoinChallenge.Cancel" => crate::cluster::cancel(db, actor, p),
+        "Cluster.JoinChallenge.Attest" => crate::cluster::attest(db, actor, p),
         "Cluster.Controller.Get" => crate::cluster::controller::get(db, actor, p),
         "Cluster.Controller.Initialize" => crate::cluster::controller::initialize(db, actor, p),
         "Cluster.Controller.RebindCredential" => crate::cluster::controller::rebind(db, actor, p),
@@ -404,9 +406,11 @@ impl Store {
                     | "Node.Credential.Rotate"
                     | "Node.Credential.Revoke"
                     | "Node.Credential.Prove"
+                    | "Node.Credential.ProveForCluster"
                     | "Cluster.JoinChallenge.Prepare"
                     | "Cluster.JoinChallenge.Confirm"
                     | "Cluster.JoinChallenge.Cancel"
+                    | "Cluster.JoinChallenge.Attest"
                     | "Cluster.Controller.Initialize"
                     | "Cluster.Controller.RebindCredential"
                     | "BlockDevice.Retire"
@@ -452,6 +456,8 @@ impl Store {
             ) {
                 let target = if method.starts_with("Conversation.") {
                     r.params["id"].as_str().or_else(|| out["id"].as_str())
+                } else if method == "Cluster.JoinChallenge.Attest" {
+                    out["challenge"]["reference"]["resource_id"].as_str()
                 } else if method == "BlockDevice.Retire"
                     || method.starts_with("Node.Credential.")
                     || method.starts_with("Cluster.")

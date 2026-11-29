@@ -73,6 +73,8 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 支持完整记录的确认可由所有者运行 `psiosctl cluster-join-challenge evidence confirmed.json` 导出。Core 核对记录中的双方签名和回执摘要。导出包含原集群绑定、双方公钥、邀请及签名，轮换后仍可读取。Rust SDK 可与独立取得的历史绑定和公钥进行核对。早期仅保存摘要的回执仍能按原引用读取。
 
+`psiosd verify --scratch-dir PATH` 也检查保留的签名邀请和成员链接。验证会从权威账本读回原控制器和密钥修订，核对双方签名，并确认成员仍指向原确认结果。控制器密钥轮换后仍可检查历史记录。历史链接或签名损坏时返回 `RecoveryRequired`。
+
 控制端可在原挑战期限内运行 `psiosctl cluster-member enroll --controller controller.json --confirmation confirmed.json`，为包含 `offer_digest` 的确认回执登记 `Joining` 成员。每份回执只能登记一次，同一节点只能有一项待加入的成员记录，控制器最多有 128 项待加入记录。可用 `psiosctl cluster-member get ID` 查询，或用 `psiosctl cluster-member withdraw member.json` 将精确修订转为 `Left`。退出后重新加入需要新回执。所有者可用 `psiosctl cluster-member list --limit 16` 按 ID 分页读取当前记录，并用 `--after-id` 传回 `next_after_id`。能力协商、`Ready` 准入、租约和共享资源授权仍待实现。[成员登记与重启验收](../tests/test_cluster_member_enrollment.py)
 
 对端可运行 `psiosctl node-credential profile-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > profile.json`。报告覆盖实际 API 与 Core 版本、集群协议、平台、体系结构和 Linux 启动 ID。控制端以同一邀请完成双向签名确认后，可在原挑战期限内运行 `psiosctl cluster-member record-compatibility --member member.json --controller controller.json --confirmation confirmed.json --profile profile.json`。Core 核对双方签名、成员绑定和回执次序。当前检查要求同 API 版本、同集群协议、Linux 和同体系结构，记录 `Compatible` 或 `Incompatible`。成员继续处于 `Joining`，等待资源与健康准入。[签名兼容性验收](../tests/test_cluster_node_profile.py)

@@ -69,7 +69,7 @@ fn active_key(db: &Db<'_>, actor: &str, expected: &ResourceRef) -> Result<NodeCr
         })
 }
 
-fn public(record: &Doc, active: bool) -> Value {
+pub(super) fn public(record: &Doc, active: bool) -> Value {
     json!({"reference":record.reference(),"cluster_id":record.id,"mode":record.body["mode"],
         "controller_node":record.body["controller_node"],"credential":record.body["credential"],
         "lifecycle":if active {"Active"} else {"RebindRequired"}})

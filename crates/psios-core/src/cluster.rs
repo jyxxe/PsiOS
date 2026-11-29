@@ -2,6 +2,7 @@
 pub(crate) mod controller;
 pub(crate) mod member;
 pub(crate) mod profile;
+pub(crate) mod verify;
 
 use crate::{
     Result, after,

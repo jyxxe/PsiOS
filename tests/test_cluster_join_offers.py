@@ -5,6 +5,7 @@ import hashlib
 import json
 import signal
 import sqlite3
+import subprocess
 import unittest
 
 from support import Failure, Node
@@ -109,6 +110,9 @@ class ClusterJoinOffers(unittest.TestCase):
         self.assertEqual(exported["transcript"], dict(
             cluster=cluster, controller=controller_key, peer=peer_key, offer=offer, peer_proof=signed))
         self.assertNotIn("authenticated_transcript", accepted)
+        membership = controller.call("Cluster.Member.Enroll", {
+            "controller": cluster["reference"], "confirmation": accepted["reference"],
+        })
 
         legacy = controller.call(prepare, dict(credential=peer_key, ttl_seconds=120))
         legacy_signed = peer.call("Node.Credential.Prove",
@@ -122,6 +126,11 @@ class ClusterJoinOffers(unittest.TestCase):
         controller.stop(signal.SIGKILL)
         controller.start()
         self.assertEqual(exported, controller.call(export, evidence_request))
+        verify = [*controller.daemon, "verify", "--scratch-dir", str(controller.base)]
+        controller.stop()
+        healthy = json.loads(subprocess.check_output(verify, timeout=20))
+        self.assertEqual(healthy["witness"], "Confirmed")
+        controller.start()
 
         resource = accepted["reference"]["resource_id"]
         with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
@@ -134,6 +143,18 @@ class ClusterJoinOffers(unittest.TestCase):
             conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
         damaged = dict(accepted["reference"], digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
         self.denied(controller, export, {"challenge": damaged}, "RecoveryRequired")
+        controller.stop()
+        invalid = subprocess.run(verify, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("stored Cluster join transcript failed verification", invalid.stderr)
+        with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
+            conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (current, resource, revision))
+            member_id = membership["reference"]["resource_id"]
+            conn.execute("UPDATE versions SET body=json_set(body, '$.node_id', ?) WHERE id=?",
+                         (other_key["node_id"], member_id))
+        invalid = subprocess.run(verify, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("stored Member disagrees with the original confirmed proof", invalid.stderr)
 
 
 if __name__ == "__main__":

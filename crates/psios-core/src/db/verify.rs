@@ -333,6 +333,9 @@ pub(super) fn verified_witness(
         "local owner credential does not match the authority",
     )?;
     policy::secrets::verify(copy, &checked.keys)?;
+    if checked.version >= crate::cluster::OFFER_RECEIPT_FORMAT {
+        crate::cluster::verify::retained(copy)?;
+    }
     if checked.version >= policy::secrets::receipts::FORMAT {
         policy::secrets::receipts::verify(copy, &checked.keys)?;
     }

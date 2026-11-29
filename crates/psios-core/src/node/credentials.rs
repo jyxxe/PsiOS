@@ -80,7 +80,7 @@ fn current(db: &Db<'_>) -> Result<(String, String, Option<Doc>)> {
     Ok((node, id, credential))
 }
 
-fn public(credential: &Doc) -> Value {
+pub(crate) fn public(credential: &Doc) -> Value {
     json!({"reference":credential.reference(),"node_id":credential.body["node_id"],
         "generation":credential.body["key_version"],"algorithm":credential.body["algorithm"],
         "public_key":credential.body["public_key"],"lifecycle":credential.body["lifecycle"]})

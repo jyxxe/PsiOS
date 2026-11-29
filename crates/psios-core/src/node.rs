@@ -1,6 +1,7 @@
 //! Linux observation and the operator's explicit systemd allowlist.
 pub mod block;
 pub(crate) mod block_device;
+pub(crate) mod credentials;
 mod inventory;
 pub mod journal;
 pub(crate) mod mounts;

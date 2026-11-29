@@ -41,6 +41,12 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 空输入返回首个有界页面。每页最多 32 行和 12 KiB，整次观测最多 256 个设备。`next_cursor` 绑定具体启动、挂载命名空间、Node、主体及委托。Core 比较两次 sysfs 观测和内核对象身份。同端口换设备或其他观测变化后，旧游标返回 `ResyncRequired`，已结算的原制品仍可按原权限读取。Linux 设备控制和租用适用独立能力。[原生 USB 热插拔验收](../tests/native_usb_inventory.py)
 
+### 节点签名凭据
+
+本机所有者可用 `Node.Credential.Rotate` 为同一 Node 生成独立 Ed25519 签名密钥。首次请求的 `expected_version` 为空。后续轮换或撤销使用 `Node.Credential.Get` 返回的精确资源版本。私钥在现有加密密钥库中保存，公钥和代次可交给预期验证方。
+
+`Node.Credential.Prove` 接收当前凭据完整引用、验证方标识及 32 字节十六进制挑战。签名覆盖返回的 `proof` 对象的规范 JSON，其中包含当前 Node ID 和固定签名域 `psios/node-join-proof/1`。验证方需固定当前公钥并比对自己签发的挑战、标识和节点。节点凭据用于本机签发，集群成员登记和远端挑战消费需要独立的入群协议。[真实签名与轮换验收](../tests/test_node_credentials.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

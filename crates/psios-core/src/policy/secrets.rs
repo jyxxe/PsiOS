@@ -10,6 +10,16 @@ use zeroize::Zeroizing;
 pub(crate) mod receipts;
 use receipts::Mutation;
 
+pub(crate) const NODE_CREDENTIAL_USE: &str = "node.credential.ed25519";
+
+fn require_mac_secret(secret: &Doc) -> Result<()> {
+    require(
+        secret.body["use"].is_null() || secret.body["use"] == "secret.mac",
+        "PermissionDenied",
+        "Secret is reserved for another system purpose",
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SecretPut {
@@ -84,6 +94,30 @@ fn seal_secret(db: &Db<'_>, d: &Doc, value: &str) -> Result<()> {
     )?;
     Ok(())
 }
+
+fn require_node_credential(secret: &Doc) -> Result<()> {
+    require(
+        secret.kind == "Secret"
+            && secret.owner == SYSTEM
+            && secret.body["use"] == NODE_CREDENTIAL_USE
+            && secret.body["lifecycle"] == "Active",
+        "RecoveryRequired",
+        "invalid node credential Secret reference",
+    )
+}
+
+pub(crate) fn seal_node_credential(db: &Db<'_>, secret: &Doc, material: &str) -> Result<()> {
+    require_node_credential(secret)?;
+    seal_secret(db, secret, material)
+}
+
+pub(crate) fn node_credential_material(db: &Db<'_>, secret: &Doc) -> Result<Zeroizing<Vec<u8>>> {
+    require_node_credential(secret)?;
+    let (nonce, mut bytes) = checked_payload(db.c, &secret.id)?;
+    let size = open_secret(&vault(db.keys)?, secret, &nonce, &mut bytes)?.len();
+    bytes.truncate(size);
+    Ok(bytes)
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rotate {
@@ -111,6 +145,7 @@ pub fn secret_rotate(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     .execute(db, actor, || {
         let secret = db.of(&v.id, "Secret")?;
         owned(actor, &secret)?;
+        require_mac_secret(&secret)?;
         secret.cas(&v.expected_resource_version)?;
         require(
             secret.body["lifecycle"] == "Active",
@@ -146,6 +181,7 @@ pub fn secret_revoke(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     .execute(db, actor, || {
         let secret = db.of(&v.id, "Secret")?;
         owned(actor, &secret)?;
+        require_mac_secret(&secret)?;
         secret.cas(&v.expected_resource_version)?;
         db.c.execute("DELETE FROM secrets WHERE id=?1", [&secret.id])?;
         let mut body = secret.body.clone();
@@ -231,6 +267,7 @@ pub(crate) fn verify(conn: &Connection, keys: &[u8]) -> Result<()> {
 pub fn mac(db: &Db<'_>, actor: &str, secret: &str, message: &str) -> Result<Value> {
     let d = db.of(secret, "Secret")?;
     owned(actor, &d)?;
+    require_mac_secret(&d)?;
     require(
         d.body["lifecycle"] == "Active",
         "PermissionDenied",

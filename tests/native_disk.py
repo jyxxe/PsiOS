@@ -121,7 +121,7 @@ class Console:
 def boot(work, image, network_mac=None, extra_disk=None, tap=None, *, rtc_base=None,
          disk_format="raw", vars_file="vars.fd", vcpus=2, pace_commands=False,
          disk_bus="virtio", extra_bus="virtio", network_model="virtio-net-pci",
-         ipv6_network=None, ssh_port=None, usb_control=False):
+         ipv6_network=None, ssh_port=None, usb_control=False, disk_readonly=False):
     # The privileged TAP fixture has a reproducible serial stall on hosted KVM.
     # Use a portable CPU emulator for that fixture; keep its real virtio and TAP.
     accel = "kvm" if tap is None and os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
@@ -134,15 +134,18 @@ def boot(work, image, network_mac=None, extra_disk=None, tap=None, *, rtc_base=N
         cmd += ["-rtc", f"base={rtc_base},clock=vm"]
     if usb_control:
         cmd += ["-device", "qemu-xhci,id=psios-usb", "-qmp", "unix:usb-control.sock,server=on,wait=off"]
+    drive = f"format={disk_format},file={image.resolve()}"
+    if disk_readonly:
+        drive += ",readonly=on"
     if extra_disk is not None or disk_bus != "virtio":
         cmd += ["-boot", "strict=on"]
         if extra_disk is not None:
             cmd += ["-drive", f"if=none,format=raw,id=additional,file={extra_disk.name}",
                     "-device", disk_device(extra_bus, "additional")]
-        cmd += ["-drive", f"if=none,format={disk_format},id=installed,file={image.resolve()}",
+        cmd += ["-drive", f"if=none,id=installed,{drive}",
                 "-device", disk_device(disk_bus, "installed") + ",bootindex=1"]
     else:
-        cmd += ["-boot", "order=c,strict=on", "-drive", f"if=virtio,format={disk_format},file={image.resolve()}"]
+        cmd += ["-boot", "order=c,strict=on", "-drive", f"if=virtio,{drive}"]
     if network_mac:
         network = (f"tap,id=network,ifname={tap},script=no,downscript=no" if tap
                    else "user,id=network,net=192.0.2.0/24,dhcpstart=192.0.2.20")

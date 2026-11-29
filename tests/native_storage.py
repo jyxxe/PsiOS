@@ -54,9 +54,13 @@ def check_changed_gpt(args, work, installed, receipt_path):
                 assert "managed candidate GPT" in str(error), error
             else:
                 raise AssertionError(f"managed boot accepted changed GPT: {change}")
-        with boot(work, changed) as console:
-            console.until(b"PsiOS boot stopped at deployment-gpt", reject=b" login: ")
-            assert console.vm.wait(25) == 0
+        # Keep backup damage visible to the kernel even when OVMF can repair it.
+        with boot(work, changed, disk_readonly=change == "backup") as console:
+            try:
+                console.until(b"PsiOS boot stopped at deployment-gpt", reject=b" login: ")
+                assert console.vm.wait(25) == 0
+            except AssertionError as error:
+                raise AssertionError(f"native boot did not refuse changed GPT: {change}") from error
         if change == "part-uuid":
             rejected = work / "rejected-upgrade.raw"
             result = subprocess.run([sys.executable, args.installer, rejected, "--kernel-iso", args.kernel_iso,

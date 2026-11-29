@@ -128,10 +128,9 @@ impl Calendar {
                 && (1..=32).contains(&plan.windows.len())
                 && self.missed.valid(plan.windows.len() as u32)
                 && !plan.timezone_database.is_empty()
-                && plan
-                    .windows
-                    .iter()
-                    .all(|window| window.deadline_at - window.run_at == self.allowance())
+                && plan.windows.iter().all(|window| {
+                    window.run_at.checked_add_signed(self.allowance()) == Some(window.deadline_at)
+                })
                 && plan
                     .windows
                     .windows(2)

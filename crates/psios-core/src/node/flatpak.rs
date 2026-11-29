@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(crate) const TOOL: &str = "node.flatpak_apps";
-pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
+pub(crate) const FORMAT: u32 = crate::chat::THREADS_FORMAT + 1;
 const MAX_ROWS: usize = MAX_FLATPAK_INVENTORY_ROWS as usize;
 const LABEL: &str = "Flatpak application inventory";
 

@@ -1,5 +1,5 @@
 //! The bounded set of diagnostics available through local adapters.
-use crate::{BlockInventoryQuery, DeviceInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, ResourceRef};
+use crate::{BlockInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, PciInventoryQuery, ResourceRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -155,7 +155,7 @@ pub enum LocalReadBinding {
     #[serde(rename = "node.resolver")]
     NodeResolver {},
     #[serde(rename = "node.pci")]
-    NodePci(DeviceInventoryQuery),
+    NodePci(PciInventoryQuery),
     #[serde(rename = "volume.usage")]
     VolumeUsage { target_id: String },
     #[serde(rename = "volume.files")]
@@ -188,7 +188,7 @@ impl From<LocalReadTool> for LocalReadBinding {
             LocalReadTool::NodeInventory => Self::NodeInventory {},
             LocalReadTool::NodeDevices => Self::NodeDevices(BlockInventoryQuery::default()),
             LocalReadTool::NodeResolver => Self::NodeResolver {},
-            LocalReadTool::NodePci => Self::NodePci(DeviceInventoryQuery::default()),
+            LocalReadTool::NodePci => Self::NodePci(PciInventoryQuery::default()),
         }
     }
 }

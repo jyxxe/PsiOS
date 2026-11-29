@@ -16,14 +16,21 @@ ATTRIBUTES = {
 }
 
 
-def linux_devices():
+def linux_devices(include_driver_module=False):
     paths = sorted(DEVICES.iterdir())
     addresses = {path.name for path in paths}
-    return [dict(address=entry.name,
-                 parent_address=parent if (parent := entry.resolve().parent.name) in addresses else None,
-                 driver=Path(os.readlink(entry / "driver")).name if (entry / "driver").is_symlink() else None,
-                 **{key: (entry / attribute).read_text().strip() for key, attribute in ATTRIBUTES.items()})
-            for entry in paths]
+    devices = []
+    for entry in paths:
+        parent = entry.resolve().parent.name
+        driver = entry / "driver"
+        row = dict(address=entry.name, parent_address=parent if parent in addresses else None,
+                   driver=driver.resolve().name if driver.is_symlink() else None,
+                   **{key: (entry / attribute).read_text().strip() for key, attribute in ATTRIBUTES.items()})
+        module = driver / "module"
+        if include_driver_module and module.is_symlink():
+            row["driver_module"] = module.resolve(strict=True).name
+        devices.append(row)
+    return devices
 
 
 class PciObservation(unittest.TestCase):

@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(crate) const JOIN_FORMAT: u32 = crate::node::credentials::FORMAT + 1;
+pub(crate) const CANCEL_FORMAT: u32 = JOIN_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]
@@ -28,6 +29,12 @@ struct Prepare {
 struct Confirm {
     challenge: ResourceRef,
     signed: SignedNodeJoinProof,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancel {
+    challenge: ResourceRef,
 }
 
 fn valid_pin(credential: &NodeCredential, local: &str) -> Result<()> {
@@ -84,7 +91,7 @@ fn validate_record(record: &Doc) -> Result<()> {
         record.body["challenge_digest"] == sha256(&canonical(&record.spec))
             && matches!(
                 record.body["lifecycle"].as_str(),
-                Some("Pending" | "Consumed")
+                Some("Pending" | "Consumed" | "Cancelled")
             ),
         "RecoveryRequired",
         "invalid stored Node join challenge",
@@ -97,10 +104,14 @@ fn public(record: &Doc, expired: bool) -> Value {
     } else {
         record.body["lifecycle"].clone()
     };
-    json!({"reference":record.reference(),"lifecycle":lifecycle,"peer_node_id":record.spec["credential"]["node_id"],
+    let mut response = json!({"reference":record.reference(),"lifecycle":lifecycle,"peer_node_id":record.spec["credential"]["node_id"],
         "credential":record.spec["credential"]["reference"],"audience":record.spec["audience"],
         "challenge":record.spec["challenge"],"expires_at":record.spec["expires_at"],
-        "confirmation":record.body.get("confirmation")})
+        "confirmation":record.body.get("confirmation")});
+    if let Some(cancellation) = record.body.get("cancellation") {
+        response["cancellation"] = cancellation.clone();
+    }
+    response
 }
 
 pub(crate) fn prepare(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
@@ -170,6 +181,11 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     let request: Confirm = decode(params)?;
     let record = db.of(&request.challenge.resource_id, JOIN_CHALLENGE_KIND)?;
     validate_record(&record)?;
+    require(
+        record.body["lifecycle"] != "Cancelled",
+        "PreconditionFailed",
+        "Node join challenge was cancelled",
+    )?;
     let expected = serde_json::to_value(&request.challenge)?;
     let proof_digest = sha256(&canonical(&serde_json::to_value(&request.signed)?));
     if record.body["lifecycle"] == "Consumed" {
@@ -208,5 +224,35 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     body["lifecycle"] = json!("Consumed");
     body["confirmation"] =
         json!({"challenge_ref":expected,"proof_digest":proof_digest,"confirmed_at":now()});
+    Ok(public(&db.status(&record, body)?, false))
+}
+
+pub(crate) fn cancel(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: Cancel = decode(params)?;
+    let record = db.of(&request.challenge.resource_id, JOIN_CHALLENGE_KIND)?;
+    validate_record(&record)?;
+    let expected = serde_json::to_value(&request.challenge)?;
+    if record.body["lifecycle"] == "Cancelled" {
+        require(
+            record.body["cancellation"]["challenge_ref"] == expected,
+            "PreconditionFailed",
+            "Node join challenge revision changed",
+        )?;
+        return Ok(public(&record, false));
+    }
+    require(
+        record.body["lifecycle"] == "Pending" && record.reference() == expected,
+        "PreconditionFailed",
+        "expected the original pending Node join challenge revision",
+    )?;
+    require(
+        live(db, &record, &policy::deadline::Clock::sample()?)?,
+        "DeadlineExceeded",
+        "Node join challenge expired",
+    )?;
+    let mut body = record.body.clone();
+    body["lifecycle"] = json!("Cancelled");
+    body["cancellation"] = json!({"challenge_ref":expected,"cancelled_at":now()});
     Ok(public(&db.status(&record, body)?, false))
 }

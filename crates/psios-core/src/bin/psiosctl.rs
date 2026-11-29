@@ -612,6 +612,11 @@ enum JoinChallengeCommand {
         #[arg(long, default_value = "-")]
         proof: String,
     },
+    /// Cancel the exact pending challenge from its original JSON.
+    Cancel {
+        #[arg(default_value = "-")]
+        file: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1072,6 +1077,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 c.call(
                     "Cluster.JoinChallenge.Confirm",
                     json!({"challenge":challenge,"signed":signed}),
+                )?
+            }
+            JoinChallengeCommand::Cancel { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                c.call(
+                    "Cluster.JoinChallenge.Cancel",
+                    json!({"challenge":challenge}),
                 )?
             }
         },

@@ -57,6 +57,8 @@ Rust SDK 可将响应解为 `NodeCredential` 和 `SignedNodeJoinProof`。验证�
 
 本机 CLI 支持直接交换 JSON。对端用 `psiosctl node-credential rotate` 首次签发凭据，用 `psiosctl node-credential get` 检查现有凭据。控制端通过受信渠道取得 `peer.json` 后，运行 `psiosctl cluster-join-challenge prepare peer.json > challenge.json`。对端运行 `psiosctl node-credential prove challenge.json > proof.json`。控制端运行 `psiosctl cluster-join-challenge confirm --challenge challenge.json --proof proof.json` 保存确认结果。准备命令默认签发 60 秒的挑战，可用 `--ttl-seconds` 调整。
 
+控制端可用原挑战引用调用 `Cluster.JoinChallenge.Cancel`，或运行 `psiosctl cluster-join-challenge cancel challenge.json`。确认和取消在同一个权威事务中裁决。取消后已生成的签名也会被拒绝，所有者可为该节点签发新挑战。原引用的取消重试返回已保存的取消回执。[取消及并发裁决验收](../tests/test_cluster_join_challenges.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

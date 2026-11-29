@@ -107,12 +107,56 @@ class ClusterJoinChallenges(unittest.TestCase):
         self.assertEqual(confirmed["lifecycle"], "Consumed")
         self.assertEqual(confirmed, controller.cli(controller_token, "cluster-join-challenge", "get",
                                                    challenge["reference"]["resource_id"]))
+        fresh = controller.cli(controller_token, "cluster-join-challenge", "prepare", str(peer_file))
+        challenge_file.write_text(json.dumps(fresh))
+        cancelled = controller.cli(controller_token, "cluster-join-challenge", "cancel", str(challenge_file))
+        self.assertEqual(cancelled["lifecycle"], "Cancelled")
         rotated = peer.cli(peer_token, "node-credential", "rotate", "--revision",
                            credential["reference"]["version"])
         self.assertEqual(rotated["generation"], credential["generation"] + 1)
         self.assertNotEqual(rotated["public_key"], credential["public_key"])
         revoked = peer.cli(peer_token, "node-credential", "revoke", "--revision", rotated["reference"]["version"])
         self.assertEqual(revoked["lifecycle"], "Revoked")
+
+    def test_cancellation_fences_an_existing_signature_and_persists_after_restart(self):
+        pending = self.prepare()
+        request = dict(challenge=pending["reference"])
+        proof = self.proof(pending)
+        actor, _ = self.controller.agent(["task.read"])
+        self.denied("Cancel", request, "PermissionDenied", actor["token"])
+        self.denied("Cancel", dict(challenge=dict(pending["reference"], version="r2")), "PreconditionFailed")
+        cancelled = self.call("Cancel", request)
+        self.assertEqual(cancelled["lifecycle"], "Cancelled")
+        self.assertEqual(cancelled["cancellation"]["challenge_ref"], pending["reference"])
+        self.denied("Confirm", dict(request, signed=proof), "PreconditionFailed")
+
+        self.controller.stop(signal.SIGKILL)
+        self.controller.start()
+        self.assertEqual(cancelled, self.call("Cancel", request))
+        self.assertEqual(cancelled, self.call("Get", {"id": pending["reference"]["resource_id"]}))
+        replacement = self.prepare()
+        self.assertNotEqual(replacement["challenge"], pending["challenge"])
+        self.denied("Confirm", dict(challenge=replacement["reference"], signed=proof), "PreconditionFailed")
+
+    def test_confirmation_and_cancellation_share_one_atomic_decision(self):
+        pending = self.prepare()
+        challenge = {"challenge": pending["reference"]}
+        proof = self.proof(pending)
+
+        def decide(method, request):
+            try:
+                return self.call(method, request)
+            except Failure as error:
+                return error.code
+
+        with ThreadPoolExecutor(2) as threads:
+            confirm = threads.submit(decide, "Confirm", dict(challenge, signed=proof))
+            cancel = threads.submit(decide, "Cancel", challenge)
+            results = [confirm.result(), cancel.result()]
+        [winner] = [result for result in results if isinstance(result, dict)]
+        self.assertIn("PreconditionFailed", results)
+        self.assertIn(winner["lifecycle"], ("Consumed", "Cancelled"))
+        self.assertEqual(winner, self.call("Get", {"id": pending["reference"]["resource_id"]}))
 
 
 if __name__ == "__main__":

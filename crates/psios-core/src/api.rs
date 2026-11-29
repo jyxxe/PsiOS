@@ -46,6 +46,7 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Cluster.JoinChallenge.Prepare" => crate::cluster::prepare(db, actor, p),
         "Cluster.JoinChallenge.Get" => crate::cluster::get(db, actor, p),
         "Cluster.JoinChallenge.Confirm" => crate::cluster::confirm(db, actor, p),
+        "Cluster.JoinChallenge.Cancel" => crate::cluster::cancel(db, actor, p),
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),
@@ -402,6 +403,7 @@ impl Store {
                     | "Node.Credential.Prove"
                     | "Cluster.JoinChallenge.Prepare"
                     | "Cluster.JoinChallenge.Confirm"
+                    | "Cluster.JoinChallenge.Cancel"
                     | "BlockDevice.Retire"
                     | "Principal.Revoke"
                     | "Delegation.Create"

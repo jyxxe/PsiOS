@@ -41,6 +41,12 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 空输入返回首个有界页面。每页最多 32 行和 12 KiB，整次观测最多 256 个设备。`next_cursor` 绑定具体启动、挂载命名空间、Node、主体及委托。Core 比较两次 sysfs 观测和内核对象身份。同端口换设备或其他观测变化后，旧游标返回 `ResyncRequired`，已结算的原制品仍可按原权限读取。Linux 设备控制和租用适用独立能力。[原生 USB 热插拔验收](../tests/native_usb_inventory.py)
 
+### 已安装的系统 Flatpak 应用
+
+`node.flatpak_apps` 使用本机 Flatpak 后端读取已部署的系统应用。向当前 Node 显式授予 `node.flatpak_apps`、`task.submit` 和 `task.read` 后，可用 `{}` 提交任务。条目包含完整应用引用、活动提交摘要及可用的来源名称。Core 以固定参数运行系统 Flatpak，比较两次有界观测。后端缺失或返回无效观测时，任务报告 `DependencyUnavailable`。
+
+每页最多 32 条且条目总量不超过 12 KiB，整次观测最多 256 个应用。设置 `limit` 控制页长，续页原样传入 `next_cursor`。安装内容、启动、挂载命名空间或委托范围发生变化时，旧游标返回 `ResyncRequired`。历史页继续按原任务的制品权限读取。当前范围是默认系统安装的只读应用诊断。[真实部署验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

@@ -90,8 +90,9 @@ Use a short, copyable structure with only public values and placeholders:
 - **Unassigned issue**: leave a comment on the issue stating your intended
   scope and requesting assignment, or claim an eligible open unassigned issue
   where self-claim is enabled. The kit's `sandbox-create --issue` command can
-  also claim an eligible unassigned issue before creating the sandbox. Do not
-  treat the issue as yours until Forgejo lists your account as the assignee.
+  also claim an eligible open unassigned issue before creating the sandbox. Do
+  not treat the issue as yours until Forgejo lists your account as the assignee;
+  if another contributor already holds it, choose another issue.
 - **Assigned issue**: if Forgejo lists your account as the assignee, create or
   reuse the task sandbox with `sandbox-create --issue` and the issue number.
   Follow [Agent development](agent-development.md) to branch from the latest

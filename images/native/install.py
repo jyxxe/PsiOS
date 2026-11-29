@@ -229,17 +229,20 @@ def inspect_target(path):
         require_unallocated(fd, path)
         require(read_target(fd, path, allow_loop=False) == target,
                 "block device changed while inspecting")
-    return {"format": 1, "status": "Observed", "target": target}
+    return {"format": 1, "status": "Observed", "target": target, "target_digest": digest(target)}
 
 
 def plan(directory, args):
     require(not os.listdir(directory), "use a new empty state directory to plan an installation")
     receipt_sha256 = checked_digest(args.receipt_sha256)
+    expected_target = checked_digest(args.target_digest) if args.target_digest is not None else None
     image = args.source_image.absolute()
     receipt = args.receipt.absolute()
     with open_target(args.target, write=False) as fd:
         target = read_target(fd, args.target, allow_loop=args.allow_loop)
         require_unallocated(fd, args.target)
+        if expected_target is not None:
+            require(digest(target) == expected_target, "installation target differs from the inspected disk")
         fit_size = target["size_bytes"] if args.allow_larger_target else None
         with staged_source(directory, image, receipt, receipt_sha256, fit_size=fit_size) as (_, source, fitted):
             require(target["size_bytes"] == (fitted or source)["size_bytes"],
@@ -375,6 +378,7 @@ def main():
     prepare.add_argument("--receipt", type=Path, required=True)
     prepare.add_argument("--receipt-sha256", required=True)
     prepare.add_argument("--target", type=Path, required=True)
+    prepare.add_argument("--target-digest", help="require the exact target identity from inspect-target")
     prepare.add_argument("--allow-larger-target", action="store_true",
                          help="relocate GPT backup metadata and leave additional capacity unallocated")
     prepare.add_argument("--allow-loop", action="store_true", help="allow an isolated loop test disk")

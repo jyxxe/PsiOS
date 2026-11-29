@@ -943,19 +943,23 @@ class ShellTests(unittest.TestCase):
         namespace = node.call("Message.OpenSendWindow",
                               {"id": room["id"], "ttl_seconds": 180}, owner["token"])["namespace"]
 
-        def send(body):
+        def send(body, **links):
             prepared = node.call("Message.Prepare", {"conversation_id": room["id"],
-                                 "client_send_id": namespace + ":" + key(), "text": body}, owner["token"])
-            node.call("Message.Send", prepared, owner["token"])
+                                 "client_send_id": namespace + ":" + key(), "text": body, **links}, owner["token"])
+            return node.call("Message.Send", prepared, owner["token"])["message_id"]
 
-        send("before membership, private")
+        hidden_root = send("before membership, private")
         invitation = node.call("Conversation.Invite", dict(version(room), principal_id=viewer["principal_id"],
                                                            ttl_seconds=120), owner["token"])
         member = invitation["membership_id"]
         joined = node.call("Conversation.Respond", dict(version(invitation["conversation"]), membership_id=member,
                                                        accept=True), viewer["token"])
-        for number in range(1, 19):
+        markup = "\n<em>以文字显示</em>"
+        send("现场记录 1" + markup, thread_id=hidden_root)
+        visible_root = send("现场记录 2" + markup)
+        for number in range(3, 18):
             send(f"现场记录 {number}\n<em>以文字显示</em>")
+        send("现场记录 18" + markup, thread_id=visible_root)
         for number in range(12):
             node.call("Conversation.OpenDirect", {"key": key(), "name": f"对话 {number}",
                       "recipient_principal_id": viewer["principal_id"], "ttl_seconds": 120}, owner["token"])
@@ -973,7 +977,7 @@ class ShellTests(unittest.TestCase):
         with parent, child:
             parent.settimeout(45)
             args = dict(origin=shell.origin, code=shell.code, chat=True, conversation=room["id"],
-                        profile=str(node.base / "browser"), control_fd=child.fileno())
+                        chatThreadRoot=visible_root, profile=str(node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                   stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
@@ -1037,14 +1041,31 @@ class ShellTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_chat_retries_only_the_same_send_after_a_lost_receipt(self):
+        self.check_browser_chat_retry(threaded=False)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_chat_retries_inside_the_selected_thread(self):
+        self.check_browser_chat_retry(threaded=True)
+
+    def check_browser_chat_retry(self, *, threaded):
         actor, _, room, identity = self.chat_sender()
+        scope = {"id": room}
+        thread = None
+        if threaded:
+            namespace = self.node.call("Message.OpenSendWindow", dict(scope, ttl_seconds=120), actor["token"])["namespace"]
+            root = self.node.call("Message.Prepare", {"conversation_id": room, "text": "需要交接的工作",
+                                  "client_send_id": namespace + ":" + key()}, actor["token"])
+            thread = self.node.call("Message.Send", root, actor["token"])["message_id"]
+            scope["thread_id"] = thread
         proxy = self.node.base / "chat-reply.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(max_workers=1) as pool:
             listener.bind(str(proxy))
             listener.settimeout(16)
             listener.listen()
-            methods = ["Principal.WhoAmI", "Conversation.List", "Message.List",
-                       "Message.OpenSendWindow", "Message.Prepare", "Message.Send", "Message.Send", "Message.List"]
+            methods = ["Principal.WhoAmI", "Conversation.List", "Message.List"]
+            if thread:
+                methods.append("Message.List")
+            methods.extend(["Message.OpenSendWindow", "Message.Prepare", "Message.Send", "Message.Send", "Message.List"])
             relaying = pool.submit(self.relay, listener, methods, drop="Message.Send")
             shell = Shell(self.node, identity, proxy, send_chat=True)
             self.addCleanup(shell.close)
@@ -1052,7 +1073,7 @@ class ShellTests(unittest.TestCase):
             with parent, child:
                 parent.settimeout(30)
                 args = dict(origin=shell.origin, code=shell.code, chatSend=True, conversation=room,
-                            profile=str(self.node.base / "browser"), control_fd=child.fileno())
+                            chatThreadRoot=thread, profile=str(self.node.base / "browser"), control_fd=child.fileno())
                 with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                       stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
@@ -1061,15 +1082,16 @@ class ShellTests(unittest.TestCase):
                         browser.stdin.write(json.dumps(args).encode())
                         browser.stdin.close()
                         self.assertEqual(parent.recv(1), b"R")
-                        committed = self.node.call("Message.List", {"id": room}, actor["token"])["items"]
-                        self.assertEqual(len(committed), 1)
+                        committed = self.node.call("Message.List", scope, actor["token"])["items"]
+                        self.assertEqual(len(committed), 2 if threaded else 1)
+                        self.assertEqual(committed[-1]["message"].get("thread_id"), thread)
                         parent.sendall(b"K")
                         self.assertEqual(browser.wait(timeout=35), 0)
                     finally:
                         if browser.poll() is None:
                             browser.kill()
             relaying.result(timeout=5)
-        self.assertEqual(self.node.call("Message.List", {"id": room}, actor["token"])["items"], committed)
+        self.assertEqual(self.node.call("Message.List", scope, actor["token"])["items"], committed)
 
     def test_application_catalog_only_exposes_its_fixed_queries(self):
         shell = self.shell()
@@ -1342,6 +1364,21 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(before["lifecycle"], "Succeeded")
         shell = self.shell()
         args = dict(origin=shell.origin, code=shell.code, namedWorkspaces=True,
+                    node=self.node.call("Node.Get", {})["reference"]["resource_id"],
+                    profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=60)
+        self.assertEqual(shell.process.wait(timeout=5), 0)
+        self.assertEqual(self.node.call("Task.Get", {"id": task}), before)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_moves_and_resizes_windows_without_changing_tasks(self):
+        task = self.node.submit("system.status", {})
+        before = self.node.wait(task)
+        self.assertEqual(before["lifecycle"], "Succeeded")
+        shell = self.shell()
+        args = dict(origin=shell.origin, code=shell.code, windowGeometry=True,
                     node=self.node.call("Node.Get", {})["reference"]["resource_id"],
                     profile=str(self.node.base / "browser"))
         subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),

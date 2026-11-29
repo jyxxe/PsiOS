@@ -59,6 +59,60 @@ def refused(work, command, message, *, timeout=100, env=None):
     return result
 
 
+def verify_staged_bundle(controller, output, *, check_refusals=False):
+    stage_path = output / "staged-update.json"
+    stage = json.loads(stage_path.read_bytes())
+    candidate = output / "candidate.raw"
+    prefix = [sys.executable, "-B", controller.with_name("activate_update.py"), "verify-stage",
+              "--stage-dir", output, "--stage-receipt-sha256"]
+    command = [*prefix, sha(stage_path)]
+    before = digest_map(output.iterdir())
+    mode = candidate.stat().st_mode & 0o777
+    candidate.chmod(0o400)
+    try:
+        report = json.loads(succeeded(invoke(command, 90)))
+        assert (candidate.stat().st_mode & 0o777) == 0o400
+    finally:
+        candidate.chmod(mode)
+    assert report == {
+        "format": 1, "status": "VerifiedStage", "rollback_mode": "ManualRecoveryOnly",
+        "stage_receipt_sha256": sha(stage_path),
+        "candidate_receipt_sha256": sha(output / "candidate-build.json"),
+        "candidate_sha256": before[candidate], "source_sha256": stage["source"]["image_sha256"],
+        "deployment_manifest_sha256": stage["candidate"]["deployment_manifest_sha256"],
+        "firmware_code_sha256": stage["inputs"]["firmware_code_sha256"],
+        "firmware_vars_sha256": stage["inputs"]["firmware_vars_sha256"],
+        "node_id": stage["source"]["node_id"], "database_format": stage["trial"]["verified_authority"]["database_format"],
+        "size_bytes": candidate.stat().st_size, "secure_boot": stage["candidate"].get("secure_boot"),
+    }, report
+    if check_refusals:
+        assert not refused(output, [*prefix, "0" * 64], r"receipt SHA-256 mismatch").stdout
+        with candidate.open("r+b", buffering=0) as stream:
+            original = stream.read(1)
+            stream.seek(0)
+            stream.write(bytes([original[0] ^ 1]))
+            try:
+                assert not refused(output, command, r"candidate image SHA-256 mismatch").stdout
+            finally:
+                stream.seek(0)
+                stream.write(original)
+            stream.truncate(report["size_bytes"] + 1)
+            try:
+                assert not refused(output, command, r"candidate size differs").stdout
+            finally:
+                stream.truncate(report["size_bytes"])
+        saved = candidate.with_suffix(".saved")
+        candidate.rename(saved)
+        try:
+            candidate.symlink_to(saved.name)
+            assert not refused(output, command, r"candidate.raw").stdout
+        finally:
+            candidate.unlink(missing_ok=True)
+            saved.rename(candidate)
+    assert digest_map(output.iterdir()) == before
+    print("PASS read-only staged bundle verification with receipt and candidate bytes pinned", flush=True)
+
+
 def durable_fact(console):
     authority, task, result, boot_id = check_state(console)
     assert result["availability"] == "Available", result
@@ -327,6 +381,7 @@ def exercise(args, work):
     assert {path.name for path in work.iterdir()} == before | {output.name}, "stage leaked private scratch paths"
     candidate = validate_bundle(args, output, stdout, old_build, frozen, old, receipt, code,
                                 vars_file, baseline[0])
+    verify_staged_bundle(args.controller, output, check_refusals=not args.larger_source)
     if args.larger_source:
         from activation_storage import BootStorage
 

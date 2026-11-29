@@ -16,7 +16,7 @@ import pefile
 
 from native_disk import REPO, password, sha
 from native_secure_boot import EFI_FILE, check_firmware, create_signer, secure_vm, signing_args
-from native_staged_update import digest_map, durable_fact, invoke, refused, succeeded, validate_bundle
+from native_staged_update import digest_map, durable_fact, invoke, refused, succeeded, validate_bundle, verify_staged_bundle
 from native_upgrade import shutdown
 
 
@@ -139,6 +139,7 @@ def exercise(args, work):
     stdout = succeeded(invoke(stage(output), 850))
     assert {entry.name for entry in work.iterdir()} == before | {output.name}, "stage leaked private scratch paths"
     build = validate_bundle(args, output, stdout, original_build, frozen, old, previous, code, original_vars, baseline[0])
+    verify_staged_bundle(args.controller, output)
     receipt = json.loads((output / "staged-update.json").read_bytes())
     assert build["secure_boot"] == signed and receipt["candidate"]["secure_boot"] == signed, receipt
     assert receipt["trial"]["secure_boot"] == {**signed, "status": "Enforced"}, receipt["trial"]

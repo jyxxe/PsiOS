@@ -15,7 +15,7 @@ import subprocess
 import sys
 import uuid
 
-from activation_guest import artifact_digest, boot_candidate, bound_artifacts, open_file
+from activation_guest import artifact_digest, boot_candidate, bound_artifacts, open_directory, open_file
 from activation_storage import BUILD_RECEIPT, BootStorage
 from create import MIB, boot_media, read_receipt
 from install import (
@@ -160,6 +160,29 @@ def stage_contract(bundle, stage_sha256):
         }
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError("staged update lineage is incomplete") from error
+
+
+def verify_stage(args):
+    bundle = args.stage_dir.absolute()
+    expected = checked_digest(args.stage_receipt_sha256)
+    names = ("staged-update.json", BUILD_RECEIPT, "candidate.raw")
+    with open_directory(bundle) as directory, ExitStack() as custody:
+        directory_identity = identity(os.fstat(directory))
+        stage_fd, _ = custody.enter_context(open_file(directory, names[0], writable=False))
+        receipt_fd, _ = custody.enter_context(open_file(directory, names[1], writable=False))
+        candidate_fd, size = custody.enter_context(open_file(directory, names[2], writable=False))
+        descriptors = (stage_fd, receipt_fd, candidate_fd)
+        original = bound_artifacts(directory, names, descriptors)
+        held_bundle = Path(f"/proc/{os.getpid()}/fd/{directory}")
+        accepted = stage_contract(held_bundle, expected)
+        require(size == accepted["size_bytes"], "staged candidate size differs from its build receipt")
+        require(artifact_digest(candidate_fd, size) == accepted["candidate_sha256"],
+                "staged candidate image SHA-256 mismatch")
+        require(bound_artifacts(directory, names, descriptors) == original
+                and identity(os.fstat(directory)) == directory_identity
+                and identity(bundle.stat(follow_symlinks=False)) == directory_identity,
+                "staged bundle changed during verification")
+    return {"format": 1, "status": "VerifiedStage", "rollback_mode": "ManualRecoveryOnly", **accepted}
 
 
 def read_operation(directory, name=JOURNAL):
@@ -377,12 +400,18 @@ def main():
     run.add_argument("--plan-digest", required=True)
     run.add_argument("--root-console-password-file", type=Path, required=True)
     read = commands.add_parser("inspect")
+    verify = commands.add_parser("verify-stage", help="read-only verification of a staged bundle and candidate image")
+    verify.add_argument("--stage-dir", type=Path, required=True)
+    verify.add_argument("--stage-receipt-sha256", required=True)
     for command in (plan, run, read):
         command.add_argument("--state-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         require(os.geteuid() != 0 and sys.platform == "linux" and platform.machine() == "x86_64",
                 "managed boot verification requires an unprivileged local Linux amd64 operator")
+        if args.command == "verify-stage":
+            print(json.dumps(verify_stage(args)))
+            return 0
         with lock_directory(args.state_dir, owner=os.geteuid()) as directory:
             work = Path(f"/proc/{os.getpid()}/fd/{directory}")
             if args.command == "plan":

@@ -268,6 +268,15 @@ python3 native/stage_update.py next-release \
 
 ### 核验受管候选盘的首次正式引导
 
+激活前可以在 Linux amd64 上以普通操作者只读核验已发布的分阶段包。将包保存在自己所有的 `0700` 目录，三个文件的模式可为 `0600` 或 `0400`。从可信发布记录取得分阶段回执的 SHA-256。
+
+```sh
+python3 -B native/activate_update.py verify-stage --stage-dir next-release \
+  --stage-receipt-sha256 "$VERIFIED_STAGE_SHA256"
+```
+
+`VerifiedStage` 表示回执摘要、原盘和隔离试启动之间的来源关系，以及正式候选盘的尺寸和完整摘要均已核对。可以对停机、复制或移交后的包执行核验。命令仅以读方式打开文件，所报告的 Secure Boot 证据来自隔离试启动记录。首次正式引导仍使用下面的激活计划和单独批准。[分阶段验收](../tests/native_staged_update.py) · [签名分阶段验收](../tests/native_signed_staged_update.py)
+
 对 OVMF 部署，可用 `native/activate_update.py` 核验正式候选盘的首次启动。以普通 Linux amd64 操作者运行，为节点准备一个由该操作者所有的 `0700` 持久目录。来宾须已配置本机 root 控制台。命令从操作者持有的私有文件读取此次登录凭据。
 
 ```sh

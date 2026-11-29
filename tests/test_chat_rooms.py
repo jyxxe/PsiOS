@@ -339,7 +339,15 @@ class RoomTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR"), "requires pinned format-151 binaries")
     def test_thread_migration_preserves_existing_messages_and_room_cursor(self):
+        def verify(node):
+            return json.loads(subprocess.check_output(
+                [*node.daemon, "verify", "--scratch-dir", str(node.base)], timeout=30))
+
         current = self.node.binaries
+        self.node.stop()
+        expected = verify(self.node)
+        self.assertGreaterEqual(expected["database_format"], 152)
+        self.assertEqual((expected["witness"], expected["migration_required"]), ("Confirmed", False))
         old_bin = Path(os.environ["PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR"])
         self.node = Node(old_bin)
         self.addCleanup(self.node.close)
@@ -355,8 +363,7 @@ class RoomTests(unittest.TestCase):
         n.stop(signal.SIGKILL)
 
         n.daemon[0] = str(current / "psiosd")
-        command = n.daemon + ["verify", "--scratch-dir", str(n.base)]
-        report = json.loads(subprocess.check_output(command, timeout=30))
+        report = verify(n)
         self.assertEqual((report["database_format"], report["migration_required"]), (151, True))
         n.start()
         self.assertEqual(n.call("Message.Send", pending, self.b), dict(receipt, deduplicated=True))
@@ -368,8 +375,9 @@ class RoomTests(unittest.TestCase):
         thread = self.page(room, self.b, thread_id=first)
         self.assertEqual([row["message"]["message_id"] for row in thread["items"]], [first, newest])
         n.stop()
-        updated = json.loads(subprocess.check_output(command, timeout=30))
-        self.assertEqual((updated["database_format"], updated["migration_required"]), (152, False))
+        updated = verify(n)
+        self.assertEqual((updated["database_format"], updated["migration_required"]),
+                         (expected["database_format"], False))
         self.assertEqual(updated["node_id"], report["node_id"])
         self.assertEqual(updated["witness"], "Confirmed")
 

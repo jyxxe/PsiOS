@@ -143,6 +143,32 @@ async function verifyNodeResolver() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyNodePci() {
+  await keyboardActivate("#nav-node");
+  const address = value => 'document.querySelector("#node-pci-rows th")?.textContent === ' + JSON.stringify(value);
+  assert.ok(await evaluate('!document.querySelector("#node-pci").hidden'));
+  await keyboardActivate("#node-pci-read");
+  await waitFor("observed PCI device", address(input.addresses[0]));
+  if (input.addresses.length > 6) {
+    await keyboardActivate("#node-pci-next");
+    await waitFor("next PCI page", address(input.addresses[6]));
+    await keyboardActivate("#node-pci-prev");
+    await waitFor("first PCI page", address(input.addresses[0]));
+  }
+  await keyboardActivate('#window-node [data-action="minimize"]');
+  assert.ok(await evaluate('!document.querySelector("#node-pci-rows th") && !document.querySelector("#node-pci-meta").textContent'));
+  writeSync(input.control_fd, Buffer.from("R"));
+  const reply = Buffer.alloc(1);
+  assert.equal(readSync(input.control_fd, reply), 1);
+  assert.equal(reply.toString(), "K");
+  await keyboardActivate("#nav-node");
+  await keyboardActivate("#node-pci-read");
+  await waitFor("revoked PCI grant", 'document.querySelector("#node-pci-status").classList.contains("error")');
+  assert.ok(await evaluate('!document.querySelector("#node-pci-rows th")'));
+  await click("#logout");
+  await waitFor("cleared PCI session", 'document.querySelector("#workspace").hidden && document.querySelector("#node-pci").hidden');
+}
+
 async function createWorkspace(name) {
   await keyboardActivate("#open-workspaces");
   await evaluate('document.getElementById("workspace-name").focus()');
@@ -653,6 +679,7 @@ async function test() {
   if (input.filePreview) return verifyFilePreview();
   if (input.fileEdit) return verifyFileEdit();
   if (input.nodeResolver) return verifyNodeResolver();
+  if (input.nodePci) return verifyNodePci();
   if (input.namedWorkspaces) return verifyNamedWorkspaces();
   if (input.windowGeometry) return verifyWindowGeometry();
   if (input.windowTiling) return verifyWindowTiling();

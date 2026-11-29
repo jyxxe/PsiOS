@@ -1,0 +1,24 @@
+#!/bin/bash
+# Install CI prerequisites from the runner's signed Ubuntu archive.
+set -euo pipefail
+if (( $# == 0 )); then
+    echo "usage: $0 PACKAGE..." >&2
+    exit 2
+fi
+apt="$(dirname -- "$0")/ci-ubuntu-apt"
+missing=()
+for package in "$@"; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) != installed ]]; then
+        missing+=("$package")
+    fi
+done
+if (( ${#missing[@]} == 0 )); then
+    exit 0
+fi
+
+install=(install -y --no-install-recommends "${missing[@]}")
+if ! sudo timeout 240 "$apt" --download-only "${install[@]}"; then
+    sudo timeout 180 "$apt" update -q
+    sudo timeout 300 "$apt" --download-only "${install[@]}"
+fi
+sudo timeout 180 "$apt" --no-download "${install[@]}"

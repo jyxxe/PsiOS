@@ -200,7 +200,14 @@ def verify_catalog_settlement(node, docker, spec, app_ids):
     app = node.perform("application.stop", target(app))
     fail_receipt("application.uninstall", target(app))
     app = node.perform("application.uninstall", target(app))
-    assert node.get(app_id)["value"]["lifecycle"] == "Uninstalled"
+    retained = {"volume_id": volume["resource_id"],
+                "data_incarnation": node.get(volume["resource_id"])["value"]["data_incarnation"]}
+    removed = node.get(app_id)
+    assert removed["reference"] == app and removed["value"]["lifecycle"] == "Uninstalled", removed
+    assert removed["value"]["data_retained"] and removed["value"]["retained_data"] == [retained], removed
+    node.stop()
+    node.start()
+    assert node.get(app_id) == removed
     assert not subprocess.check_output(docker + ["ps", "-aq", "--filter",
                                                  f"label=io.psios.application={app_id}"], text=True).strip()
     assert node.perform("volume.read", {**target(node.get(volume["resource_id"])["reference"]),
@@ -255,6 +262,8 @@ def verify_catalog_upgrade(previous, current, spec, app_ids):
         assert replay["deduplicated"] and replay["task_id"] == task, replay
         node.perform("application.stage_release", args)
         node.perform("application.uninstall", target(app))
+        removed = node.get(app["resource_id"])["value"]
+        assert removed["data_retained"] and removed["retained_data"] == [], removed
         node.stop()
         after = json.loads(subprocess.check_output(node.daemon + ["verify"], timeout=20))
         assert after["database_format"] >= 124 and not after["migration_required"], after

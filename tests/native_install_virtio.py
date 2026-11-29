@@ -281,8 +281,17 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert evidence["logical_block_bytes"] == 512 and not evidence["read_only"]
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
-    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
+    probe = ("sudo", "-n", "python3", "-B", INSTALLER, "inspect-target", "--target")
+    observed = json.loads(remote(run, *probe, evidence["path"]).stdout)
+    assert observed == {"format": 1, "status": "Observed", "target": evidence}, observed
     bad_identity = "registered NAA WWID" if bus == "ahci" else "stable printable serial"
+    invalid = remote(run, *probe, bad_evidence["path"], check=False)
+    assert invalid.returncode == 1 and bad_identity in invalid.stderr and not invalid.stdout, invalid
+    boot_disk = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, "virtio", "PSIOS-UBUNTU").stdout)
+    busy = remote(run, *probe, boot_disk["path"], check=False)
+    assert busy.returncode == 1 and not busy.stdout, busy
+    assert "Device or resource busy" in busy.stderr or "existing partition" in busy.stderr, busy.stderr
+    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
     assert bad.returncode == 1 and bad_identity in bad.stderr, bad.stderr
     remote(run, "sudo", "-n", "test", "!", "-e", BAD_OPERATION / "operation.json")
     if bus == "ahci":

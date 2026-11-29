@@ -223,6 +223,15 @@ def write_blocks(source, target, start, end):
             remaining = remaining[written:]
 
 
+def inspect_target(path):
+    with open_target(path, write=False) as fd:
+        target = read_target(fd, path, allow_loop=False)
+        require_unallocated(fd, path)
+        require(read_target(fd, path, allow_loop=False) == target,
+                "block device changed while inspecting")
+    return {"format": 1, "status": "Observed", "target": target}
+
+
 def plan(directory, args):
     require(not os.listdir(directory), "use a new empty state directory to plan an installation")
     receipt_sha256 = checked_digest(args.receipt_sha256)
@@ -359,6 +368,8 @@ def inspect(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    target = commands.add_parser("inspect-target", help="read the identity of an installation candidate")
+    target.add_argument("--target", type=Path, required=True)
     prepare = commands.add_parser("plan", help="verify the image and an empty whole disk")
     prepare.add_argument("--source-image", type=Path, required=True)
     prepare.add_argument("--receipt", type=Path, required=True)
@@ -376,13 +387,16 @@ def main():
     try:
         require(os.geteuid() == 0 and sys.platform == "linux" and platform.machine() == "x86_64",
                 "the native disk installer requires local root on Linux amd64")
-        with lock_directory(args.state_dir) as directory:
-            if args.command == "plan":
-                result = plan(directory, args)
-            elif args.command == "apply":
-                result = apply(directory, args)
-            else:
-                result = inspect(directory)
+        if args.command == "inspect-target":
+            result = inspect_target(args.target)
+        else:
+            with lock_directory(args.state_dir) as directory:
+                if args.command == "plan":
+                    result = plan(directory, args)
+                elif args.command == "apply":
+                    result = apply(directory, args)
+                else:
+                    result = inspect(directory)
         print(json.dumps(result))
         return 1 if result["status"] == "RecoveryRequired" else 0
     except (OSError, ValueError) as error:

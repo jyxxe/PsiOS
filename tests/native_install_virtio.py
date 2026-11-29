@@ -89,6 +89,39 @@ print(json.dumps(dict(
 )))
 """
 
+PROBE_GPT_CHANGE = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import inspect_gpt
+
+device, receipt = map(Path, sys.argv[2:4])
+collect = inspect_gpt.inspect_gpt
+position = 2 * 512 + 16383
+with os.fdopen(os.open(device, os.O_RDWR | os.O_NOFOLLOW), "rb+", buffering=0) as writer:
+    original = os.pread(writer.fileno(), 1, position)
+    assert len(original) == 1
+
+    def collect_and_change(*args):
+        report = collect(*args)
+        assert report["status"] == "Matched", report
+        assert os.pwrite(writer.fileno(), bytes([original[0] ^ 1]), position) == 1
+        os.fsync(writer.fileno())
+        return report
+
+    inspect_gpt.inspect_gpt = collect_and_change
+    try:
+        try:
+            inspect_gpt.inspect(device, receipt, sys.argv[4], block_device=True)
+        except ValueError as error:
+            assert str(error) == "block device GPT bytes changed during native inspection", error
+        else:
+            raise AssertionError("concurrent GPT change was accepted")
+    finally:
+        assert os.pwrite(writer.fileno(), original, position) == 1
+        os.fsync(writer.fileno())
+"""
+
 
 def remote(run, *args, **options):
     return run(shlex.join(map(str, args)), **options)
@@ -277,6 +310,8 @@ def check_installed_gpt(run, target, receipt, receipt_digest, expected):
         assert busy.returncode == 1 and "Device or resource busy" in busy.stderr and not busy.stdout, busy.stderr
     finally:
         remote(run, "sudo", "-n", "umount", mount)
+    remote(run, "sudo", "-n", "python3", "-B", "-c", PROBE_GPT_CHANGE, GUEST / "native", device,
+           receipt, receipt_digest, timeout=30)
 
 
 def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None):

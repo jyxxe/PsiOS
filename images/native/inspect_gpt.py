@@ -54,6 +54,15 @@ def inspect_gpt(disk, layout, expected):
     }
 
 
+def read_gpt_regions(fd, size):
+    sector = create.SECTOR_BYTES
+    first, last = 34 * sector, 33 * sector
+    regions = os.pread(fd, first, 0), os.pread(fd, last, size - last)
+    if len(regions[0]) != first or len(regions[1]) != last:
+        raise ValueError("incomplete block device GPT read")
+    return regions
+
+
 def inspect(image, receipt_path, expected_receipt, *, block_device=False):
     digest_field(expected_receipt, "pinned receipt")
     with create.boot_media.regular_file(receipt_path) as receipt:
@@ -68,8 +77,12 @@ def inspect(image, receipt_path, expected_receipt, *, block_device=False):
     if block_device:
         with open_target(image, write=False) as fd:
             identity = read_target(fd, image, allow_loop=False, require_writable=False)
+            layout = layout.for_source(identity["size_bytes"])
+            before = read_gpt_regions(fd, layout.disk_bytes)
             with os.fdopen(os.dup(fd), "rb") as disk:
-                report = inspect_gpt(disk, layout.for_source(identity["size_bytes"]), expected)
+                report = inspect_gpt(disk, layout, expected)
+            if read_gpt_regions(fd, layout.disk_bytes) != before:
+                raise ValueError("block device GPT bytes changed during native inspection")
             if read_target(fd, image, allow_loop=False, require_writable=False) != identity:
                 raise ValueError("block device changed during native GPT inspection")
             return {**report, "target": identity}

@@ -591,6 +591,9 @@ impl Store {
                 if ver < policy::secrets::receipts::FORMAT {
                     db.c.execute_batch(policy::secrets::receipts::SCHEMA)?;
                 }
+                if ver < chat::THREADS_FORMAT {
+                    db.c.execute_batch(chat::THREADS_SCHEMA)?;
+                }
                 policy::upgrade_tool_catalog(db, CURRENT_FORMAT)
             })?;
         }

@@ -27,13 +27,19 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 生成新盘时，用 `--state-mib` 和 `--home-mib` 分别指定两个 ext4 分区的容量。默认值和最小值分别为 192 MiB 和 64 MiB。完整 raw 镜像最多 8192 MiB，含 EFI 分区和 GPT 空间。安装回执和来宾的 `/psios-deployment.json` 均记录 `geometry_mib`。
 
+生产和隔离试启动均先核验 EFI 载荷，再由 PID 1 切换到独立的 `psios-system` tmpfs 根。该根限制为 256 MiB 和 16384 个 inode，启用 `nodev` 与 `nosuid`。容量包括 Core 归档的 128 MiB 解包额度、固定启动环境和附加验证载荷。引导随后重新核对载荷并按原 UUID 挂载状态和主目录。独立挂载的根允许受控运行时在自己的挂载命名空间内执行 Linux `pivot_root`。[原生引导验收](../tests/native_disk.py)
+
 串口账户 `psios` 和服务使用 UID 1000。登录后可运行 `psiosctl whoami`、`psiosctl node`，或用 `printf '{}' | psiosctl submit system.status --key first-status` 提交任务。需要传统系统管理时，可在生成新盘时传入 `--root-console-hash root.hash` 设置独立的本机 root 密码。默认锁定 root。启用后可用 root 在串口执行 `poweroff`。关机钩子先允许 Core 结算，随后关闭其余会话与进程，刷盘并卸载状态和主目录。运行时生成的所有者令牌位于服务账户的私有见证目录。[关机验收](../tests/native_disk.py)
+
+`psiosctl native-status` 在本机控制台从当前 Linux 启动读取诊断，无需 Core 套接字或令牌。输出包含启动 ID、内核版本、单调经过时间、部署清单摘要、清单中预期的卷 UUID，以及当前命名空间中实际挂载的状态分区和主目录。可将 `deployment_manifest_sha256` 的十六进制部分与安装回执比对。`core_socket` 记录套接字路径的观测结果。需核验 Core 是否响应时，再运行 `psiosctl whoami`。`secure_boot_required` 表示部署清单要求的固件策略。固件签名执行情况由独立的启动验收核验。[原生诊断与重启验收](../tests/native_disk.py)
 
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。
 
 第一次生产启动生成标准的 `/etc/machine-id`，由系统分区中的 root 只读文件提供。每台从同一未启动盘部署的节点在各自启动时生成 ID。之后重启沿用原值，停机升级保留它。早期镜像首次运行新引导时会补建文件。已存在的 ID 必须是非全零的 32 个小写十六进制字符。启动遇到格式、类型或所有者不符时，记录 `machine-identity` 阶段并进入原有救援流程。
 
 正常部署挂载并核验状态卷以后，如早期启动检查失败，会在 `/var/lib/.psios-boot-failure` 保存最近一次失败的启动 ID 和阶段。文件为 root 专用，修复后成功启动仍保留记录。停机时，持有可信磁盘副本的操作者也可只读查看状态分区根目录下的 `/.psios-boot-failure`。状态卷核验前的故障和隔离试启动故障由串口报告。
+
+核验状态卷后，生产引导在 `/var/lib/.psios-boot-logs` 保存本次和上一次完成采集的内核启动日志。每份含 Linux 启动 ID、启动阶段和至多 64 KiB 的内核记录。root 可在本机控制台查看 `current` 和 `previous`，停机后也可从可信的状态卷副本只读查看。采集失败由串口报告，本机管理继续按原有启动检查进行。[失败启动、权限与 Core 暂停验收](../tests/native_disk.py)
 
 原生部署的 `/usr/lib/os-release` 由引导载荷校验，提供 `ID=psios`、`IMAGE_ID=psios-native` 及 `BUILD_ID`。构建 ID 由部署清单在加入 `build_id` 与 `/usr/lib/os-release` 文件摘要前按排序的紧凑 JSON 字节计算 SHA-256。新盘的 `/etc/os-release` 链接到该文件，停机升级后的生产启动会将旧版原样的出厂文件迁移为同一链接。管理员提供的 `/etc/os-release` 继续作为本地覆盖。分阶段升级分别核对试启动和正式候选的构建 ID 及发行标识文件，再比较两份镜像的共同输入。[原生启动验收](../tests/native_disk.py) · [分阶段升级验收](../tests/native_staged_update.py)
 
@@ -49,6 +55,15 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 每次开机在 `/tmp` 创建独立的 tmpfs，最多使用 32 MiB 数据空间和 4096 个 inode。普通账户可以创建临时文件，目录的 sticky bit 保护其他账户的条目，挂载启用 `nodev` 与 `nosuid`。达到任一上限时，内核拒绝继续分配。重启后临时文件消失。可将需要保留的用户文件放在持久主目录。
 
+## 测量开发盘资源开销
+
+从仓库根目录运行 `tests/native_footprint.py`，用已核验的归档在离线 OVMF 来宾安装并复用同一份磁盘。每次通过串口登录，核对运行清单并提交真实的 `system.status` 任务。输出 JSON 保存首次启动和若干次正常重启的样本，包括认证可用时间、Core 的 RSS 和高水位、来宾可用内存、镜像的逻辑大小和宿主实际分配量。计时包含虚拟机启动和自动化串口往返。比较候选时使用同一台测量主机、CPU 加速模式、固件和存储，保留原始样本。发行预算和硬件验收由 ADR-01 单独登记。[测量程序](../tests/native_footprint.py) · [基底实验要求](v1/adr/ADR-001.md#5-选择证据与实验)
+
+```sh
+python3 -B tests/native_footprint.py --archive "$PORTABLE_CORE" \
+  --archive-sha256 "$VERIFIED_CORE_SHA256" --kernel-iso "$KERNEL_ISO" > native-footprint.json
+```
+
 ## Core 资源限额
 
 生成新盘时，可同时传入以下三个参数，让内核强制限制守护进程及其子进程。
@@ -60,6 +75,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 此配置给 `psiosd` 分配一个专用 cgroup v2。500 millicores 对应每 100 毫秒最多 50 毫秒的 CPU 时间。内核执行内存硬上限、零 swap 和线程数上限。PID 1、负责重启服务的进程及串口会话位于该 cgroup 之外。只有 root 可以修改控制值。启用此配置后，启动会先检查控制器与写入后的配置，缺少控制器时在挂载持久分区前停机。Core 遭遇 OOM 或退出后，监督进程清理上一实例残留的进程，复核内核限额并重新启动服务。[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
 构建回执格式 6 与启动清单记录 `core_limits`。停机升级沿用可信回执中的限额及原节点身份。来宾可以经独立授权运行 `node.pressure`，核对同一 cgroup 的限额、节流、OOM 和 PID 事件。[资源压力接口](core-runtime.md#linux-资源压力与守护进程-cgroup) · [内核限额与升级验收](../tests/native_core_limits.py)
+
+受限 Core 进程异常退出时，监督进程在状态卷记录 `/var/lib/.psios-core-last-exit`。root 可以看到启动 ID、`wait` 退出状态及进程启动前与退出后观察到的 `oom_group_kill` 计数。内核未提供该计数时记录 `null`。记录只保留最近一次不同的退出证据，正常关机及停机升级保留原记录。[真实 OOM 与进程退出验收](../tests/native_core_limits.py)
 
 运行中的 Core 遇到内核拒绝分配连接线程或文件描述符时，关闭受影响的连接，原工作线程继续处理已准入的任务。容量释放后，同一守护进程恢复接收。启动阶段先创建全部必要线程，再开放任务派发。线程容量不足会返回可诊断错误，串口仍可用于维护。[文件描述符耗尽验收](../tests/test_server_capacity.py)
 
@@ -108,7 +125,15 @@ SLAAC 使用格式 10 的构建回执。工厂镜像核验和隔离试启动更�
 
 制作新盘时可在已有的 DHCP、静态网络或 SLAAC 配置上加入 `--ssh-authorized-key operator.pub`。文件使用标准 OpenSSH Ed25519 公钥格式。控制台在 TCP 22 监听，只允许 `psios` 用户用该公钥登录。root、密码认证和转发均关闭。SLAAC 的格式 10 回执可同时记录 SSH 配置。串口账户仍使用各自的本机配置。
 
-首次正式引导生成并刷盘保存本部署的 Ed25519 主机密钥。可通过可信串口运行 `ssh-keygen -lf /run/psios-ssh/host-key.pub` 核对首次连接显示的指纹。复制尚未启动的新盘时，每份副本在自己的首次正式引导生成主机密钥。重启和停机升级保留原主机密钥与授权公钥。隔离试启动不运行 SSH。查看 SSH 启动错误可使用本地串口。[真实 SSH 验收](../tests/native_ssh_console.py)
+首次正式引导生成并刷盘保存本部署的 Ed25519 主机密钥。可通过可信串口运行 `ssh-keygen -lf /run/psios-ssh/host-key.pub` 核对首次连接显示的指纹。复制尚未启动的新盘时，每份副本在自己的首次正式引导生成主机密钥。重启和停机升级保留原主机密钥与授权公钥。隔离试启动不运行 SSH。查看 SSH 启动错误可使用本地串口。
+
+可从本机 root 控制台更换 SSH 登录公钥。先用 `sha256sum /etc/psios/ssh-authorized-key` 核对当前文件的摘要，再将该值用于下例。新文件接受一行 OpenSSH Ed25519 公钥，去掉末尾注释并保留换行。
+
+```sh
+sh /psios-ssh rotate-authorized-key "$EXPECTED_SHA256" < operator.pub
+```
+
+命令核对当前摘要后原子替换公钥并刷盘。后续 SSH 登录采用新公钥，已建立的会话和主机密钥继续使用。可从同一本机控制台读取当前公钥摘要，以核实断电或异常退出后的结果。停机升级会检查并保留当前公钥。[真实 SSH 验收](../tests/native_ssh_console.py)
 
 ## 核对安装与运行的制品
 
@@ -127,14 +152,20 @@ sha256sum boot.efi
 
 将结果与回执的 `efi_application_sha256` 比对。启动后普通账户可运行 `sha256sum /psios-deployment.json` 与回执的 `deployment_manifest_sha256` 比对。该清单列出 Core 源码修订及归档摘要、内核 ISO 及其内核与初始内存盘的输入摘要、两个文件系统 UUID 和 PsiOS 加入启动环境的文件摘要。回执另含组装后的完整 initramfs 摘要。PID 1 在挂载可写分区前核对清单和这些文件，发现不一致时给出 `deployment-payload` 停机阶段。外部回执供操作者比对。
 
+清单的 `embedded_apks` 记录从已固定的 Linux 输入介质中额外抽取的时区数据和按配置选入的 OpenSSH 或 dhcpcd。构建器先核对各 APK 的 SHA-256，再读取文件。每条记录附有源包声明的许可证、aports 修订和上游地址。基础内核与初始内存盘仍由输入介质清单绑定，发布许可清单和首批正式平台由 ADR-01 跟踪。[输入清单](../images/rescue/base.json) · [真实输入重建验收](../tests/native_boot_reproducibility.py)
+
 ## 安装到空白块设备
 
 在 Linux amd64 上用本机 root 运行归档中的 `native/install.py`。准备尚未启动的新盘镜像、构建回执以及来自可信构建的回执 SHA-256。目标可为空白 Virtio 整盘、本地 PCIe NVMe 命名空间或固定 SATA AHCI 整盘，逻辑扇区为 512 字节。Virtio 使用唯一序列号。NVMe 计划还固定命名空间 ID 和 WWID。SATA AHCI 要求 ATA 序列号和注册的 NAA WWID，并检查同类已枚举磁盘的身份唯一性。三种设备的计划均固定内核设备代次与拓扑，并在写入前复核。安装记录目录须位于另一个受保护的本机持久文件系统，支持 ext4、XFS 和 Btrfs。由 root 所有，权限为 `0700`。安装器会检查并同步上级目录。[隔离来宾安装与重启验收](../tests/native_install_virtio.py)
 
+计划前可用 `inspect-target` 读取内核确认的目标设备身份与几何。检查持有只读排他描述符，并拒绝已有分区或活动设备关系。核对 `Observed` 回执中的目标后，可在 `plan` 中提供同一份回执的 `target_digest`。设备路径复用或重启造成身份变化时，安装器拒绝创建计划。计划仍会核对整盘空白与工厂回执。
+
 ```sh
+sudo python3 native/install.py inspect-target --target "$TARGET_DISK"
 sudo install -d -m 0700 "$INSTALL_STATE"
 sudo python3 native/install.py plan --source-image node.raw --receipt node-build.json \
-  --receipt-sha256 "$VERIFIED_RECEIPT_SHA256" --target "$TARGET_DISK" --state-dir "$INSTALL_STATE"
+  --receipt-sha256 "$VERIFIED_RECEIPT_SHA256" --target "$TARGET_DISK" \
+  --target-digest "$OBSERVED_TARGET_SHA256" --state-dir "$INSTALL_STATE"
 sudo python3 native/install.py apply --plan-digest "$APPROVED_PLAN_SHA256" --state-dir "$INSTALL_STATE"
 sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 ```
@@ -156,13 +187,15 @@ sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 --efi-stub /usr/lib/systemd/boot/efi/linuxx64.efi.stub --efi-stub-sha256 "$VERIFIED_STUB_SHA256"
 ```
 
-构建器将内核、initramfs、内置命令行和部署清单组装进同一个 UKI，并在发布前核验签名。`secure_boot` 回执字段记录证书 DER 和 EFI stub 的 SHA-256，可用 `sbverify --cert signing.pem boot.efi` 检查 EFI 制品。升级已签名的开发盘须提供相同证书，并同时核对旧 EFI 摘要和签名。升级保留原盘和节点身份。[systemd-stub 255](https://www.freedesktop.org/software/systemd/man/255/systemd-stub.html) · [Secure Boot 和升级验收](../tests/native_secure_boot.py)
+构建器将内核、initramfs、内置命令行和部署清单组装进同一个 UKI，并在发布前核验签名。`secure_boot` 回执字段记录证书 DER 和 EFI stub 的 SHA-256，可用 `sbverify --cert signing.pem boot.efi` 检查 EFI 制品。新建签名盘、签名试启动盘和签名升级盘均在挂载持久状态前检查固件验签状态。若 Secure Boot 未启用或固件处于 Setup Mode，早期启动会报告失败阶段并关机。构建回执和空白块设备安装计划记录 `secure_boot_enforcement_required`。升级已签名的开发盘须提供相同证书，并同时核对旧 EFI 摘要和签名。升级保留原盘和节点身份。[systemd-stub 255](https://www.freedesktop.org/software/systemd/man/255/systemd-stub.html) · [Secure Boot 和升级验收](../tests/native_secure_boot.py)
 
 当前验收环境为使用自建登记证书的 amd64 OVMF。需要在相同固件信任配置下核验时，可使用签名的独立只读救援光盘。真实硬件固件、证书轮替和 TPM 解锁仍需对应的产品验收。[签名救援](offline-rescue.md#在-secure-boot-下核验)
 
 ## 持久性与救援
 
 同一原生 GPT 镜像可在 OVMF 的 virtio-blk、PCIe NVMe 和 SATA AHCI 磁盘上引导，验收使用 512 字节逻辑扇区。启动核对初始枚举中这些设备的文件系统 UUID 及分区布局。发现重复身份或状态与主目录分属两个盘时，在挂载前停机。实机固件和控制器仍待验收。[混合磁盘验收](../tests/native_storage.py)
+
+新制品的部署清单和构建回执记录 `boot_gpt`，包括磁盘 GUID 及 GPT 分区条目的 SHA-256。系统在挂载持久分区前分别核对磁盘开头和末尾的 GPT 副本。安装到较大磁盘时允许备份 GPT 随磁盘末尾迁移，磁盘 GUID 与分区条目须保留。隔离试启动使用自己的磁盘 GUID，并核对与候选部署一致的分区条目。停机升级核对已含 GPT 证据的来源回执。旧回执可按原有流程升级，新制品记录核验过的 GPT 身份。检测到不符时在串口报告 `deployment-gpt`，可用独立救援介质检查原盘。[GPT 停机验收](../tests/native_storage.py)
 
 首次启动核对部署记录，在私有暂存目录创建并核验 Core 状态与见证，再逐个发布两个目录。在准备期间断电，可重新准备未发布的权威。发布开始后断电，启动会核验并继续安装原节点的状态与见证。初始化完成标记持久落盘后才开启本机管理。已有节点丢失状态时，启动检查会报错并保留原见证供救援。启动检查失败时，串口会指明失败阶段，系统关闭已经挂载的持久分区后停机。保留原盘，使用同版本救援归档检查 `--partition 2 --state /psios --uid 1000`。强制断电产生的待重放日志可用有容量限制的临时覆盖层检查。[首次启动断电验收](../tests/native_enrollment.py) · [离线救援](offline-rescue.md)
 

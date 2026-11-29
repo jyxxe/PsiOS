@@ -1,6 +1,7 @@
 """Capture and restore a real stopped native disk with the original Core facts."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -85,12 +86,22 @@ def exercise(args, work):
     assert refused.returncode == 1 and "filesystem must be clean" in refused.stderr, refused.stderr
     assert not dirty_output.exists() and sha(restored) == dirty and sha(disk) == original
 
+    unavailable = work / "missing-recovery-tool"
+    empty_path = work / "empty-path"
+    empty_path.mkdir()
+    refused = subprocess.run([*backup, "capture", work / "unopened.raw", unavailable, *capture[-4:],
+                              "--replay-journals"], env={**os.environ, "PATH": str(empty_path)},
+                             capture_output=True, text=True, timeout=30)
+    assert refused.returncode == 1 and "utility is unavailable: e2fsck" in refused.stderr, refused.stderr
+    assert not unavailable.exists()
+
     recovered_bundle = work / "journal-recovered"
     clean = work / "journal-restored.raw"
     recovery = json.loads(subprocess.check_output(
         [*backup, "capture", restored, recovered_bundle, *capture[-4:], "--replay-journals"], timeout=210))
     assert recovery["format"] == 2 and recovery["journal_recovery"]["source_image_sha256"] == dirty
     assert 3 in recovery["journal_recovery"]["replayed_partitions"], recovery
+    assert recovery["journal_recovery"]["e2fsck_sha256"] == sha(Path(shutil.which("e2fsck")).resolve())
     assert recovery["image_sha256"] != dirty and sha(restored) == dirty
     recovery_pin = recovery["backup_sha256"]
     assert recovery_pin == sha(recovered_bundle / "backup.json")

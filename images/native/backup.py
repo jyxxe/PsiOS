@@ -27,7 +27,7 @@ def sync_image(disk):
         os.fsync(file.fileno())
 
 
-def verify_disk(work, disk, build, layout, *, replay_journals=False):
+def verify_disk(work, disk, build, layout, *, replay_journals=False, tools=None):
     table = create.validate_layout(work, disk, layout)
     observed = create.boot_gpt_evidence(disk, layout, table)
     require(build.get("boot_gpt", observed) == observed, "backup GPT identity differs from the build record")
@@ -37,7 +37,7 @@ def verify_disk(work, disk, build, layout, *, replay_journals=False):
         expected = build[f"{name}_uuid"]
         require(uuid.UUID(expected).int != 0, f"backup {name} UUID must be nonzero")
         partition, replayed = create.check_filesystem(work, disk, index, expected, layout,
-                                                     allow_replay=replay_journals)
+                                                     allow_replay=replay_journals, tools=tools)
         try:
             if name == "state":
                 marker = create.read_root_file(work, partition, "/deployment-uuid", 64, "0444")
@@ -63,12 +63,17 @@ def capture(args):
             create.boot_media.pinned_copy(args.receipt, receipt, receipt_hash, RECEIPT_LIMIT)
             receipt.chmod(0o600)
             build, layout, _ = create.read_receipt(receipt)
+            tools = None
+            if args.replay_journals:
+                tools = create.boot_media.BootTools()
+                tools.command(["e2fsck"], None)
             with create.boot_media.regular_file(args.image) as original:
                 before = os.fstat(original.fileno())
                 layout = layout.for_source(before.st_size)
                 image = bundle / IMAGE
                 original_digest = create.copy_stopped_disk(image, original.fileno(), layout.disk_bytes)
-                boot_gpt, recovered = verify_disk(work, image, build, layout, replay_journals=args.replay_journals)
+                boot_gpt, recovered = verify_disk(work, image, build, layout, replay_journals=args.replay_journals,
+                                                 tools=tools)
                 sync_image(image)
                 with create.boot_media.regular_file(receipt) as meta:
                     os.fsync(meta.fileno())
@@ -79,12 +84,16 @@ def capture(args):
                 if recovered:
                     repaired_digest = create.sha256(image)
                     require(repaired_digest != original_digest, "journal recovery did not produce a new disk digest")
+                    executable = tools.receipt()["executable_sha256"]["e2fsck"]
                     manifest.update(format=2, image_sha256=repaired_digest, journal_recovery={
                         "source_image_sha256": original_digest, "replayed_partitions": recovered,
+                        "e2fsck_sha256": executable,
                     })
                 manifest_sha = write_receipt(bundle, MANIFEST, manifest)
                 require_unchanged(args.image, original, identity(before), original_digest, "backup source disk")
                 open_cold_raw(original)
+                if tools is not None:
+                    tools.receipt()
                 publish_bundle(bundle, parent_fd, output.name)
     return {"status": "Captured", "backup_sha256": manifest_sha, **manifest}
 
@@ -108,11 +117,14 @@ def backup_manifest(path, expected):
     digest_field(contents["build_receipt_sha256"], "backup build receipt")
     if contents["format"] == 2:
         recovery = contents["journal_recovery"]
-        require(isinstance(recovery, dict) and set(recovery) == {"source_image_sha256", "replayed_partitions"}
+        require(isinstance(recovery, dict) and set(recovery) == {
+            "source_image_sha256", "replayed_partitions", "e2fsck_sha256",
+        }
                 and recovery["replayed_partitions"] in ([2], [3], [2, 3])
                 and all(type(number) is int for number in recovery["replayed_partitions"]),
                 "invalid native backup journal recovery evidence")
         original = digest_field(recovery["source_image_sha256"], "pre-recovery backup source")
+        digest_field(recovery["e2fsck_sha256"], "journal recovery executable")
         require(original != contents["image_sha256"], "invalid identical source and recovered backup digests")
     return contents
 

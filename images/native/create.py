@@ -922,7 +922,7 @@ def filesystem_superblock(superblock, expected_uuid):
     return state, bool(incompat & 4 or ro_compat & 0x10000)
 
 
-def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=True):
+def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=True, tools=None):
     partition = layout.partitions[index]
     start, size, _ = partition
     fs = work / f"previous-partition-{index + 1}.ext4"
@@ -934,7 +934,8 @@ def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=T
     if not allow_replay and (state, pending) != (1, False):
         raise ValueError(f"partition {index + 1} filesystem must be clean")
     if pending and (state & ~1) == 0:
-        replay = subprocess.run(["e2fsck", "-p", "-E", "journal_only", fs], stdin=subprocess.DEVNULL,
+        command = boot_media.tool_command(["e2fsck", "-p", "-E", "journal_only", fs], tools)
+        replay = subprocess.run(command, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, timeout=90, preexec_fn=file_limit(size * MIB))
         if replay.returncode not in (0, 1):
             raise ValueError(f"could not replay partition {index + 1} ext4 journal")
@@ -943,7 +944,7 @@ def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=T
         still_pending = pending
     if state != 1 or still_pending:
         raise ValueError(f"partition {index + 1} requires filesystem repair before upgrade")
-    boot_media.run(work, ["e2fsck", "-f", "-n", fs])
+    boot_media.run(work, ["e2fsck", "-f", "-n", fs], tools=tools)
     if pending:
         write_partition(disk, partition, fs, replace=True)
     return fs, pending

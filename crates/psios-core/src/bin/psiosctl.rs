@@ -907,7 +907,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| cfg.witness_dir.join("owner.token"));
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(token_file)?;
     let m = f.metadata()?;
     if !m.is_file() || m.mode() & 0o077 != 0 || m.len() > 128 {

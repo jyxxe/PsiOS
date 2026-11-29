@@ -35,6 +35,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 `secure_boot_required` 表示部署清单是否要求在启动时强制检查 Secure Boot。PID 1 在受保护的 `/run` 发布与本次 Linux 启动 ID 和部署清单绑定的本地记录。`secure_boot_observation` 仅在通过早期强制检查且记录匹配时返回 `Enforced`。未执行这项检查的镜像报告 `Unmeasured`，包括仅签名的开发盘。记录缺失报告 `Unavailable`，记录损坏或不匹配报告 `Invalid`。该字段供本机诊断使用。[签名分阶段升级验收](../tests/native_signed_staged_update.py)
 
+状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
+
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。
 
 第一次生产启动生成标准的 `/etc/machine-id`，由系统分区中的 root 只读文件提供。每台从同一未启动盘部署的节点在各自启动时生成 ID。之后重启沿用原值，停机升级保留它。早期镜像首次运行新引导时会补建文件。已存在的 ID 必须是非全零的 32 个小写十六进制字符。启动遇到格式、类型或所有者不符时，记录 `machine-identity` 阶段并进入原有救援流程。
@@ -172,7 +174,7 @@ sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 
 安装器在操作记录目录所在的文件系统暂存工厂盘。复制时按完整逻辑内容核对固定的 SHA-256，全零的 1 MiB 区段可在临时普通文件中保留为空洞。记录目录还需要容纳分区检查用的暂存文件。[安装源校验](../images/native/install_source.py) · [安装验收](../tests/native_install.py)
 
-默认按工厂镜像的精确容量安装。为较大的空白目标规划时可加 `--allow-larger-target`，上限为 2 TiB，要求 `sfdisk` 支持 `--relocate gpt-bak-std`。安装器保留分区大小、内容与身份，把备份 GPT 移到目标盘末尾，并将余量留为未分配空间。主表和备份表各自通过校验和核验后才可批准安装。批准内容包含 `deployment_image`，记录实际容量、备份表偏移和安装后整盘 SHA-256。空白检查与回读覆盖目标盘的全部字节。[较大 NVMe 来宾验收](../tests/native_install_virtio.py)
+默认按工厂镜像的精确容量安装。安装器核对构建回执后，先检查目标容量，再读取工厂镜像。为较大的空白目标规划时可加 `--allow-larger-target`，上限为 2 TiB，要求 `sfdisk` 支持 `--relocate gpt-bak-std`。安装器保留分区大小、内容与身份，把备份 GPT 移到目标盘末尾，并将余量留为未分配空间。主表和备份表各自通过校验和核验后才可批准安装。批准内容包含 `deployment_image`，记录实际容量、备份表偏移和安装后整盘 SHA-256。空白检查与回读覆盖目标盘的全部字节。[较大 NVMe 来宾验收](../tests/native_install_virtio.py)
 
 操作者从 Plan 核对目标序列号、设备代次、分区和来源摘要，再将该份计划的 `plan_digest` 用于批准。执行会排他打开同一整盘，重新核对身份和空白字节，在首次写入前刷盘保存 `WriteIssued`。各分区内容刷盘后才写入两份 GPT。设备完成刷盘并全盘回读匹配后，回执进入 `Verified`。成功回执可重复读取。执行中断后，同次宿主启动内可用 `inspect` 对原目标核实完全写入的结果。部分写入或目标身份变化保持 `RecoveryRequired`，原计划停止派发。开发验收可通过 `--allow-loop` 选用专用 loop 测试盘。[Linux 块设备排他打开](https://man7.org/linux/man-pages/man2/open.2.html)
 

@@ -165,6 +165,9 @@ class ClusterJoinChallenges(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_JOIN_PREVIOUS_BIN_DIR"), "requires genuine format-153 binaries")
     def test_earlier_pending_and_consumed_challenges_survive_the_cancellation_upgrade(self):
+        from cluster_profile_upgrade import current_format
+
+        expected_format = current_format(self.controller.binaries, 154)
         previous = Node(os.environ["PSIOS_TEST_JOIN_PREVIOUS_BIN_DIR"])
         self.addCleanup(previous.close)
         old_daemon = previous.daemon.copy()
@@ -194,7 +197,7 @@ class ClusterJoinChallenges(unittest.TestCase):
         previous.stop()
         after = json.loads(subprocess.check_output(verify, timeout=20))
         self.assertEqual((after["node_id"], after["database_format"], after["migration_required"]),
-                         (node_id, 154, False))
+                         (node_id, expected_format, False))
         witness = (previous.witness / "head").read_bytes()
         refused = subprocess.run([*old_daemon, "serve"], capture_output=True, timeout=10)
         self.assertNotEqual(refused.returncode, 0)

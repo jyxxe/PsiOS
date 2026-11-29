@@ -223,7 +223,7 @@ class ClusterNodeProfile(unittest.TestCase):
     @unittest.skipUnless(os.getenv("PSIOS_TEST_PREVIOUS_CLUSTER_PROFILE_BIN_DIR"),
                          "requires exact format 160 Core binaries")
     def test_upgraded_member_keeps_the_old_digest_and_retains_new_signatures(self):
-        from cluster_profile_upgrade import upgrade
+        from cluster_profile_upgrade import current_format, upgrade
 
         previous = os.environ["PSIOS_TEST_PREVIOUS_CLUSTER_PROFILE_BIN_DIR"]
         controller, controller_key = self.node(previous)
@@ -245,7 +245,7 @@ class ClusterNodeProfile(unittest.TestCase):
         request = dict(original, member=member["reference"])
         recorded = controller.call(record, request)
         current = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug"))
-        upgrade(controller, current, previous_format=160, next_format=161)
+        upgrade(controller, current, previous_format=160, next_format=current_format(current, 161))
         self.assertEqual(controller.call(record, request), recorded)
         self.denied(controller, export, {"member": recorded["reference"]}, "UnsupportedCapability")
         fresh = observation()

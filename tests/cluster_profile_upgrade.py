@@ -14,6 +14,19 @@ def verify(node):
     return json.loads(result)
 
 
+def current_format(binaries, minimum):
+    node = Node(binaries)
+    try:
+        node.stop()
+        observed = verify(node)
+        version = observed["database_format"]
+        assert type(version) is int and version >= minimum, observed
+        assert (observed["witness"], observed["migration_required"]) == ("Confirmed", False), observed
+        return version
+    finally:
+        node.close()
+
+
 def upgrade(node, binaries, previous_format=159, next_format=160):
     old_daemon = node.daemon.copy()
     identity = node.call("Node.Get", {})["reference"]["resource_id"]

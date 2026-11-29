@@ -91,6 +91,9 @@ class ClusterJoinChallenges(unittest.TestCase):
         peer, controller = self.peer, self.controller
         peer_token = peer.witness / "owner.token"
         controller_token = controller.witness / "owner.token"
+        local = controller.cli(controller_token, "node-credential", "rotate")
+        self.assertEqual(local["node_id"], controller.call("Node.Get", {})["reference"]["resource_id"])
+        self.assertEqual(local["generation"], 1)
         credential = peer.cli(peer_token, "node-credential", "get")
         self.assertEqual(credential, self.pin)
         peer_file = controller.base / "peer.json"

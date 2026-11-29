@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use psios_api::{
-    Client, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential, OciImageCaptureRequest,
-    OciPublisherSignature, ResourceRef, SessionModel, SignedNodeJoinProof, StatusProvider,
-    TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
+    Client, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential, NodeJoinChallengeInput,
+    OciImageCaptureRequest, OciPublisherSignature, ResourceRef, SessionModel, SignedNodeJoinProof,
+    StatusProvider, TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -1035,38 +1035,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Node => c.call("Node.Get", json!({}))?,
         Cmd::NodeCredential { command } => match command {
-            NodeCredentialCommand::Get => c.call("Node.Credential.Get", json!({}))?,
-            NodeCredentialCommand::Rotate { revision } => c.call(
-                "Node.Credential.Rotate",
-                json!({"expected_version":revision}),
-            )?,
-            NodeCredentialCommand::Revoke { revision } => c.call(
-                "Node.Credential.Revoke",
-                json!({"expected_version":revision}),
-            )?,
+            NodeCredentialCommand::Get => serde_json::to_value(c.node_credential()?)?,
+            NodeCredentialCommand::Rotate { revision } => {
+                serde_json::to_value(c.rotate_node_credential(revision.as_deref())?)?
+            }
+            NodeCredentialCommand::Revoke { revision } => {
+                serde_json::to_value(c.revoke_node_credential(&revision)?)?
+            }
             NodeCredentialCommand::Prove { file } => {
-                let challenge = input(&file)?;
-                c.call(
-                    "Node.Credential.Prove",
-                    json!({
-                        "credential":challenge["credential"],
-                        "audience":challenge["audience"],
-                        "challenge":challenge["challenge"]
-                    }),
-                )?
+                let challenge: NodeJoinChallengeInput = serde_json::from_value(input(&file)?)?;
+                serde_json::to_value(c.prove_node_credential(&challenge)?)?
             }
         },
-        Cmd::ClusterJoinChallenge { command } => match command {
+        Cmd::ClusterJoinChallenge { command } => serde_json::to_value(match command {
             JoinChallengeCommand::Prepare { file, ttl_seconds } => {
                 let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
-                c.call(
-                    "Cluster.JoinChallenge.Prepare",
-                    json!({"credential":credential,"ttl_seconds":ttl_seconds}),
-                )?
+                c.prepare_node_join_challenge(&credential, ttl_seconds)?
             }
-            JoinChallengeCommand::Get { id } => {
-                c.call("Cluster.JoinChallenge.Get", json!({"id":id}))?
-            }
+            JoinChallengeCommand::Get { id } => c.node_join_challenge(&id)?,
             JoinChallengeCommand::Confirm { challenge, proof } => {
                 if challenge == "-" && proof == "-" {
                     return Err("challenge and proof cannot both read standard input".into());
@@ -1074,20 +1060,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let challenge: ResourceRef =
                     serde_json::from_value(input(&challenge)?["reference"].clone())?;
                 let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
-                c.call(
-                    "Cluster.JoinChallenge.Confirm",
-                    json!({"challenge":challenge,"signed":signed}),
-                )?
+                c.confirm_node_join_challenge(&challenge, &signed)?
             }
             JoinChallengeCommand::Cancel { file } => {
                 let challenge: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
-                c.call(
-                    "Cluster.JoinChallenge.Cancel",
-                    json!({"challenge":challenge}),
-                )?
+                c.cancel_node_join_challenge(&challenge)?
             }
-        },
+        })?,
         Cmd::BlockDevice { id } => c.block_device(&id)?,
         Cmd::BlockDeviceRetire { id, revision } => c.retire_block_device(&id, &revision)?,
         Cmd::NodeWorkAdmission => serde_json::to_value(c.node_work_admission()?)?,

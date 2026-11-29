@@ -1,7 +1,8 @@
-use crate::{ApiError, ApiResult, ResourceRef, canonical};
+use crate::{ApiError, ApiResult, Client, ResourceRef, canonical, invalid};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 pub const NODE_JOIN_PROOF_DOMAIN: &str = "psios/node-join-proof/1";
 
@@ -38,6 +39,121 @@ pub struct SignedNodeJoinProof {
     pub reference: ResourceRef,
     pub proof: NodeJoinProof,
     pub signature: String,
+}
+
+/// The fields a peer signs after receiving a controller's challenge.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NodeJoinChallengeInput {
+    pub credential: ResourceRef,
+    pub audience: String,
+    pub challenge: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NodeJoinChallengeState {
+    Pending,
+    Expired,
+    Consumed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NodeJoinConfirmation {
+    pub challenge_ref: ResourceRef,
+    pub proof_digest: String,
+    pub confirmed_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NodeJoinCancellation {
+    pub challenge_ref: ResourceRef,
+    pub cancelled_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NodeJoinChallenge {
+    pub reference: ResourceRef,
+    pub lifecycle: NodeJoinChallengeState,
+    pub peer_node_id: String,
+    #[serde(flatten)]
+    pub signing_request: NodeJoinChallengeInput,
+    pub expires_at: String,
+    pub confirmation: Option<NodeJoinConfirmation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation: Option<NodeJoinCancellation>,
+}
+
+impl Client {
+    pub fn node_credential(&self) -> ApiResult<NodeCredential> {
+        serde_json::from_value(self.call("Node.Credential.Get", json!({}))?)
+            .map_err(|_| invalid("invalid Node credential response"))
+    }
+
+    /// Use no revision for initial enrollment and the exact current revision for rotation.
+    pub fn rotate_node_credential(&self, revision: Option<&str>) -> ApiResult<NodeCredential> {
+        serde_json::from_value(self.call(
+            "Node.Credential.Rotate",
+            json!({"expected_version":revision}),
+        )?)
+        .map_err(|_| invalid("invalid Node credential response"))
+    }
+
+    pub fn revoke_node_credential(&self, revision: &str) -> ApiResult<NodeCredential> {
+        serde_json::from_value(self.call(
+            "Node.Credential.Revoke",
+            json!({"expected_version":revision}),
+        )?)
+        .map_err(|_| invalid("invalid Node credential response"))
+    }
+
+    pub fn prove_node_credential(
+        &self,
+        challenge: &NodeJoinChallengeInput,
+    ) -> ApiResult<SignedNodeJoinProof> {
+        serde_json::from_value(self.call_params("Node.Credential.Prove", challenge)?)
+            .map_err(|_| invalid("invalid signed Node proof response"))
+    }
+
+    /// Issue a challenge for the active public credential obtained through a trusted channel.
+    pub fn prepare_node_join_challenge(
+        &self,
+        credential: &NodeCredential,
+        ttl_seconds: u32,
+    ) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Prepare",
+            json!({"credential":credential,"ttl_seconds":ttl_seconds}),
+        )?)
+        .map_err(|_| invalid("invalid Node join challenge response"))
+    }
+
+    pub fn node_join_challenge(&self, id: &str) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call("Cluster.JoinChallenge.Get", json!({"id":id}))?)
+            .map_err(|_| invalid("invalid Node join challenge response"))
+    }
+
+    pub fn confirm_node_join_challenge(
+        &self,
+        challenge: &ResourceRef,
+        signed: &SignedNodeJoinProof,
+    ) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Confirm",
+            json!({"challenge":challenge,"signed":signed}),
+        )?)
+        .map_err(|_| invalid("invalid Node join confirmation response"))
+    }
+
+    pub fn cancel_node_join_challenge(
+        &self,
+        challenge: &ResourceRef,
+    ) -> ApiResult<NodeJoinChallenge> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.Cancel",
+            json!({"challenge":challenge}),
+        )?)
+        .map_err(|_| invalid("invalid Node join cancellation response"))
+    }
 }
 
 pub fn valid_node_join_challenge(challenge: &str) -> bool {

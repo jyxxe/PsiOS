@@ -1,5 +1,6 @@
 """Verify native disk identity on virtio, PCIe NVMe, and SATA AHCI storage."""
 import argparse
+import binascii
 import hashlib
 import json
 from pathlib import Path
@@ -33,6 +34,37 @@ def check_gpt_report(args, image, receipt, expected):
     return command
 
 
+def check_disagreeing_gpt_geometry(work, installed, command):
+    from create import ESP, GPT_HEADER, MIB, SECTOR_BYTES
+
+    image = work / "split-gpt-geometry.raw"
+    subprocess.run(["cp", "--sparse=always", installed, image], check=True)
+    with image.open("r+b") as disk:
+        disk.seek(-SECTOR_BYTES, 2)
+        header = bytearray(disk.read(SECTOR_BYTES))
+        fields = list(GPT_HEADER.unpack_from(header))
+        first, size = fields[7], fields[2]
+        last_allowed = ESP[0] * MIB // SECTOR_BYTES
+        different = first + 1 if first < last_allowed else first - 1
+        assert 34 <= different <= last_allowed and different != first
+        fields[7], fields[3] = different, 0
+        GPT_HEADER.pack_into(header, 0, *fields)
+        fields[3] = binascii.crc32(header[:size])
+        GPT_HEADER.pack_into(header, 0, *fields)
+        disk.seek(-SECTOR_BYTES, 2)
+        disk.write(header)
+    before = sha(image)
+    result = subprocess.run([*command[:2], image, *command[3:]], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report["status"] == "RecoveryRequired" and report["protective_mbr"] == "Valid", report
+    assert report["primary"]["status"] == report["backup"]["status"] == "Matched", report
+    assert report["primary"]["first_usable_lba"] == first, report
+    assert report["backup"]["first_usable_lba"] == different, report
+    assert sha(image) == before
+    image.unlink()
+
+
 def check_changed_gpt(args, work, installed, receipt_path):
     sys.path.insert(0, str(args.installer.resolve().parent))
     from activation_storage import BootStorage
@@ -45,6 +77,7 @@ def check_changed_gpt(args, work, installed, receipt_path):
     rejected = subprocess.run([*command[:-1], "f" * 64], capture_output=True, text=True, timeout=20)
     assert rejected.returncode == 1 and "receipt SHA-256 does not match" in rejected.stderr
     assert sha(installed) == original
+    check_disagreeing_gpt_geometry(work, installed, command)
     for change in ("disk-id", "part-uuid", "backup"):
         changed = work / f"{change}.raw"
         subprocess.run(["cp", "--sparse=always", installed, changed], check=True)

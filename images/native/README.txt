@@ -127,3 +127,15 @@ native/select_update.py 可在受管目录接管完成首次验证的 OVMF 部�
 并关机。串口的 PSIOS-TRIAL/1 JSON 状态须为 Ready，且部署摘要
 须与试启动回执匹配。试启动模式不启动持久服务、Core API、调度
 或网络。正式接管时仍从停机原盘另建正式候选。
+
+离线 Flatpak 验收
+
+tests/native_flatpak_runtime.py 接受已核验 SHA-256 的独立 ext4 夹具。
+介质标签为 PSIOS_FLAT_QA。它包含真实 Flatpak 用户空间、名为 psios
+且 UID 为 1000 的账户、org.psios.Diagnostics 系统应用，以及空的
+dev、proc、sys、run、tmp、home 和 .previous 目录。应用成功时输出
+PsiOS diagnostic fixture。
+
+测试以只读方式挂载夹具，在私有挂载命名空间运行该应用，然后核对
+Core 身份、原生盘的干净关机和夹具摘要。夹具单独提供运行时，默认
+开发盘继续使用原有启动内容。

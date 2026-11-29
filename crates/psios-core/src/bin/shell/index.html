@@ -25,6 +25,7 @@
     <header class="desktop-bar">
       <p class="brand"><span aria-hidden="true">Ψ</span> PsiOS Shell</p>
       <button id="open-launcher" type="button" aria-haspopup="dialog" aria-controls="launcher">应用</button>
+      <button id="open-workspaces" type="button" aria-haspopup="dialog" aria-controls="workspaces">工作区 · 桌面</button>
       <span id="active-app">桌面</span>
       <div class="identity">
         <strong id="principal" aria-label="已连接的主体"></strong>
@@ -43,6 +44,23 @@
       <ul id="launcher-apps"></ul>
       <p id="launcher-empty" class="message" role="status" hidden>没有匹配的应用。</p>
     </dialog>
+    <dialog id="workspaces" aria-labelledby="workspaces-title">
+      <header>
+        <h1 id="workspaces-title">工作区</h1>
+        <button id="close-workspaces" type="button">关闭</button>
+      </header>
+      <ul id="workspace-list"></ul>
+      <form id="workspace-form">
+        <label for="workspace-name">新工作区名称</label>
+        <input id="workspace-name" type="text" maxlength="32" required autocomplete="off">
+        <button type="submit">创建</button>
+      </form>
+      <p id="workspace-message" class="message" role="status"></p>
+      <section id="workspace-open-windows" aria-labelledby="workspace-open-title" hidden>
+        <h2 id="workspace-open-title">已打开的窗口</h2>
+        <ul id="workspace-windows"></ul>
+      </section>
+    </dialog>
     <p id="status" class="desktop-status message" role="status"></p>
     <main id="desktop" class="desktop" aria-label="桌面">
       <p id="empty-desktop" class="empty-desktop">从应用启动器或 Dock 打开应用。</p>
@@ -58,6 +76,27 @@
             <button id="node-resolver-read" type="button">读取当前配置</button>
             <p id="node-resolver-status" class="message" role="status"></p>
             <div id="node-resolver-view"></div>
+          </section>
+          <section id="node-pci" class="content-card" aria-labelledby="node-pci-title" hidden>
+            <h2 id="node-pci-title">PCI 设备</h2>
+            <div class="pagination">
+              <button id="node-pci-read" type="button">读取首页</button>
+              <button id="node-pci-prev" type="button" disabled>上一页</button>
+              <button id="node-pci-next" type="button" disabled>下一页</button>
+            </div>
+            <p id="node-pci-status" class="message" role="status"></p>
+            <div class="table-panel">
+              <table id="node-pci-table" aria-labelledby="node-pci-title" hidden>
+                <thead>
+                  <tr>
+                    <th scope="col">设备地址</th><th scope="col">厂商和设备</th>
+                    <th scope="col">类别</th><th scope="col">驱动</th><th scope="col">上级设备</th>
+                  </tr>
+                </thead>
+                <tbody id="node-pci-rows"></tbody>
+              </table>
+            </div>
+            <div id="node-pci-meta"></div>
           </section>
         </div>
       </section>
@@ -176,6 +215,7 @@
                 <h2 id="chat-title">会话历史</h2>
                 <button id="close-chat" type="button">返回列表</button>
               </header>
+              <button id="chat-thread-back" type="button" hidden>返回会话</button>
               <div id="chat-content" aria-live="polite"></div>
               <div class="pagination" aria-label="会话历史分页">
                 <button id="chat-history-previous" type="button">较早消息</button>
@@ -275,12 +315,17 @@
   <template id="window-tools">
     <div class="window-tools">
       <button type="button" data-action="refresh">刷新</button>
+      <button type="button" data-geometry="move" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+              title="拖动或用方向键移动，Home 恢复默认布局" hidden>移动</button>
       <button type="button" data-tile-side="left" aria-pressed="false">贴靠左侧</button>
       <button type="button" data-tile-side="right" aria-pressed="false">贴靠右侧</button>
       <button type="button" data-action="minimize">最小化</button>
       <button type="button" data-action="maximize">最大化</button>
       <button type="button" data-action="close">关闭</button>
     </div>
+    <button type="button" class="window-resize" data-geometry="resize"
+            aria-label="调整窗口大小" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+            title="拖动或用方向键调整大小，Home 恢复默认布局" hidden><span aria-hidden="true">↘</span></button>
   </template>
 </body>
 </html>

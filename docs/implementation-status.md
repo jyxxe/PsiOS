@@ -65,6 +65,7 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 
 ## 原生安装与停机更新
 
+- 分离账户可通过获批准的安装计划写入空白 Virtio 整盘。真实验收比对完整磁盘字节，连续两次独立 OVMF 启动都核对服务账户、受限状态访问、普通 CLI 和原 Task。[块设备验收](../tests/native_install_virtio.py)
 - 新建原生盘可启用独立 Core 服务 UID。OVMF 验收核对普通 CLI、私有状态与见证、受限和普通服务启动、断电恢复及停机试启动和正式候选。验收同时核对安装回执与账户配置绑定，保留原来的 Node 和 Task。[安装配置](native-disk.md) · [原生验收](../tests/native_core_identity.py)
 - 原生盘在生产引导启动服务前应用 `/etc/hostname`，制作新盘时可设置，停机升级保留。真实 OVMF 联合验收核对持久文件及内核主机名。旧官方盘升级后应用原配置，管理员修改后重启生效，含 NUL 的配置在登录前触发救援。[主机配置](native-disk.md) · [联合验收](../tests/native_combined_core.py)
 - 生产引导持久化标准 Linux `/etc/machine-id`。真实来宾验证了同源克隆区分、准备中断恢复、断电后保留和无效 ID 的救援拒绝。正式旧盘升级补建 ID，下一代升级沿用该值。[原生机器标识](native-disk.md) · [来宾验收](../tests/native_disk.py)

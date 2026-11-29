@@ -1,6 +1,10 @@
 //! Verify and record a signed platform observation before Member readiness.
 use super::{JOIN_CHALLENGE_KIND, controller, live, member, stored_evidence, validate_record};
-use crate::{Result, db::Db, decode, err, now, policy, require};
+use crate::{
+    Result,
+    db::{Db, Doc},
+    decode, err, now, policy, require,
+};
 use psios_api::{
     ClusterMember, ClusterMemberCompatibilityEvidence, NODE_CLUSTER_PROTOCOL, ResourceRef,
     SignedNodeClusterProfile,
@@ -128,49 +132,36 @@ struct ExactMember {
     member: ResourceRef,
 }
 
-pub(crate) fn export(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
-    policy::admin(actor)?;
-    let request: ExactMember = decode(params)?;
-    let record = member::member(db, &request.member.resource_id)?;
-    require(
-        record.reference() == serde_json::to_value(&request.member)?,
-        "PreconditionFailed",
-        "Member revision changed",
-    )?;
-    let corrupt = || {
-        err(
-            "RecoveryRequired",
-            "stored Member compatibility evidence failed verification",
-        )
-    };
-    let view: ClusterMember = decode(&member::public(&record)).map_err(|_| corrupt())?;
-    let compatibility = view.compatibility.clone().ok_or_else(|| {
-        err(
-            "NotFound",
-            "Member does not have a compatibility observation",
-        )
-    })?;
-    let proof = record.body.get("compatibility_proof").ok_or_else(|| {
-        err(
-            "UnsupportedCapability",
-            "this historical compatibility observation did not retain a signature",
-        )
-    })?;
-    let confirmed = db
-        .of(&compatibility.confirmation.resource_id, JOIN_CHALLENGE_KIND)
-        .map_err(|_| corrupt())?;
-    validate_record(&confirmed).map_err(|_| corrupt())?;
+fn damaged_evidence() -> crate::Error {
+    err(
+        "RecoveryRequired",
+        "stored Member compatibility evidence failed verification",
+    )
+}
+
+pub(super) fn confirmation(record: &Doc) -> Result<ResourceRef> {
+    decode(&record.body["compatibility"]["confirmation"]).map_err(|_| damaged_evidence())
+}
+
+pub(super) fn verify_retained(
+    record: &Doc,
+    confirmed: &Doc,
+) -> Result<ClusterMemberCompatibilityEvidence> {
+    let view: ClusterMember = decode(&member::public(record)).map_err(|_| damaged_evidence())?;
+    let compatibility = view.compatibility.clone().ok_or_else(damaged_evidence)?;
+    let proof = decode(&record.body["compatibility_proof"]).map_err(|_| damaged_evidence())?;
+    validate_record(confirmed).map_err(|_| damaged_evidence())?;
     require(
         confirmed.reference() == serde_json::to_value(&compatibility.confirmation)?
             && confirmed.body["lifecycle"] == "Consumed",
         "RecoveryRequired",
         "compatibility receipt does not match the stored authoritative revision",
     )?;
-    let join = stored_evidence(&confirmed)?.ok_or_else(corrupt)?;
+    let join = stored_evidence(confirmed)?.ok_or_else(damaged_evidence)?;
     let evidence = ClusterMemberCompatibilityEvidence {
-        member: request.member,
+        member: view.reference.clone(),
         compatibility,
-        proof: decode(proof).map_err(|_| corrupt())?,
+        proof,
         join,
     };
     let transcript = &evidence.join.transcript;
@@ -181,6 +172,32 @@ pub(crate) fn export(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> 
             &transcript.controller,
             &transcript.peer,
         )
-        .map_err(|_| corrupt())?;
-    Ok(serde_json::to_value(evidence)?)
+        .map_err(|_| damaged_evidence())?;
+    Ok(evidence)
+}
+
+pub(crate) fn export(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: ExactMember = decode(params)?;
+    let record = member::member(db, &request.member.resource_id)?;
+    require(
+        record.reference() == serde_json::to_value(&request.member)?,
+        "PreconditionFailed",
+        "Member revision changed",
+    )?;
+    require(
+        !record.body["compatibility"].is_null(),
+        "NotFound",
+        "Member does not have a compatibility observation",
+    )?;
+    require(
+        record.body.get("compatibility_proof").is_some(),
+        "UnsupportedCapability",
+        "this historical compatibility observation did not retain a signature",
+    )?;
+    let receipt = confirmation(&record)?;
+    let confirmed = db
+        .of(&receipt.resource_id, JOIN_CHALLENGE_KIND)
+        .map_err(|_| damaged_evidence())?;
+    Ok(serde_json::to_value(verify_retained(&record, &confirmed)?)?)
 }

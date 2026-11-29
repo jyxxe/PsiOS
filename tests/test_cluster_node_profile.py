@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import signal
 import sqlite3
+import subprocess
 import unittest
 
 from support import Failure, Node, target
@@ -190,6 +191,10 @@ class ClusterNodeProfile(unittest.TestCase):
         evidence = controller.call(method, {"member": left["reference"]})
         self.assertEqual(evidence, dict(exported, member=left["reference"]))
 
+        verify = [*controller.daemon, "verify", "--scratch-dir", controller.base]
+        controller.stop()
+        self.assertEqual(json.loads(subprocess.check_output(verify, timeout=20))["witness"], "Confirmed")
+        controller.start()
         resource = left["reference"]["resource_id"]
         with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
             revision, stored = conn.execute("SELECT rev, body FROM current WHERE id=?", (resource,)).fetchone()
@@ -200,6 +205,19 @@ class ClusterNodeProfile(unittest.TestCase):
             conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
         changed = dict(left["reference"], digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
         self.denied(controller, method, {"member": changed}, "RecoveryRequired")
+        controller.stop()
+        invalid = subprocess.run(verify, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("stored Member compatibility evidence failed verification", invalid.stderr)
+
+        with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
+            body = json.loads(stored)
+            body["compatibility"]["confirmation_sequence"] = "0"
+            encoded = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
+        invalid = subprocess.run(verify, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("stored compatibility disagrees with its historical", invalid.stderr)
 
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_PREVIOUS_CLUSTER_PROFILE_BIN_DIR"),

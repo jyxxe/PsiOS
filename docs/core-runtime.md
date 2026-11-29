@@ -83,6 +83,8 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 所有者可用 `psiosctl cluster-member compatibility-evidence member.json` 导出当前成员修订所记录的 Worker 签名和关联入群证据。Core 在导出前核对签名和摘要。两个节点轮换凭据或成员退出后，保存的观测仍可核验。Rust SDK 支持用独立取得的成员记录、集群绑定和历史公钥核对证据。早期观测保留原摘要，请求导出缺失的签名时返回 `UnsupportedCapability`。[签名保留与恢复验收](../tests/test_cluster_node_profile.py)
 
+离线 `psiosd verify` 可核对已保留的兼容性签名。它读取原始控制端与公钥版本、成员接受报告前的修订和已确认回执的账本序号。旧记录只有摘要时，原有成员与入群证据检查仍继续执行。离线核验沿用格式 161。[历史签名和回执故障验收](../tests/test_cluster_node_profile.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

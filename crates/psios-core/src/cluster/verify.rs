@@ -1,5 +1,5 @@
 //! Inspect retained Cluster evidence without relying on the current signing key.
-use super::{JOIN_CHALLENGE_KIND, controller, member, stored_evidence, validate_record};
+use super::{JOIN_CHALLENGE_KIND, controller, member, profile, stored_evidence, validate_record};
 use crate::{
     Result,
     db::{Doc, row},
@@ -7,7 +7,7 @@ use crate::{
     node::credentials,
     policy, require,
 };
-use psios_api::{NodeCredential, ResourceRef};
+use psios_api::{ClusterJoinEvidence, NodeCredential, ResourceRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
 fn historical(conn: &Connection, reference: &ResourceRef, kind: &str) -> Result<Doc> {
@@ -43,6 +43,27 @@ fn historical(conn: &Connection, reference: &ResourceRef, kind: &str) -> Result<
     Ok(record)
 }
 
+fn verify_controller_history(
+    conn: &Connection,
+    authority: &str,
+    evidence: &ClusterJoinEvidence,
+) -> Result<()> {
+    let transcript = &evidence.transcript;
+    let cluster = historical(conn, &transcript.cluster.reference, controller::KIND)?;
+    let key = historical(conn, &transcript.controller.reference, "Secret")?;
+    require(
+        cluster.owner == policy::SYSTEM
+            && cluster.body["controller_node"] == authority
+            && key.owner == policy::SYSTEM
+            && key.body["use"] == policy::secrets::NODE_CREDENTIAL_USE
+            && key.body["node_id"] == authority
+            && serde_json::to_value(&transcript.cluster)? == controller::public(&cluster, true)
+            && serde_json::to_value(&transcript.controller)? == credentials::public(&key),
+        "RecoveryRequired",
+        "stored Cluster transcript disagrees with its historical controller",
+    )
+}
+
 pub(crate) fn retained(conn: &Connection) -> Result<()> {
     let authority: String =
         conn.query_row("SELECT value FROM meta WHERE key='authority'", [], |row| {
@@ -62,20 +83,8 @@ pub(crate) fn retained(conn: &Connection) -> Result<()> {
         )?;
         let evidence = stored_evidence(&record)?
             .ok_or_else(|| err("RecoveryRequired", "missing stored Cluster join transcript"))?;
+        verify_controller_history(conn, &authority, &evidence)?;
         let transcript = &evidence.transcript;
-        let cluster = historical(conn, &transcript.cluster.reference, controller::KIND)?;
-        let key = historical(conn, &transcript.controller.reference, "Secret")?;
-        require(
-            cluster.owner == policy::SYSTEM
-                && cluster.body["controller_node"] == authority
-                && key.owner == policy::SYSTEM
-                && key.body["use"] == policy::secrets::NODE_CREDENTIAL_USE
-                && key.body["node_id"] == authority
-                && serde_json::to_value(&transcript.cluster)? == controller::public(&cluster, true)
-                && serde_json::to_value(&transcript.controller)? == credentials::public(&key),
-            "RecoveryRequired",
-            "stored Cluster transcript disagrees with its historical controller",
-        )?;
         evidence
             .verify(
                 &evidence.reference,
@@ -131,6 +140,29 @@ pub(crate) fn retained(conn: &Connection) -> Result<()> {
             "RecoveryRequired",
             "stored Member disagrees with the original confirmed proof",
         )?;
+        if member.body.get("compatibility_proof").is_some() {
+            let reference = profile::confirmation(&member)?;
+            let confirmed = historical(conn, &reference, JOIN_CHALLENGE_KIND)?;
+            let evidence = profile::verify_retained(&member, &confirmed)?;
+            verify_controller_history(conn, &authority, &evidence.join)?;
+            let source = historical(conn, &evidence.compatibility.source_member, member::KIND)?;
+            let sequence: i64 = conn.query_row(
+                "SELECT seq FROM versions WHERE id=?1 AND rev=?2",
+                params![confirmed.id, confirmed.rev],
+                |row| row.get(0),
+            )?;
+            require(
+                source.owner == policy::SYSTEM
+                    && source.rev < member.rev
+                    && source.body["lifecycle"] == "Joining"
+                    && source.body["cluster_id"] == member.body["cluster_id"]
+                    && source.body["credential"] == member.body["credential"]
+                    && source.body["confirmation"] == member.body["confirmation"]
+                    && evidence.compatibility.confirmation_sequence == sequence.to_string(),
+                "RecoveryRequired",
+                "stored compatibility disagrees with its historical Member revision or receipt sequence",
+            )?;
+        }
     }
     Ok(())
 }

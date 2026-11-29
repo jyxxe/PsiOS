@@ -154,7 +154,7 @@ sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 --efi-stub /usr/lib/systemd/boot/efi/linuxx64.efi.stub --efi-stub-sha256 "$VERIFIED_STUB_SHA256"
 ```
 
-构建器将内核、initramfs、内置命令行和部署清单组装进同一个 UKI，并在发布前核验签名。`secure_boot` 回执字段记录证书 DER 和 EFI stub 的 SHA-256，可用 `sbverify --cert signing.pem boot.efi` 检查 EFI 制品。升级已签名的开发盘须提供相同证书，并同时核对旧 EFI 摘要和签名。升级保留原盘和节点身份。[systemd-stub 255](https://www.freedesktop.org/software/systemd/man/255/systemd-stub.html) · [Secure Boot 和升级验收](../tests/native_secure_boot.py)
+构建器将内核、initramfs、内置命令行和部署清单组装进同一个 UKI，并在发布前核验签名。`secure_boot` 回执字段记录证书 DER 和 EFI stub 的 SHA-256，可用 `sbverify --cert signing.pem boot.efi` 检查 EFI 制品。新建签名盘、签名试启动盘和签名升级盘均在挂载持久状态前检查固件验签状态。若 Secure Boot 未启用或固件处于 Setup Mode，早期启动会报告失败阶段并关机。构建回执和空白块设备安装计划记录 `secure_boot_enforcement_required`。升级已签名的开发盘须提供相同证书，并同时核对旧 EFI 摘要和签名。升级保留原盘和节点身份。[systemd-stub 255](https://www.freedesktop.org/software/systemd/man/255/systemd-stub.html) · [Secure Boot 和升级验收](../tests/native_secure_boot.py)
 
 当前验收环境为使用自建登记证书的 amd64 OVMF。需要在相同固件信任配置下核验时，可使用签名的独立只读救援光盘。真实硬件固件、证书轮替和 TPM 解锁仍需对应的产品验收。[签名救援](offline-rescue.md#在-secure-boot-下核验)
 

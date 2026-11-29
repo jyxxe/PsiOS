@@ -7,8 +7,8 @@ use crate::{
 };
 use psios_api::{
     FlatpakContextQuery, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
-    MAX_LOCAL_READ_BINDINGS, NODE_FLATPAK_CONTEXT_TOOL, ResolveLocalReadToolsRequest,
-    ResolvedLocalReadTool, ResourceRef,
+    MAX_LOCAL_READ_BINDINGS, NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL,
+    ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -95,16 +95,18 @@ fn available_for_input(
 }
 
 #[derive(Deserialize)]
-enum FlatpakContextCheck {
+enum FlatpakDeploymentCheck {
     #[serde(rename = "node.flatpak_context")]
     Context,
+    #[serde(rename = "node.flatpak_runtime")]
+    Runtime,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CheckedTool {
     Standard(LocalReadTool),
-    FlatpakContext(FlatpakContextCheck),
+    FlatpakDeployment(FlatpakDeploymentCheck),
 }
 
 #[derive(Deserialize)]
@@ -121,8 +123,12 @@ pub(crate) fn check(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let delegation = &request.delegation_id;
     let (name, input, scoped) = match (request.tool, request.input) {
         (CheckedTool::Standard(tool), None) => (tool.name(), json!({}), tool.requires_node_scope()),
-        (CheckedTool::FlatpakContext(FlatpakContextCheck::Context), Some(query)) => {
-            (NODE_FLATPAK_CONTEXT_TOOL, json!(query), true)
+        (CheckedTool::FlatpakDeployment(tool), Some(query)) => {
+            let name = match tool {
+                FlatpakDeploymentCheck::Context => NODE_FLATPAK_CONTEXT_TOOL,
+                FlatpakDeploymentCheck::Runtime => NODE_FLATPAK_RUNTIME_TOOL,
+            };
+            (name, json!(query), true)
         }
         _ => {
             return Err(err(

@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from native_disk import REPO, boot, call, check_clean_shutdown, password, replace_partition, sha
+from native_pci_shell import check_nvme_shell_pci
 
 
 def replace_with_unrelated_partition(work, image, name, start, size):
@@ -57,6 +58,7 @@ def check_nvme_driver_modules(c, node):
     rejected = submit("native-pci-wrong-page", {"limit": 1, "cursor": first["next_cursor"]})
     assert rejected["lifecycle"] == "Failed" and rejected["conditions"][0]["type"] == "ResyncRequired", rejected
     print("Verified PCI module attribution against genuine sysfs, including the active NVMe driver.")
+    return expected
 
 
 def exercise(args, work):
@@ -106,7 +108,7 @@ def exercise(args, work):
             assert call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
             assert c.run("cat ~/layout-evidence") == "native storage round trip"
             if bus == "nvme":
-                check_nvme_driver_modules(c, node)
+                check_nvme_shell_pci(c, node, check_nvme_driver_modules(c, node))
             c.send("exit")
             c.login("root", admin)
             c.send("poweroff")

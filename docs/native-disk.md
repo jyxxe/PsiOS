@@ -311,7 +311,7 @@ python3 -B native/select_update.py inspect --state-dir "$selection_dir"
 
 每次启动从当前 `Selected` 回执取得 `selection_digest`。命令只附加该代的私有磁盘，把 `BootIssued` 持久化后通过受管 QEMU 启动，认证来宾 Core 的节点、部署摘要和新的 Linux 启动 ID，签名部署还需证明 Secure Boot 开启。来宾正常关机、刷盘并通过同样的停机分区核验后，回执给出新的选择摘要。后续启动必须显式批准新摘要。若缺少干净关机证据或启动结果不明，`inspect` 返回 `RecoveryRequired`，本目录停止再次启动或接管。
 
-如果 `inspect` 提供 `boot_proof_sha256`，操作者可以核对并批准已有启动证据。
+`inspect` 核对已有启动证明、接管回执以及磁盘和 EFI 材料的完整摘要后，才显示 `boot_proof_sha256`。操作者可以核对该摘要并批准对账。材料不一致时，报告保留 `RecoveryRequired` 和原因。
 
 ```sh
 python3 -B native/select_update.py reconcile-boot --state-dir "$selection_dir" \

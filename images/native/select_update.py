@@ -334,10 +334,14 @@ def observe_unsettled_boot(directory, entry):
         with generation_directory(directory, generation_name(entry["generation"])) as selected:
             record, receipt_sha = selection_recovery.read(selected, validate_selection)
             if record["issued"] == entry:
+                report["reason"] = "selected boot proof does not match its recorded deployment or material"
+                check_adoption(selected, entry)
+                settled = record["settled"]
+                check_material(selected, settled["deployment"], settled["current"])
                 report.update(reason="a selected boot proof awaits exact reconciliation",
                               boot_proof_sha256=receipt_sha)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        # A missing, malformed, or older proof cannot settle an issued boot.
+        # Keep the issued boot pending if its proof or material cannot be checked.
         pass
     return report
 

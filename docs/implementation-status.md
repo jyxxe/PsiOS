@@ -67,6 +67,7 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 
 - 可用离线端点诊断核对原生 Core 套接字的 UID、GID 和权限。真实默认账户与分离服务账户的OVMF 来宾检查正常路径、套接字缺失和权限改变，默认来宾还验证符号链接替换。分离来宾通过断电恢复和停机试启动后保持预期登记。[端点验收](../tests/native_disk.py)
 - 本机控制台提供 `psiosctl native-status`，无需联络 Core 即可读取本次启动、部署清单和当前挂载的状态与主目录。报告区分清单预期的卷 UUID、内核实际挂载及固件策略。已有原生测试用真实内核数据与安装回执比对结果。[原生诊断](native-disk.md) · [来宾验收](../tests/native_disk.py)
+- 原生离线状态可核对当前系统根的挂载身份。真实 OVMF 分别核对旧盘 initramfs 根和 256 MiB tmpfs 根，移开 Core 套接字后仍可查询。[根挂载验收](../tests/native_disk.py)
 - 原生容量诊断核对实际 ext4 挂载并报告普通写入者可用空间和 inode。OVMF 来宾中的真实文件写入和释放改变相应计数，移开 Core 套接字后仍能查询。[容量验收](../tests/native_disk.py)
 - 原生控制台可独立查询 Core cgroup v2 的预期限额和实际状态。真实来宾在 CPU 配置偏离、OOM 计数增加且守护进程停止时仍能观察内核读数；遮蔽 cgroup 挂载时显示不可用。[资源限额与停服验收](../tests/native_core_limits.py)
 - 普通账户可离线查看 IANA 时区，本机管理员可更新显示时区。真实 OVMF 验收覆盖夏令时、正常重启和隔离停机升级，系统 UTC 计时保持独立。[时区验收](../tests/native_timezone.py)

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const TEXT_BYTES: usize = 4096;
+const SEARCH_BYTES: usize = 256;
 const MESSAGE_SELECT: &str = "SELECT m.receipt,m.sender,m.content,reply.id,thread.id,m.seq,
     m.thread_id IS NULL AND m.reply_to IS NULL FROM chat_messages m
     LEFT JOIN chat_messages reply ON reply.id=m.reply_to AND reply.conversation=m.conversation AND reply.seq>?2
@@ -409,6 +410,7 @@ struct Page {
     cursor: Option<String>,
     limit: Option<u32>,
     thread_id: Option<String>,
+    contains: Option<String>,
 }
 
 fn cursor_scope(chat: &Access) -> String {
@@ -458,6 +460,18 @@ pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value>
             sha256(&canonical(&json!([scope, thread])))
         );
     }
+    if let Some(contains) = &p.contains {
+        require(
+            (1..=SEARCH_BYTES).contains(&contains.len()),
+            "InvalidArgument",
+            "message search must contain 1 to 256 UTF-8 bytes",
+        )?;
+        scope = format!(
+            "chat-search:{}",
+            sha256(&canonical(&json!([scope, contains])))
+        );
+    }
+    let sparse = p.thread_id.is_some() || p.contains.is_some();
     let mut after = p
         .cursor
         .as_deref()
@@ -472,11 +486,20 @@ pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value>
     )?;
     let mut stmt = db.c.prepare(&format!(
         "{MESSAGE_SELECT} WHERE m.conversation=?1 AND m.seq>?3
-         AND (?5 IS NULL OR m.id=?5 OR m.thread_id=?5) ORDER BY m.seq LIMIT ?4"
+         AND (?5 IS NULL OR m.id=?5 OR m.thread_id=?5)
+         AND (?6 IS NULL OR instr(json_extract(m.content,'$.parts[0].text'),?6)>0)
+         ORDER BY m.seq LIMIT ?4"
     ))?;
     let rows = stmt
         .query_map(
-            params![chat.id, chat.read_after, after, limit + 1, p.thread_id],
+            params![
+                chat.id,
+                chat.read_after,
+                after,
+                limit + 1,
+                p.thread_id,
+                p.contains
+            ],
             Stored::from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -484,7 +507,7 @@ pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value>
     let mut items = Vec::with_capacity(rows.len().min(limit as usize));
     for row in rows.into_iter().take(limit as usize) {
         require(
-            (p.thread_id.is_some() || row.seq == after + 1)
+            (sparse || row.seq == after + 1)
                 && row.receipt["conversation_seq"]
                     .as_str()
                     .and_then(|value| value.parse::<i64>().ok())

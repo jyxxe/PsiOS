@@ -705,6 +705,9 @@ def exercise(args, work):
                    "/psios-disk-uuid", "/psios-home-uuid", "/psios-shutdown", "/psios-dhcp", "/psios-dhcp-event",
                    "/psios-ipv4", "/psios-ipv6", "/psios-static", "/psios-storage", "/psios-storage-layout",
                    "/psios-enroll", "/psios-zoneinfo.tar", "/usr/bin/psios-timezone")
+        if "boot_gpt" in deployment:
+            assert manifest["boot_gpt"] == deployment["boot_gpt"]
+            payload += ("/psios-boot-gpt",)
         assert c.run("psios-timezone show") == "UTC"
         with tarfile.open(args.archive, "r:gz") as archive:
             has_mcp = "psios-mcp" in archive.getnames()

@@ -73,6 +73,9 @@ enum Cmd {
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
+        /// Let the paired browser submit application start and stop Tasks with this delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        application_actions_delegation: Option<String>,
     },
     Status {
         #[arg(long, default_value = "owner-delegation")]
@@ -256,6 +259,20 @@ enum Cmd {
         #[arg(default_value = "-")]
         file: String,
         #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        max_bytes: usize,
+    },
+    /// Write a verified file from an exact Volume revision to stdout.
+    VolumeRead {
+        /// Relative path within the authorized Volume.
+        path: String,
+        #[arg(long)]
+        volume: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        delegation: String,
+        /// Maximum file size in bytes. Supports up to 393216 bytes.
+        #[arg(long, default_value_t = 96 * 1024)]
         max_bytes: usize,
     },
     /// Stage, verify and publish a local file as an opaque Artifact.
@@ -941,6 +958,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             resolver_delegation,
+            application_actions_delegation,
         } => {
             return shell::run(
                 c,
@@ -957,6 +975,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             preview: files_preview,
                         }),
                     resolver_delegation,
+                    application_actions_delegation,
                 },
             );
         }
@@ -1304,6 +1323,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Artifact { file, max_bytes } => {
             let reference = serde_json::from_value(input(&file)?)?;
             std::io::stdout().write_all(&c.artifact_bytes(&reference, max_bytes)?)?;
+            return Ok(());
+        }
+        Cmd::VolumeRead {
+            path,
+            volume,
+            revision,
+            delegation,
+            max_bytes,
+        } => {
+            let bytes = c.volume_file_bytes(&volume, &revision, &path, &delegation, max_bytes)?;
+            std::io::stdout().write_all(&bytes)?;
             return Ok(());
         }
         Cmd::ArtifactUpload {

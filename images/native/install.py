@@ -164,18 +164,17 @@ def save_operation(directory, entry):
 
 
 @contextmanager
-def staged_source(directory, image, receipt, receipt_sha256, *, fit_size=None):
+def staged_source(directory, image, receipt, receipt_sha256, *, target_size, allow_larger):
     # Keep the scratch path bound to the locked directory even if its name moves.
     anchor = Path(f"/proc/{os.getpid()}/fd/{directory}")
     fd = None
     try:
         with TemporaryDirectory(dir=anchor, prefix=".install-source-") as work:
-            path, facts = stage_image(Path(work), Path(image), Path(receipt), receipt_sha256)
-            if fit_size is not None:
-                require(fit_size >= facts["size_bytes"], "target must fit all factory image partitions")
+            path, facts = stage_image(Path(work), Path(image), Path(receipt), receipt_sha256,
+                                      target_size=target_size, allow_larger=allow_larger)
             fitted = None
-            if fit_size is not None and fit_size != facts["size_bytes"]:
-                fitted = fit_image(Path(work), path, facts, fit_size)
+            if target_size != facts["size_bytes"]:
+                fitted = fit_image(Path(work), path, facts, target_size)
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
@@ -243,10 +242,8 @@ def plan(directory, args):
         require_unallocated(fd, args.target)
         if expected_target is not None:
             require(digest(target) == expected_target, "installation target differs from the inspected disk")
-        fit_size = target["size_bytes"] if args.allow_larger_target else None
-        with staged_source(directory, image, receipt, receipt_sha256, fit_size=fit_size) as (_, source, fitted):
-            require(target["size_bytes"] == (fitted or source)["size_bytes"],
-                    "block device and native image must have the same exact size")
+        with staged_source(directory, image, receipt, receipt_sha256, target_size=target["size_bytes"],
+                           allow_larger=args.allow_larger_target) as (_, source, fitted):
             require_unallocated(fd, args.target)
             original = blank_digest(fd, target["size_bytes"])
             require(read_target(fd, args.target, allow_loop=args.allow_loop) == target,
@@ -310,7 +307,8 @@ def apply(directory, args):
     installed = expected_image(request)
     size = installed["size_bytes"]
     with staged_source(directory, request["source_image"], request["receipt"],
-                       source["receipt_sha256"], fit_size=deployment["size_bytes"] if deployment else None) as (image, facts, fitted):
+                       source["receipt_sha256"], target_size=size,
+                       allow_larger=deployment is not None) as (image, facts, fitted):
         require(facts == source, "source image receipt and contents differ from plan")
         require(fitted == deployment, "target-sized installation image differs from plan")
         partitions = facts["partitions"]

@@ -1,5 +1,8 @@
 //! The bounded set of diagnostics available through local adapters.
-use crate::{BlockInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, PciInventoryQuery, ResourceRef};
+use crate::{
+    BlockInventoryQuery, DeviceInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, PciInventoryQuery,
+    ResourceRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

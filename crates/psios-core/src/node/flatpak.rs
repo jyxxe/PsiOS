@@ -4,7 +4,12 @@ use crate::{Result, command, err, host::Work, linux_clock, now, require};
 use psios_api::{DeviceInventoryQuery, sha256};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::MetadataExt, process::Command};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 pub(crate) const TOOL: &str = "node.flatpak_apps";
 pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
@@ -38,6 +43,12 @@ fn application_ref(reference: &str) -> Option<String> {
     .then(|| format!("app/{reference}"))
 }
 
+fn commit_bytes(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn applications(bytes: &[u8]) -> Result<Vec<Application>> {
     let malformed = || {
         err(
@@ -65,10 +76,8 @@ fn applications(bytes: &[u8]) -> Result<Vec<Application>> {
         let reference = application_ref(reference).ok_or_else(malformed)?;
         require(
             (matches!(origin, "" | "-") || name(origin, 255))
-                && commit.len() == 64
-                && commit
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                && matches!(commit.len(), 12 | 64)
+                && commit_bytes(commit),
             "DependencyUnavailable",
             "Flatpak returned invalid deployment identity",
         )?;
@@ -88,20 +97,21 @@ fn applications(bytes: &[u8]) -> Result<Vec<Application>> {
     Ok(rows)
 }
 
-fn sample() -> Result<Vec<Application>> {
+fn flatpak(args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    require(
+        !remaining.is_zero(),
+        "DependencyUnavailable",
+        "Flatpak inventory exceeded its time limit",
+    )?;
     let mut command = Command::new("/usr/bin/flatpak");
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .env("GIO_USE_VFS", "local")
-        .args([
-            "list",
-            "--system",
-            "--app",
-            "--columns=ref:full,origin:full,active:full",
-        ]);
-    let output = command::capture(command, false, "Flatpak", 4)?;
+        .args(args);
+    let output = command::capture_for(command, false, "Flatpak", remaining)?;
     require(
         !output.truncated,
         "QuotaExceeded",
@@ -112,7 +122,52 @@ fn sample() -> Result<Vec<Application>> {
         "DependencyUnavailable",
         "Flatpak reported incomplete application metadata",
     )?;
-    applications(&output.stdout)
+    Ok(output.stdout)
+}
+
+fn sample(deadline: Instant) -> Result<Vec<Application>> {
+    let list = flatpak(
+        &[
+            "list",
+            "--system",
+            "--app",
+            "--columns=ref:full,origin:full,active:full",
+        ],
+        deadline,
+    )?;
+    let mut rows = applications(&list)?;
+    // The list renderer abbreviates commits even when its display column is full width.
+    for application in &mut rows {
+        let commit = flatpak(
+            &[
+                "info",
+                "--system",
+                "--show-commit",
+                "--",
+                &application.reference,
+            ],
+            deadline,
+        )?;
+        let commit = std::str::from_utf8(&commit).map_err(|_| {
+            err(
+                "DependencyUnavailable",
+                "Flatpak returned invalid commit metadata",
+            )
+        })?;
+        let commit = commit.strip_suffix('\n').unwrap_or(commit);
+        require(
+            commit.len() == 64 && commit_bytes(commit),
+            "DependencyUnavailable",
+            "Flatpak returned an invalid full deployment commit",
+        )?;
+        require(
+            commit.starts_with(&application.commit),
+            "Conflict",
+            "Flatpak deployment changed during observation",
+        )?;
+        application.commit = commit.to_owned();
+    }
+    Ok(rows)
 }
 
 pub(crate) fn validate(query: &DeviceInventoryQuery) -> Result<()> {
@@ -122,9 +177,11 @@ pub(crate) fn validate(query: &DeviceInventoryQuery) -> Result<()> {
 pub(super) fn observe(work: &Work, query: &DeviceInventoryQuery) -> Result<Value> {
     let boot_id = linux_clock::boot_id()?;
     let mount_namespace = fs::metadata("/proc/self/ns/mnt")?.ino();
-    let applications = sample()?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let applications = sample(deadline)?;
     require(
-        applications == sample()? && mount_namespace == fs::metadata("/proc/self/ns/mnt")?.ino(),
+        applications == sample(deadline)?
+            && mount_namespace == fs::metadata("/proc/self/ns/mnt")?.ino(),
         "Conflict",
         "Flatpak applications changed during observation",
     )?;

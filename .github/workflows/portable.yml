@@ -86,20 +86,8 @@ jobs:
       - &native_prerequisites
         name: Download and configure native VM prerequisites
         run: |
-          packages=(qemu-system-x86 qemu-utils genisoimage cpio e2fsprogs fdisk acl dnsmasq-base radvd gcc libc6-dev squashfs-tools
-                    xorriso grub-common grub-efi-amd64-bin dosfstools mtools ovmf seabios openssl openssh-client strace)
-          missing=()
-          for pkg in "${packages[@]}"; do
-            if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) != installed ]]; then missing+=("$pkg"); fi
-          done
-          if (( ${#missing[@]} )); then
-            install=(install -y --no-install-recommends "${missing[@]}")
-            if ! sudo timeout 240 tools/ci-ubuntu-apt --download-only "${install[@]}"; then
-              sudo timeout 180 tools/ci-ubuntu-apt update -q
-              sudo timeout 300 tools/ci-ubuntu-apt --download-only "${install[@]}"
-            fi
-            sudo timeout 180 tools/ci-ubuntu-apt --no-download "${install[@]}"
-          fi
+          tools/ci-install-ubuntu-packages qemu-system-x86 qemu-utils genisoimage cpio e2fsprogs fdisk acl dnsmasq-base radvd gcc libc6-dev squashfs-tools \
+            xorriso grub-common grub-efi-amd64-bin dosfstools mtools ovmf seabios openssl openssh-client strace
           if [ -c /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
 
       - &native_verified_media

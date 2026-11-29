@@ -49,6 +49,18 @@ jobs:
         run: |
           python3 tests/system.py
           python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Observe actual Flatpak deployments inside an offline namespace
+        timeout-minutes: 6
+        run: |
+          packages=(flatpak bubblewrap busybox-static)
+          if ! sudo timeout 120 tools/ci-ubuntu-apt --download-only --no-install-recommends install -y "${packages[@]}"; then
+            sudo timeout 120 tools/ci-ubuntu-apt update -q
+          fi
+          sudo timeout 120 tools/ci-ubuntu-apt --no-install-recommends install -y "${packages[@]}"
+          sudo bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --proc /proc --dev /dev \
+            --tmpfs /tmp --tmpfs /run --tmpfs /var/lib/flatpak \
+            /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            /bin/sh "$PWD/tests/installed_flatpak.sh" "$PWD/target/debug"
       - name: Verify MCP STDIO with the official Python client
         timeout-minutes: 3
         run: |

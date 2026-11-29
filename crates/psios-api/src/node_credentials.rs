@@ -125,6 +125,8 @@ pub struct ClusterMember {
     pub withdrawn_from: Option<ResourceRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::ClusterMemberCompatibility>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -34,6 +34,11 @@ pub use node_credentials::{
     NodeJoinChallengeState, NodeJoinConfirmation, NodeJoinProof, SignedClusterJoinOffer,
     SignedNodeJoinProof, valid_node_join_challenge,
 };
+mod node_profile;
+pub use node_profile::{
+    ClusterMemberCompatibility, NODE_CLUSTER_PROTOCOL, NodeClusterProfile,
+    NodeCompatibilityVerdict, SignedNodeClusterProfile,
+};
 pub use project::*;
 pub use retention::*;
 pub use schedule::ScheduleRenewalRequest;

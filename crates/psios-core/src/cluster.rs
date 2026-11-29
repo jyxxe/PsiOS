@@ -1,6 +1,7 @@
 //! Local controller-side verification of a prospective Node's pinned credential.
 pub(crate) mod controller;
 pub(crate) mod member;
+pub(crate) mod profile;
 
 use crate::{
     Result, after,
@@ -23,6 +24,7 @@ pub(crate) const CONTROLLER_FORMAT: u32 = CANCEL_FORMAT + 1;
 pub(crate) const OFFER_RECEIPT_FORMAT: u32 = CONTROLLER_FORMAT + 1;
 pub(crate) const MEMBER_FORMAT: u32 = OFFER_RECEIPT_FORMAT + 1;
 pub(crate) const TRANSCRIPT_FORMAT: u32 = MEMBER_FORMAT + 1;
+pub(crate) const PROFILE_FORMAT: u32 = TRANSCRIPT_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]

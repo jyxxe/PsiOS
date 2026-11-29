@@ -39,7 +39,7 @@ fn valid_receipt_digest(value: &Value) -> bool {
         .is_some_and(valid_node_join_challenge)
 }
 
-fn member(db: &Db<'_>, id: &str) -> Result<Doc> {
+pub(super) fn member(db: &Db<'_>, id: &str) -> Result<Doc> {
     let record = db.of(id, KIND)?;
     require(
         record.owner == policy::SYSTEM
@@ -51,7 +51,7 @@ fn member(db: &Db<'_>, id: &str) -> Result<Doc> {
     Ok(record)
 }
 
-fn public(record: &Doc) -> Value {
+pub(super) fn public(record: &Doc) -> Value {
     let mut value = record.body.clone();
     value["reference"] = record.reference();
     value

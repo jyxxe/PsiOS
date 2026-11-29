@@ -1,9 +1,9 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use psios_api::{
     Client, ClusterController, LocalInventoryModel, MAX_SECRET_BYTES, NodeCredential,
     NodeJoinChallengeInput, OciImageCaptureRequest, OciPublisherSignature, ResourceRef,
-    SessionModel, SignedClusterJoinOffer, SignedNodeJoinProof, StatusProvider,
-    TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
+    SessionModel, SignedClusterJoinOffer, SignedNodeClusterProfile, SignedNodeJoinProof,
+    StatusProvider, TaskOutputRequirement, WorkAdmissionMode, WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -603,14 +603,43 @@ enum NodeCredentialCommand {
         file: String,
     },
     /// Verify the pinned controller before signing the offer as this Node.
-    ProveFromCluster {
-        #[arg(default_value = "-")]
-        file: String,
-        #[arg(long)]
-        cluster: String,
-        #[arg(long)]
-        controller_key: String,
-    },
+    ProveFromCluster(ClusterOfferFiles),
+    /// Sign the Node API and platform profile after verifying a Cluster offer.
+    ProfileFromCluster(ClusterOfferFiles),
+}
+
+#[derive(Args)]
+struct ClusterOfferFiles {
+    #[arg(default_value = "-")]
+    file: String,
+    #[arg(long)]
+    cluster: String,
+    #[arg(long)]
+    controller_key: String,
+}
+
+impl ClusterOfferFiles {
+    fn read(
+        &self,
+    ) -> Result<
+        (SignedClusterJoinOffer, ClusterController, NodeCredential),
+        Box<dyn std::error::Error>,
+    > {
+        let paths = [&self.file, &self.cluster, &self.controller_key];
+        if paths
+            .into_iter()
+            .filter(|value| value.as_str() == "-")
+            .count()
+            > 1
+        {
+            return Err("only one Cluster offer input can read standard input".into());
+        }
+        Ok((
+            serde_json::from_value(input(&self.file)?)?,
+            serde_json::from_value(input(&self.cluster)?)?,
+            serde_json::from_value(input(&self.controller_key)?)?,
+        ))
+    }
 }
 
 #[derive(Subcommand)]
@@ -699,6 +728,17 @@ enum ClusterMemberCommand {
     Withdraw {
         #[arg(default_value = "-")]
         file: String,
+    },
+    /// Verify and record the signed API and platform observation.
+    RecordCompatibility {
+        #[arg(long)]
+        member: String,
+        #[arg(long)]
+        controller: String,
+        #[arg(long)]
+        confirmation: String,
+        #[arg(long, default_value = "-")]
+        profile: String,
     },
 }
 
@@ -1129,19 +1169,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let challenge: NodeJoinChallengeInput = serde_json::from_value(input(&file)?)?;
                 serde_json::to_value(c.prove_node_credential(&challenge)?)?
             }
-            NodeCredentialCommand::ProveFromCluster {
-                file,
-                cluster,
-                controller_key,
-            } => {
-                let inputs = [file.as_str(), cluster.as_str(), controller_key.as_str()];
-                if inputs.into_iter().filter(|value| *value == "-").count() > 1 {
-                    return Err("only one Cluster offer input can read standard input".into());
-                }
-                let offer: SignedClusterJoinOffer = serde_json::from_value(input(&file)?)?;
-                let cluster: ClusterController = serde_json::from_value(input(&cluster)?)?;
-                let controller: NodeCredential = serde_json::from_value(input(&controller_key)?)?;
+            NodeCredentialCommand::ProveFromCluster(files) => {
+                let (offer, cluster, controller) = files.read()?;
                 serde_json::to_value(c.prove_cluster_join_offer(&offer, &cluster, &controller)?)?
+            }
+            NodeCredentialCommand::ProfileFromCluster(files) => {
+                let (offer, cluster, controller) = files.read()?;
+                serde_json::to_value(c.profile_for_cluster(&offer, &cluster, &controller)?)?
             }
         },
         Cmd::ClusterController { command } => serde_json::to_value(match command {
@@ -1187,6 +1221,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let member: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
                 serde_json::to_value(c.withdraw_cluster_member(&member)?)?
+            }
+            ClusterMemberCommand::RecordCompatibility {
+                member,
+                controller,
+                confirmation,
+                profile,
+            } => {
+                let paths = [&member, &controller, &confirmation, &profile];
+                if paths
+                    .into_iter()
+                    .filter(|value| value.as_str() == "-")
+                    .count()
+                    > 1
+                {
+                    return Err("only one compatibility input can read standard input".into());
+                }
+                let reference = |file: &str| -> Result<ResourceRef, Box<dyn std::error::Error>> {
+                    Ok(serde_json::from_value(input(file)?["reference"].clone())?)
+                };
+                let signed: SignedNodeClusterProfile = serde_json::from_value(input(&profile)?)?;
+                serde_json::to_value(c.record_cluster_member_compatibility(
+                    &reference(&member)?,
+                    &reference(&controller)?,
+                    &reference(&confirmation)?,
+                    &signed,
+                )?)?
             }
         },
         Cmd::ClusterJoinChallenge { command } => match command {

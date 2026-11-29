@@ -6,8 +6,9 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use psios_api::{
-    ClusterController, NODE_JOIN_PROOF_DOMAIN, NodeCredential, NodeJoinProof, ResourceRef,
-    SignedClusterJoinOffer, SignedNodeJoinProof, canonical, valid_node_join_challenge,
+    ClusterController, NODE_CLUSTER_PROTOCOL, NODE_JOIN_PROOF_DOMAIN, NodeClusterProfile,
+    NodeCredential, NodeJoinProof, ResourceRef, SignedClusterJoinOffer, SignedNodeClusterProfile,
+    SignedNodeJoinProof, canonical, valid_node_join_challenge,
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -200,15 +201,46 @@ pub(crate) fn prove(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     })?)
 }
 
-pub(crate) fn prove_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+fn verified_offer(
+    db: &Db<'_>,
+    actor: &str,
+    params: &Value,
+) -> Result<(ClusterOffer, NodeCredential)> {
     policy::admin(actor)?;
     let request: ClusterOffer = decode(params)?;
     let local: NodeCredential = decode(&get(db, actor, &json!({}))?)?;
     request
         .offer
         .verify(&request.cluster, &request.controller, &local)?;
+    Ok((request, local))
+}
+
+pub(crate) fn prove_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    let (request, _) = verified_offer(db, actor, params)?;
     let nonce = request.offer.peer_proof_nonce()?;
     let mut signing = request.offer.challenge.signing_request;
     signing.challenge = nonce;
     prove(db, actor, &serde_json::to_value(signing)?)
+}
+
+pub(crate) fn profile_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    let (request, local) = verified_offer(db, actor, params)?;
+    let profile = NodeClusterProfile {
+        node_id: local.node_id,
+        credential: local.reference,
+        api_version: psios_api::VERSION.to_owned(),
+        core_version: env!("CARGO_PKG_VERSION").to_owned(),
+        cluster_protocol: NODE_CLUSTER_PROTOCOL,
+        platform: std::env::consts::OS.to_owned(),
+        architecture: std::env::consts::ARCH.to_owned(),
+        boot_id: crate::linux_clock::boot_id()?,
+    };
+    let nonce = profile.offer_nonce(&request.offer)?;
+    let mut signing = request.offer.challenge.signing_request;
+    signing.challenge = nonce;
+    let proof = decode(&prove(db, actor, &serde_json::to_value(signing)?)?)?;
+    Ok(serde_json::to_value(SignedNodeClusterProfile {
+        profile,
+        proof,
+    })?)
 }

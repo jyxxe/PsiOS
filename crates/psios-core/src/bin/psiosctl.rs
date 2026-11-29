@@ -74,6 +74,9 @@ enum Cmd {
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
+        /// Allow the paired browser to observe PCI devices with this exact Node delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        pci_delegation: Option<String>,
         /// Let the paired browser submit application start and stop Tasks with this delegation.
         #[arg(long, value_name = "DELEGATION_ID")]
         application_actions_delegation: Option<String>,
@@ -1060,6 +1063,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_delegation,
             files_preview,
             resolver_delegation,
+            pci_delegation,
             application_actions_delegation,
         } => {
             return shell::run(
@@ -1077,6 +1081,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             preview: files_preview,
                         }),
                     resolver_delegation,
+                    pci_delegation,
                     application_actions_delegation,
                 },
             );

@@ -47,6 +47,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 `Node.Credential.Prove` 接收当前凭据完整引用、验证方标识及 32 字节十六进制挑战。签名覆盖返回的 `proof` 对象的规范 JSON，其中包含当前 Node ID 和固定签名域 `psios/node-join-proof/1`。验证方需固定当前公钥并比对自己签发的挑战、标识和节点。节点凭据用于本机签发，集群成员登记和远端挑战消费需要独立的入群协议。[真实签名与轮换验收](../tests/test_node_credentials.py)
 
+停机执行 `psiosd verify --scratch-dir PATH` 可检查节点签名凭据的身份绑定及密钥库状态。对于有效凭据，离线检查会从解封后的密钥材料核对现有公钥。发现记录、身份或密钥材料不一致时返回 `RecoveryRequired`。[密钥库故障注入验收](../tests/test_node_credentials.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

@@ -112,6 +112,11 @@ class NodeCredentials(unittest.TestCase):
         node = self.node()
         credential = node.call("Node.Credential.Rotate", {})
         reference = credential["reference"]
+        verify = [*node.daemon, "verify", "--scratch-dir", str(node.base)]
+        node.stop()
+        healthy = json.loads(subprocess.check_output(verify, timeout=15))
+        self.assertEqual(healthy["witness"], "Confirmed")
+        node.start()
         with closing(sqlite3.connect(node.state / "state.db")) as conn, conn:
             revision, current = conn.execute("SELECT rev, body FROM current WHERE id=?",
                                              (reference["resource_id"],)).fetchone()
@@ -123,6 +128,11 @@ class NodeCredentials(unittest.TestCase):
         damaged = dict(reference, digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
         challenge = dict(credential=damaged, audience="qa-cluster", challenge=os.urandom(32).hex())
         self.denied(node, "Prove", challenge, "RecoveryRequired")
+        node.stop()
+        inspected = subprocess.run(verify, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(inspected.returncode, 0)
+        self.assertIn("RecoveryRequired", inspected.stderr)
+        self.assertIn("public key disagrees with the vault", inspected.stderr)
 
 
 if __name__ == "__main__":

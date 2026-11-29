@@ -227,6 +227,7 @@ fn open_secret<'a>(
 }
 
 pub(crate) fn verify(conn: &Connection, keys: &[u8]) -> Result<()> {
+    use crate::node::credentials;
     let orphan: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM secrets s LEFT JOIN current c
          ON c.id=s.id AND c.kind='Secret' WHERE c.id IS NULL)",
@@ -241,16 +242,29 @@ pub(crate) fn verify(conn: &Connection, keys: &[u8]) -> Result<()> {
     let key = vault(keys)?;
     let mut statement = conn.prepare(
         "SELECT c.*, s.id IS NOT NULL AS vault_has_payload FROM current c
-         LEFT JOIN secrets s ON s.id=c.id WHERE c.kind='Secret'",
+         LEFT JOIN secrets s ON s.id=c.id WHERE c.kind='Secret' OR c.id GLOB ?1",
     )?;
-    let mut rows = statement.query([])?;
+    let mut rows = statement.query([format!("{}*", credentials::ID_PREFIX)])?;
     while let Some(row) = rows.next()? {
         let secret = crate::db::row(row)?;
         let present: bool = row.get("vault_has_payload")?;
+        let reserved = secret.id.starts_with(credentials::ID_PREFIX)
+            || secret.spec["use"] == NODE_CREDENTIAL_USE
+            || secret.body["use"] == NODE_CREDENTIAL_USE;
+        if reserved {
+            let node: String =
+                conn.query_row("SELECT value FROM meta WHERE key='authority'", [], |r| {
+                    r.get(0)
+                })?;
+            credentials::verify_record(&secret, &node)?;
+        }
         match secret.body["lifecycle"].as_str() {
             Some("Active") => {
                 let (nonce, mut bytes) = checked_payload(conn, &secret.id)?;
-                open_secret(&key, &secret, &nonce, &mut bytes)?;
+                let plain = open_secret(&key, &secret, &nonce, &mut bytes)?;
+                if reserved {
+                    credentials::verified_key(&secret, plain)?;
+                }
             }
             Some("Revoked") if !present => {}
             _ => {

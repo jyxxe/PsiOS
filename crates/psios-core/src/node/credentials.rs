@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 pub(crate) const FORMAT: u32 = super::usb::FORMAT + 1;
 const PURPOSE: &str = policy::secrets::NODE_CREDENTIAL_USE;
+pub(crate) const ID_PREFIX: &str = "node-credential-";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,27 +45,64 @@ struct Prove {
 fn current(db: &Db<'_>) -> Result<(String, String, Option<Doc>)> {
     let node = db.meta("authority")?;
     db.of(&node, "Node")?;
-    let id = format!("node-credential-{node}");
+    let id = format!("{ID_PREFIX}{node}");
     let credential = db.find(&id)?;
     if let Some(secret) = &credential {
-        require(
-            secret.kind == "Secret"
-                && secret.owner == policy::SYSTEM
-                && secret.body["use"] == PURPOSE
-                && secret.body["node_id"] == node
-                && secret.body["algorithm"] == "Ed25519"
-                && matches!(
-                    secret.body["lifecycle"].as_str(),
-                    Some("Active" | "Revoked")
-                )
-                && secret.body["key_version"]
-                    .as_u64()
-                    .is_some_and(|version| version > 0),
-            "RecoveryRequired",
-            "node credential does not belong to this authority",
-        )?;
+        verify_record(secret, &node)?;
     }
     Ok((node, id, credential))
+}
+
+pub(crate) fn verify_record(secret: &Doc, node: &str) -> Result<()> {
+    let key_is_canonical = secret.body["public_key"].as_str().is_some_and(|key| {
+        key.len() == 44
+            && STANDARD
+                .decode(key)
+                .ok()
+                .is_some_and(|bytes| bytes.len() == 32 && STANDARD.encode(bytes) == key)
+    });
+    require(
+        secret.id.strip_prefix(ID_PREFIX) == Some(node)
+            && secret.kind == "Secret"
+            && secret.owner == policy::SYSTEM
+            && secret.spec["use"] == PURPOSE
+            && secret.spec["node_id"] == node
+            && secret.spec["algorithm"] == "Ed25519"
+            && secret.body["use"] == PURPOSE
+            && secret.body["node_id"] == node
+            && secret.body["algorithm"] == "Ed25519"
+            && matches!(
+                secret.body["lifecycle"].as_str(),
+                Some("Active" | "Revoked")
+            )
+            && secret.body["key_version"]
+                .as_u64()
+                .is_some_and(|version| version > 0)
+            && key_is_canonical,
+        "RecoveryRequired",
+        "node credential does not belong to this authority",
+    )
+}
+
+pub(crate) fn verified_key(secret: &Doc, material: &[u8]) -> Result<Ed25519KeyPair> {
+    require(
+        material.len() == 44,
+        "RecoveryRequired",
+        "invalid node credential vault material",
+    )?;
+    let seed = Zeroizing::new(
+        STANDARD
+            .decode(material)
+            .map_err(|_| err("RecoveryRequired", "invalid node credential vault material"))?,
+    );
+    let pair = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|_| err("RecoveryRequired", "invalid node credential seed"))?;
+    require(
+        secret.body["public_key"] == STANDARD.encode(pair.public_key().as_ref()),
+        "RecoveryRequired",
+        "node credential public key disagrees with the vault",
+    )?;
+    Ok(pair)
 }
 
 fn public(credential: &Doc) -> Value {
@@ -166,18 +204,7 @@ pub(crate) fn prove(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
         "node credential is no longer current and active",
     )?;
     let material = policy::secrets::node_credential_material(db, &credential)?;
-    let seed = Zeroizing::new(
-        STANDARD
-            .decode(&*material)
-            .map_err(|_| err("RecoveryRequired", "invalid node credential vault material"))?,
-    );
-    let pair = Ed25519KeyPair::from_seed_unchecked(&seed)
-        .map_err(|_| err("RecoveryRequired", "invalid node credential seed"))?;
-    require(
-        credential.body["public_key"] == STANDARD.encode(pair.public_key().as_ref()),
-        "RecoveryRequired",
-        "node credential public key disagrees with the vault",
-    )?;
+    let pair = verified_key(&credential, &material)?;
     let proof = json!({"domain":"psios/node-join-proof/1","node_id":node,"credential":reference,
         "audience":request.audience,"challenge":request.challenge});
     let signature = pair.sign(&canonical(&proof));

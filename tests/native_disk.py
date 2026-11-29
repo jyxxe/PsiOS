@@ -29,17 +29,21 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+class SerialTimeout(AssertionError):
+    pass
+
+
 class Console:
     def __init__(self, vm, *, pace_commands=False):
         self.vm = vm
         self.buf = b""
         self.pace_commands = pace_commands
 
-    def _serial_failure(self, reason, phase, received):
+    def _serial_failure(self, reason, phase, received, error=AssertionError):
         status = self.vm.poll()
         qemu = "running" if status is None else f"exited({status})"
-        return AssertionError(f"guest serial {reason} at {phase} "
-                              f"(QEMU={qemu}, received_bytes={received}, buffered_bytes={len(self.buf)})")
+        return error(f"guest serial {reason} at {phase} "
+                     f"(QEMU={qemu}, received_bytes={received}, buffered_bytes={len(self.buf)})")
 
     def until(self, marker, timeout=75, reject=None, *, phase="marker"):
         end = time.monotonic() + timeout
@@ -54,7 +58,7 @@ class Console:
                 break
             remaining = end - time.monotonic()
             if remaining <= 0 or not select.select([self.vm.stdout], [], [], remaining)[0]:
-                raise self._serial_failure("timed out", phase, received)
+                raise self._serial_failure("timed out", phase, received, SerialTimeout)
             chunk = os.read(self.vm.stdout.fileno(), 8192)
             if not chunk:
                 raise self._serial_failure("reached EOF", phase, received)
@@ -96,11 +100,21 @@ class Console:
                                   phase="authenticated shell prompt")
         if password.encode() in before_shell:
             raise AssertionError("guest serial console echoed the fixture password")
-        marker = "PSIOSLOGIN" + secrets.token_hex(6)
-        self.send(f"stty -echo; export PS1=''; printf '\\n{marker}\\n'", paced=True)
-        self.until(("\n" + marker + "\n").encode(), phase="shell login nonce")
+        try:
+            self._initialize_shell(timeout=12)
+        except SerialTimeout:
+            if self.vm.poll() is not None:
+                raise
+            # A partial serial command can leave the interactive shell waiting for more input.
+            self._write(b"\x03")
+            self._initialize_shell(timeout=63)
         if user == "psios":
             self.run("for i in $(seq 1 100); do psiosctl whoami >/dev/null 2>&1 && exit 0; sleep 0.1; done; exit 1")
+
+    def _initialize_shell(self, *, timeout):
+        marker = "PSIOSLOGIN" + secrets.token_hex(6)
+        self.send(f"stty -echo; export PS1=''; printf '\\n{marker}\\n'", paced=True)
+        self.until(("\n" + marker + "\n").encode(), timeout=timeout, phase="shell login nonce")
 
     def run(self, command, *, timeout=75):
         marker = "PSIOSCMD" + secrets.token_hex(6)

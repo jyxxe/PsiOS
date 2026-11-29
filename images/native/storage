@@ -110,3 +110,31 @@ select_boot_storage() {
         attempt=$((attempt + 1))
     done
 }
+
+match_boot_gpt_copy() {
+    local header="$1" entries="$2" offset identity location shape observed
+    offset=$((header * 512))
+    [ "$(od -An -v -tx1 -j "$offset" -N 8 "$deployment_disk" | tr -d '[:space:]')" = 4546492050415254 ] || return 1
+    identity=$(od -An -v -tx1 -j "$((offset + 56))" -N 16 "$deployment_disk" | tr -d '[:space:]')
+    [ "$identity" = "$expected_disk" ] || return 1
+    location=$(od -An -v -tu8 -j "$((offset + 72))" -N 8 "$deployment_disk" | tr -d '[:space:]')
+    [ "$location" = "$entries" ] || return 1
+    shape=$(od -An -v -tx1 -j "$((offset + 80))" -N 8 "$deployment_disk" | tr -d '[:space:]')
+    [ "$shape" = 8000000080000000 ] || return 1
+    observed=$(dd if="$deployment_disk" bs=512 skip="$entries" count=32 2>/dev/null | sha256sum)
+    [ "${observed%% *}" = "$expected_table" ]
+}
+
+verify_boot_gpt() {
+    local expected_disk expected_table disk_info sectors
+    read -r expected_disk expected_table < /psios-boot-gpt || return 1
+    if [ "$trial_boot" = yes ]; then
+        expected_disk=$(cat /psios-trial-disk-id) || return 1
+    fi
+    disk_info="/sys/class/block/${deployment_disk##*/}"
+    [ "$(cat "$disk_info/queue/logical_block_size")" = 512 ] || return 1
+    sectors=$(cat "$disk_info/size") || return 1
+    [ "$sectors" -gt 66 ] || return 1
+    # A larger installation may move the backup GPT to the physical disk end.
+    match_boot_gpt_copy 1 2 && match_boot_gpt_copy "$((sectors - 1))" "$((sectors - 33))"
+}

@@ -192,7 +192,7 @@ fn witness_bytes(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>> {
     )?;
     Ok(bytes)
 }
-pub(super) const CURRENT_FORMAT: u32 = crate::node::usb::FORMAT;
+pub(super) const CURRENT_FORMAT: u32 = chat::THREADS_FORMAT;
 struct CheckedHead {
     version: u32,
     head: String,
@@ -590,6 +590,9 @@ impl Store {
                 }
                 if ver < policy::secrets::receipts::FORMAT {
                     db.c.execute_batch(policy::secrets::receipts::SCHEMA)?;
+                }
+                if ver < chat::THREADS_FORMAT {
+                    db.c.execute_batch(chat::THREADS_SCHEMA)?;
                 }
                 policy::upgrade_tool_catalog(db, CURRENT_FORMAT)
             })?;

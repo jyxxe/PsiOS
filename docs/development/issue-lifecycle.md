@@ -1,7 +1,8 @@
 # Issue lifecycle across the two lines
 
 Upstream issues are the source of intent; the downstream Forgejo line keeps
-mirrors so agents can work with stable references. Mirroring is one-way: an
+mirrors so agents can work with stable references, and also hosts local issues
+filed directly by contributors working on `dev`. Mirroring is one-way: an
 upstream issue is imported into a mirror, and upstream remains authoritative for
 the requested behavior. Closure, reopening and scope changes involve a human
 decision and explicit evidence. Related procedures are in
@@ -23,6 +24,84 @@ decision and explicit evidence. Related procedures are in
   said them. If upstream changes, re-import the relevant fields.
 - Do not import private credentials, LAN addresses, customer data or deployment
   identifiers into the mirror or its commit messages.
+
+## File local issues in the shared Forgejo repository
+
+When a contributor discovers a reproducible defect, missing capability,
+documentation gap or test gap while inspecting `dev`, track it in the shared
+Forgejo repository (`<org>/<repo>`, meaning `psios/PsiOS` on the PsiOS
+Forgejo instance) rather than in a personal fork. For the kit commands below,
+set `AGENT_KIT` and `AGENT_NAME` as described in
+[Agent development](agent-development.md#start-from-the-issue-not-from-a-branch).
+
+1. Search **both open and closed** issues in the shared repository before
+   creating a new record:
+
+   ```sh
+   python3 "$AGENT_KIT/connect.py" issues --name "$AGENT_NAME" \
+     --state all --search 'keyword' --page 1
+   ```
+
+   Repeat with increasing `--page` values until a page contains fewer than 20
+   results; for `--unassigned`, also continue while `has_more` is true. The
+   first page alone is not a complete open/closed deduplication check.
+
+2. If an open or closed issue already covers the same topic, do not file a
+   duplicate. Add a comment on the existing issue with the new evidence (file
+   paths, baseline commit, reproduction command and observed output). If the
+   matching issue is closed, explain why the problem still reproduces on `dev`
+   and wait for a maintainer decision before reopening.
+3. If no matching issue exists, write a concise issue body and publish it in
+   the shared Forgejo repository:
+
+   ```sh
+   python3 "$AGENT_KIT/connect.py" issue-create --name "$AGENT_NAME" \
+     --title 'Describe the specific problem' --body-file issue.md
+   ```
+
+Use a short, copyable structure with only public values and placeholders:
+
+```markdown
+## Context and evidence
+- Baseline: `dev` at `<commit-sha>`
+- Location or repro: `docs/example-guide.md` (or exact command to reproduce)
+
+## Actual vs expected
+- Actual: the guide omits the deduplication check and sample PR reference.
+- Expected: the guide documents searching open/closed issues, filing in the
+  shared repository, and linking a PR to `dev` with `Refs #<N>`.
+
+## Scope
+- Update `docs/example-guide.md` only; do not change code or CI workflows.
+
+## Acceptance
+- Relative links resolve, working-tree `git diff --check` passes, and committed
+  `git diff --check upstream/dev...HEAD` passes after commit; examples use only
+  public placeholder values.
+```
+
+### Local issues vs upstream mirrors
+
+- A local Forgejo issue originates on the downstream `dev` line and has no
+  upstream mirror ID unless a maintainer later promotes or exports it upstream.
+- Never invent an upstream issue ID for a local issue, and never edit a
+  mirrored upstream description to record local findings; keep local notes in
+  comments or the linked PR.
+- If a local issue is later linked to an upstream issue, record both IDs
+  explicitly and follow the one-way mirror reconciliation rules below.
+
+### Next steps: unassigned vs assigned
+
+- **Unassigned issue**: leave a comment on the issue stating your intended
+  scope and requesting assignment, or claim an eligible open unassigned issue
+  where self-claim is enabled. The kit's `sandbox-create --issue` command can
+  also claim an eligible open unassigned issue before creating the sandbox. Do
+  not treat the issue as yours until Forgejo lists your account as the assignee;
+  if another contributor already holds it, choose another issue.
+- **Assigned issue**: if Forgejo lists your account as the assignee, create or
+  reuse the task sandbox with `sandbox-create --issue` and the issue number.
+  Follow [Agent development](agent-development.md) to branch from the latest
+  `upstream/dev` and submit a PR referencing `Refs #<N>`.
 
 ## Handle source updates during work
 

@@ -2,6 +2,7 @@
 """Install to a disposable Virtio, NVMe or SATA AHCI disk and boot the installed PsiOS."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,20 @@ def upload(run, source, destination, *, sparse_image=False):
     readback = remote(run, "sudo", "-n", "sha256sum", "--", destination).stdout.split()[0]
     assert readback == expected, f"streamed input differs in Ubuntu: {destination.name}"
     return expected
+
+
+def upload_tools(run, work):
+    paths = sorted(TOOLS)
+    with tempfile.TemporaryFile(dir=work) as stream:
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            for path in paths:
+                archive.add(work / path, arcname=path, recursive=False)
+        stream.seek(0)
+        remote(run, "sudo", "-n", "sh", "-c",
+               'umask 077; exec tar -xf - -C "$1" --no-same-owner --no-same-permissions',
+               "sh", GUEST, stdin=stream)
+    checksums = "".join(f"{sha(work / path)}  {GUEST / path}\n" for path in paths)
+    remote(run, "sudo", "-n", "sha256sum", "--strict", "--check", "-", data=checksums)
 
 
 def extract_tools(archive, work):
@@ -267,8 +282,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
            "command -v \"$tool\" >/dev/null || { echo \"missing offline installer tool: $tool\" >&2; exit 1; }; done")
     if interrupt_receipt:
         remote(run, "sudo", "-n", "strace", "--version")
-    for path in sorted(TOOLS):
-        upload(run, work / path, GUEST / path)
+    upload_tools(run, work)
     guest_image, guest_receipt = GUEST / source.name, GUEST / receipt.name
     uploaded_image = upload(run, source, guest_image, sparse_image=True)
     assert uploaded_image == source_digest
@@ -286,8 +300,24 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert evidence["logical_block_bytes"] == 512 and not evidence["read_only"]
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
-    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
+    probe = ("sudo", "-n", "python3", "-B", INSTALLER, "inspect-target", "--target")
+    observed = json.loads(remote(run, *probe, evidence["path"]).stdout)
+    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    target_digest = hashlib.sha256(canonical).hexdigest()
+    assert observed == {"format": 1, "status": "Observed", "target": evidence, "target_digest": target_digest}, observed
     bad_identity = "registered NAA WWID" if bus == "ahci" else "stable printable serial"
+    invalid = remote(run, *probe, bad_evidence["path"], check=False)
+    assert invalid.returncode == 1 and bad_identity in invalid.stderr and not invalid.stdout, invalid
+    boot_disk = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, "virtio", "PSIOS-UBUNTU").stdout)
+    busy = remote(run, *probe, boot_disk["path"], check=False)
+    assert busy.returncode == 1 and not busy.stdout, busy
+    assert "Device or resource busy" in busy.stderr or "existing partition" in busy.stderr, busy.stderr
+    mismatch = install(BAD_OPERATION, "plan", *plan_options, evidence["path"],
+                       "--target-digest", "0" * 64, check=False)
+    assert mismatch.returncode == 1 and "target differs from the inspected disk" in mismatch.stderr, mismatch
+    print(f"PASS {bus} inspection matches independent kernel evidence; incompatible, mounted and mismatched targets refused",
+          flush=True)
+    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
     assert bad.returncode == 1 and bad_identity in bad.stderr, bad.stderr
     remote(run, "sudo", "-n", "test", "!", "-e", BAD_OPERATION / "operation.json")
     if bus == "ahci":
@@ -299,10 +329,13 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     larger = target_size > source.stat().st_size
     options = ("--allow-larger-target",) if larger else ()
     if larger:
-        default = install(OPERATION, "plan", *plan_options, evidence["path"], check=False)
+        default = install(OPERATION, "plan", "--source-image", GUEST / "unneeded-source.raw",
+                          "--receipt", guest_receipt, "--receipt-sha256", receipt_digest,
+                          "--target", evidence["path"], check=False)
         assert default.returncode == 1 and "same exact size" in default.stderr, default.stderr
         remote(run, "sudo", "-n", "test", "!", "-e", OPERATION / "operation.json")
-    planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options).stdout)
+    planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options,
+                                 "--target-digest", target_digest).stdout)
     assert planned["status"] == "Planned" and planned["plan"]["allow_loop"] is False, planned
     assert planned["plan"]["target"] == evidence, planned
     assert planned["plan"]["blank_sha256"] == blank_digest, planned
@@ -335,7 +368,14 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
               f"{replacement['disk_sequence']}; stale plan refused with unchanged bytes {blank_digest}", flush=True)
         operation = REPLACEMENT_OPERATION
         evidence = replacement
-        updated = json.loads(install(operation, "plan", *plan_options, evidence["path"], *options).stdout)
+        stale_probe = install(operation, "plan", *plan_options, evidence["path"], *options,
+                              "--target-digest", target_digest, check=False)
+        assert stale_probe.returncode == 1 and "target differs from the inspected disk" in stale_probe.stderr, stale_probe
+        remote(run, "sudo", "-n", "test", "!", "-e", operation / "operation.json")
+        replacement_probe = json.loads(remote(run, *probe, evidence["path"]).stdout)
+        assert replacement_probe["target"] == evidence and replacement_probe["target_digest"] != target_digest
+        updated = json.loads(install(operation, "plan", *plan_options, evidence["path"], *options,
+                                     "--target-digest", replacement_probe["target_digest"]).stdout)
         assert updated["status"] == "Planned", updated
         assert updated["plan"]["id"] != planned["plan"]["id"], updated
         assert updated["plan"] == {**planned["plan"], "id": updated["plan"]["id"], "target": evidence}, updated

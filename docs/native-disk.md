@@ -33,6 +33,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 `psiosctl native-status` 在本机控制台从当前 Linux 启动读取诊断，无需 Core 套接字或令牌。输出包含启动 ID、内核版本、单调经过时间、部署清单摘要、清单中预期的卷 UUID，以及当前命名空间中实际挂载的状态分区和主目录。可将 `deployment_manifest_sha256` 的十六进制部分与安装回执比对。`core_socket` 记录套接字路径的观测结果。需核验 Core 是否响应时，再运行 `psiosctl whoami`。`secure_boot_required` 表示部署清单要求的固件策略。固件签名执行情况由独立的启动验收核验。[原生诊断与重启验收](../tests/native_disk.py)
 
+状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
+
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。
 
 第一次生产启动生成标准的 `/etc/machine-id`，由系统分区中的 root 只读文件提供。每台从同一未启动盘部署的节点在各自启动时生成 ID。之后重启沿用原值，停机升级保留它。早期镜像首次运行新引导时会补建文件。已存在的 ID 必须是非全零的 32 个小写十六进制字符。启动遇到格式、类型或所有者不符时，记录 `machine-identity` 阶段并进入原有救援流程。

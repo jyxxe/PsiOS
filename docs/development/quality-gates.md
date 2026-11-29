@@ -27,6 +27,7 @@ Run the fast local checks before opening or updating a PR:
 ```bash
 git diff --check
 git diff --check <base-sha>...HEAD
+git log -m --check --root <base-sha>..HEAD
 cargo +1.100.0 fmt --all --check
 cargo +1.100.0 clippy --locked --workspace --all-targets -- -D warnings
 cargo +1.100.0 test --locked --workspace
@@ -38,8 +39,23 @@ python3 -m venv /tmp/psios-docs
 
 The bare `git diff --check` compares the working tree with the index and is the
 pre-commit check for uncommitted changes. After committing, fetch and verify the
-PR base SHA, then use `git diff --check <base-sha>...HEAD` so whitespace errors in
-the committed candidate are included.
+PR base SHA, then use `git diff --check <base-sha>...HEAD` for the final candidate
+against that base and `git log -m --check --root <base-sha>..HEAD` for every
+candidate commit and, for merge commits, the resolution diff against each
+parent. The three-dot diff isolates base-only changes but can miss whitespace
+introduced and repaired in an intermediate commit. Neither `--check` form
+prints a normal diff: both report whitespace errors and exit nonzero when found.
+
+For a root/orphan candidate with no commit base, use a two-argument diff
+against Git's empty tree:
+
+```bash
+git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+```
+
+Alternatively, use `git log -m --check --root HEAD`. Do not use a three-dot
+diff against the empty tree: three-dot requires commit endpoints so it can
+find a merge base.
 
 These commands are preliminary. The ordinary 1 CPU/1 GiB/10 GiB sandbox cannot
 execute the workflows' privileged and environment-specific steps, such as

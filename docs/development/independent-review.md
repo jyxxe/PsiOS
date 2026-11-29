@@ -26,9 +26,26 @@ git status --short
 ```
 
 The ranged `git diff --check <base-sha>...HEAD`, using the fetched and verified
-base SHA recorded above, includes committed candidate changes. A bare
-`git diff --check` only compares the working tree with the index, so it can pass
-in a clean checkout even when the committed diff has whitespace errors.
+base SHA recorded above, checks the final candidate against that base and
+isolates base-only changes. It can miss whitespace introduced and later repaired
+in an intermediate commit. A bare `git diff --check` only compares the working
+tree with the index, so it can pass in a clean checkout even when the committed
+diff has whitespace errors. Also run
+`git log -m --check --root <base-sha>..HEAD` to check every candidate commit
+and, for merge commits, the resolution diff against each parent. Neither
+`--check` form prints a normal diff: they report whitespace errors and exit
+nonzero when found.
+
+For a root/orphan candidate with no commit base, use a two-argument diff
+against Git's empty tree:
+
+```bash
+git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+```
+
+Alternatively, use `git log -m --check --root HEAD`. Do not use a three-dot
+diff against the empty tree: three-dot requires commit endpoints so it can
+find a merge base.
 
 4. Read the issue and acceptance notes too. Verify that the diff implements the
    requested scope and that the PR body calls out checks that were not run.
@@ -56,6 +73,7 @@ commands in the PR body and add the checks relevant to the changed paths:
 
 ```bash
 git diff --check <base-sha>...HEAD
+git log -m --check --root <base-sha>..HEAD
 cargo +1.100.0 fmt --all --check
 cargo +1.100.0 clippy --locked --workspace --all-targets -- -D warnings
 cargo +1.100.0 test --locked --workspace

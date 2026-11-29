@@ -311,7 +311,9 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     larger = target_size > source.stat().st_size
     options = ("--allow-larger-target",) if larger else ()
     if larger:
-        default = install(OPERATION, "plan", *plan_options, evidence["path"], check=False)
+        default = install(OPERATION, "plan", "--source-image", GUEST / "unneeded-source.raw",
+                          "--receipt", guest_receipt, "--receipt-sha256", receipt_digest,
+                          "--target", evidence["path"], check=False)
         assert default.returncode == 1 and "same exact size" in default.stderr, default.stderr
         remote(run, "sudo", "-n", "test", "!", "-e", OPERATION / "operation.json")
     planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options,

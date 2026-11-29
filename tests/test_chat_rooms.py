@@ -120,6 +120,34 @@ class RoomTests(unittest.TestCase):
         archived = self.node.call("Conversation.Archive", self.version(short), self.a)
         self.rejected("PreconditionFailed", "Conversation.Reopen", self.version(archived), self.a)
 
+    def test_expired_invitation_is_hidden_from_list_without_affecting_pagination(self):
+        rooms = [self.invite(self.create(), self.bob, ttl_seconds=1) for _ in range(4)]
+        rooms = sorted((invitation["conversation"] for invitation in rooms), key=lambda room: room["id"])
+        first, expiring, last = rooms[:3]
+        after(self.get(expiring, self.b)["members"][0]["invitation_valid_until"])
+        first = self.invite(first, self.bob)["conversation"]
+        last = self.invite(last, self.bob)["conversation"]
+
+        expected_ids = [first["id"], last["id"]]
+
+        def pages():
+            first_page = self.node.call("Conversation.List", {"limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in first_page["items"]], expected_ids[:1])
+            self.assertEqual(first_page["next_after_id"], expected_ids[0])
+            second_page = self.node.call("Conversation.List", {
+                "after_id": first_page["next_after_id"], "limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in second_page["items"]], expected_ids[1:])
+            self.assertIsNone(second_page["next_after_id"])
+            return first_page, second_page
+
+        before_cleanup = pages()
+        self.assertNotIn(expiring["id"], [room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]])
+        self.invite(expiring, self.carol)
+        self.assertEqual(pages(), before_cleanup)
+        self.assertEqual([room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]], expected_ids)
+
     def test_remove_member_cancels_live_invitation_and_rejects_expired_invitation(self):
         room = self.create(capacity=2)
         live = self.invite(room, self.bob, ttl_seconds=60)

@@ -3,6 +3,7 @@ pub mod block;
 pub(crate) mod block_device;
 mod inventory;
 pub mod journal;
+pub(crate) mod modules;
 pub(crate) mod mounts;
 pub mod network;
 pub(crate) mod pci;
@@ -307,6 +308,7 @@ pub fn perform(w: &Work, checkpoint: impl FnOnce(&Value) -> Result<()>) -> Resul
         Action::Resolver {} => network::resolver::observe(),
         Action::Pci(query) => pci::observe(w, query),
         Action::Usb(query) => usb::observe(w, query),
+        Action::KernelModules(query) => modules::observe(w, query),
         Action::RoutingRules(q) => network::observe_rules(q, w),
         Action::Processes(p) => process::page(&w.target.id, p),
         Action::InspectProcess(expected) => process::inspect(&w.target.id, expected),

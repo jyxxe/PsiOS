@@ -315,6 +315,11 @@ jobs:
           python3 -B tests/native_usb_inventory.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Observe loaded kernel modules in the native NVMe guest
+        run: |
+          python3 -B tests/native_module_inventory.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
       - name: Acquire and release DHCP leases on configured virtio and e1000e NICs
         run: |
           for driver in virtio e1000e; do

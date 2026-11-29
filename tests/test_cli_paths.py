@@ -136,6 +136,56 @@ class CliPaths(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"configuration exceeds frame limit", result.stderr)
 
+    def test_named_json_file_rejects_input_over_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            oversized = base / "oversized.json"
+            with oversized.open("wb") as output:
+                output.truncate(512 * 1024 + 1)
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "task-submit", oversized],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout, result)
+            self.assertIn(b"input exceeds frame limit", result.stderr)
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", oversized, "--scratch-dir", base],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"exceeds size limit", result.stderr)
+
+    def test_named_json_file_reads_no_more_than_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (64 * 1024 * 1024, 64 * 1024 * 1024))
+
+        with tempfile.TemporaryDirectory() as temp:
+            huge = Path(temp) / "huge-sparse.json"
+            with huge.open("wb") as output:
+                output.truncate(1024 * 1024 * 1024)
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "task-submit", huge],
+                capture_output=True, timeout=2, preexec_fn=limit_memory,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"input exceeds frame limit", result.stderr)
+            self.assertNotIn(b"memory allocation", result.stderr)
+
+    def test_stdin_json_rejects_input_over_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        payload = b"a" * (512 * 1024 + 1)
+        result = subprocess.run(
+            [binaries / "psiosctl", "validate", "task-submit", "-"],
+            input=payload, capture_output=True, timeout=2,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"input exceeds frame limit", result.stderr)
+
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")
         self.addCleanup(n.close)

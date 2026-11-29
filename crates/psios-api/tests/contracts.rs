@@ -11,7 +11,7 @@ fn file(path: &Path) -> Value {
     parse(&fs::read(path).unwrap()).unwrap()
 }
 #[test]
-fn published_contracts_and_negative_schema_examples() {
+fn published_contracts_and_negative_schema_and_digest_examples() {
     let manifest = file(&root().join("manifest.json"));
     for example in manifest["examples"].as_array().unwrap() {
         let name = example["schema"]
@@ -22,7 +22,7 @@ fn published_contracts_and_negative_schema_examples() {
         let result = parse(&fs::read(&path).unwrap()).and_then(|v| contract(name, &v));
         if example["expected"] == "Valid" {
             result.unwrap_or_else(|e| panic!("{name} {e}"))
-        } else if example["validation"] == "Schema" {
+        } else if matches!(example["validation"].as_str(), Some("Schema" | "Digest")) {
             assert!(result.is_err(), "{}", path.display())
         }
     }

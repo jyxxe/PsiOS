@@ -116,7 +116,7 @@ class PciObservation(unittest.TestCase):
         node.stop()
         status = verify()
         self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual(status["witness"], "Confirmed")
+        self.assertEqual((status["migration_required"], status["witness"]), (False, "Confirmed"))
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_USB_PREVIOUS_BIN_DIR"), "requires exact format 150 executables")
     def test_usb_catalog_upgrade_preserves_a_pci_page_and_cursor(self):
@@ -152,4 +152,4 @@ class PciObservation(unittest.TestCase):
         node.stop()
         status = verify()
         self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual(status["witness"], "Confirmed")
+        self.assertEqual((status["migration_required"], status["witness"]), (False, "Confirmed"))

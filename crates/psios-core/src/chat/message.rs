@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const TEXT_BYTES: usize = 4096;
-const MESSAGE_SELECT: &str = "SELECT m.receipt,m.sender,m.content,reply.id FROM chat_messages m
-    LEFT JOIN chat_messages reply ON reply.id=m.reply_to AND reply.conversation=m.conversation AND reply.seq>?2";
+const MESSAGE_SELECT: &str = "SELECT m.receipt,m.sender,m.content,reply.id,thread.id,m.seq FROM chat_messages m
+    LEFT JOIN chat_messages reply ON reply.id=m.reply_to AND reply.conversation=m.conversation AND reply.seq>?2
+    LEFT JOIN chat_messages thread ON thread.id=m.thread_id AND thread.conversation=m.conversation AND thread.seq>?2";
 
 fn writable(db: &Db<'_>, actor: &str, id: &str) -> Result<Access> {
     policy::can_target(db, actor, SEND, id)?;
@@ -146,6 +147,7 @@ struct Prepare {
     client_send_id: String,
     text: String,
     reply_to_message_id: Option<String>,
+    thread_id: Option<String>,
 }
 
 fn validate_text(text: &str) -> Result<()> {
@@ -160,11 +162,34 @@ fn validate_text(text: &str) -> Result<()> {
     )
 }
 
-fn verify_reply(db: &Db<'_>, chat: &Access, reply: Option<&str>) -> Result<()> {
+fn verify_thread(db: &Db<'_>, chat: &Access, root: &str) -> Result<()> {
+    let exists: bool = db.c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages
+         WHERE conversation=?1 AND id=?2 AND seq>?3 AND thread_id IS NULL AND reply_to IS NULL)",
+        params![chat.id, root, chat.read_after],
+        |row| row.get(0),
+    )?;
+    require(
+        exists,
+        "NotFound",
+        "thread unavailable in this conversation",
+    )
+}
+
+fn verify_links(
+    db: &Db<'_>,
+    chat: &Access,
+    thread: Option<&str>,
+    reply: Option<&str>,
+) -> Result<()> {
+    if let Some(root) = thread {
+        verify_thread(db, chat, root)?;
+    }
     if let Some(reply) = reply {
         let exists: bool = db.c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE conversation=?1 AND id=?2 AND seq>?3)",
-            params![chat.id, reply, chat.read_after],
+            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE conversation=?1 AND id=?2 AND seq>?3
+             AND (?4 IS NULL OR id=?4 OR thread_id=?4))",
+            params![chat.id, reply, chat.read_after, thread],
             |row| row.get(0),
         )?;
         require(
@@ -181,12 +206,20 @@ pub fn prepare(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
     let chat = writable(db, actor, &p.conversation_id)?;
     require_key(db, &chat, actor, &p.client_send_id)?;
     validate_text(&p.text)?;
-    verify_reply(db, &chat, p.reply_to_message_id.as_deref())?;
+    verify_links(
+        db,
+        &chat,
+        p.thread_id.as_deref(),
+        p.reply_to_message_id.as_deref(),
+    )?;
     let mut send = json!({"schema_version": VERSION, "conversation_id": chat.id,
         "client_send_id": p.client_send_id, "message_type": "message",
         "content": {"parts": [{"kind": "text", "text": p.text}]}, "mentions": [], "attachment_refs": []});
     if let Some(reply) = p.reply_to_message_id {
         send["reply_to_message_id"] = json!(reply);
+    }
+    if let Some(thread) = p.thread_id {
+        send["thread_id"] = json!(thread);
     }
     send["content_digest"] = json!(digest("chat-send", "content_digest", &send)?);
     contract("chat-send", &send)?;
@@ -202,11 +235,11 @@ fn verify_send(p: &Value) -> Result<()> {
             && p["attachment_refs"] == json!([])
             && parts.len() == 1
             && parts[0]["kind"] == "text"
-            && ["thread_id", "correlation_id", "causation_id", "task_ref"]
+            && ["correlation_id", "causation_id", "task_ref"]
                 .iter()
                 .all(|key| p.get(*key).is_none()),
         "UnsupportedCapability",
-        "local conversations accept one text part and an optional same-room reply",
+        "local conversations accept one text part with an optional thread and reply",
     )?;
     validate_text(parts[0]["text"].as_str().unwrap())?;
     require(
@@ -238,7 +271,8 @@ pub fn send(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         return Ok(receipt);
     }
     let reply = p["reply_to_message_id"].as_str();
-    verify_reply(db, &chat, reply)?;
+    let thread = p["thread_id"].as_str();
+    verify_links(db, &chat, thread, reply)?;
     db.cfg.check_admission_space()?;
     let total: u32 =
         db.c.query_row("SELECT count(*) FROM chat_messages", [], |row| row.get(0))?;
@@ -257,8 +291,8 @@ pub fn send(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
                                "fault_scope": ["ProcessCrash"], "rpo_seconds": "0"}});
     contract("chat-accepted", &receipt)?;
     db.c.execute(
-        "INSERT INTO chat_messages(conversation,seq,id,sender,send_key,receipt,content,reply_to)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO chat_messages(conversation,seq,id,sender,send_key,receipt,content,reply_to,thread_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             chat.id,
             sequence,
@@ -267,7 +301,8 @@ pub fn send(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
             send_key,
             receipt,
             p["content"],
-            reply
+            reply,
+            thread
         ],
     )?;
     let advanced = db.c.execute(
@@ -287,6 +322,8 @@ struct Stored {
     sender: String,
     content: Value,
     reply: Option<String>,
+    thread: Option<String>,
+    seq: i64,
 }
 
 impl Stored {
@@ -296,6 +333,8 @@ impl Stored {
             sender: row.get(1)?,
             content: row.get(2)?,
             reply: row.get(3)?,
+            thread: row.get(4)?,
+            seq: row.get(5)?,
         })
     }
 
@@ -317,6 +356,9 @@ impl Stored {
                                                    "digest": sha256(&canonical(&self.content))});
         if let Some(reply) = self.reply {
             message["reply_to_message_id"] = json!(reply);
+        }
+        if let Some(thread) = self.thread {
+            message["thread_id"] = json!(thread);
         }
         contract("message", &message)?;
         Ok(json!({"message": message, "content": self.content}))
@@ -359,6 +401,7 @@ struct Page {
     id: String,
     cursor: Option<String>,
     limit: Option<u32>,
+    thread_id: Option<String>,
 }
 
 fn cursor_scope(chat: &Access) -> String {
@@ -369,8 +412,14 @@ fn cursor_scope(chat: &Access) -> String {
     }
 }
 
-fn cursor_position(db: &Db<'_>, chat: &Access, actor: &str, token: &str) -> Result<i64> {
-    let offset = events::read_position(db, actor, &cursor_scope(chat), token)?;
+fn cursor_position(
+    db: &Db<'_>,
+    chat: &Access,
+    actor: &str,
+    scope: &str,
+    token: &str,
+) -> Result<i64> {
+    let offset = events::read_position(db, actor, scope, token)?;
     require(
         (0..=chat.last_seq - chat.read_after).contains(&offset),
         "CursorExpired",
@@ -394,10 +443,18 @@ fn read_sequence(db: &Db<'_>, chat: &Access, actor: &str) -> Result<i64> {
 pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value> {
     let p: Page = decode(request)?;
     let chat = access(db, actor, &p.id)?;
+    let mut scope = cursor_scope(&chat);
+    if let Some(thread) = &p.thread_id {
+        verify_thread(db, &chat, thread)?;
+        scope = format!(
+            "chat-thread:{}",
+            sha256(&canonical(&json!([scope, thread])))
+        );
+    }
     let mut after = p
         .cursor
         .as_deref()
-        .map(|token| cursor_position(db, &chat, actor, token))
+        .map(|token| cursor_position(db, &chat, actor, &scope, token))
         .transpose()?
         .unwrap_or(chat.read_after);
     let limit = p.limit.unwrap_or(16);
@@ -407,30 +464,32 @@ pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value>
         "message page limit must be 1 to 32",
     )?;
     let mut stmt = db.c.prepare(&format!(
-        "{MESSAGE_SELECT} WHERE m.conversation=?1 AND m.seq>?3 ORDER BY m.seq LIMIT ?4"
+        "{MESSAGE_SELECT} WHERE m.conversation=?1 AND m.seq>?3
+         AND (?5 IS NULL OR m.id=?5 OR m.thread_id=?5) ORDER BY m.seq LIMIT ?4"
     ))?;
     let rows = stmt
         .query_map(
-            params![chat.id, chat.read_after, after, limit + 1],
+            params![chat.id, chat.read_after, after, limit + 1, p.thread_id],
             Stored::from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let has_more = rows.len() > limit as usize;
     let mut items = Vec::with_capacity(rows.len().min(limit as usize));
     for row in rows.into_iter().take(limit as usize) {
-        after += 1;
         require(
-            row.receipt["conversation_seq"]
-                .as_str()
-                .and_then(|value| value.parse::<i64>().ok())
-                == Some(after),
+            (p.thread_id.is_some() || row.seq == after + 1)
+                && row.receipt["conversation_seq"]
+                    .as_str()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    == Some(row.seq),
             "RecoveryRequired",
-            "gap in conversation message log",
+            "invalid sequence in conversation message log",
         )?;
+        after = row.seq;
         items.push(row.view()?);
     }
     Ok(json!({"items": items, "has_more": has_more,
-              "cursor": events::sign_position(db, actor, &cursor_scope(&chat), after - chat.read_after)?,
+              "cursor": events::sign_position(db, actor, &scope, after - chat.read_after)?,
               "read_sequence": read_sequence(db, &chat, actor)?.to_string()}))
 }
 
@@ -444,7 +503,7 @@ struct Ack {
 pub fn ack(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value> {
     let p: Ack = decode(request)?;
     let chat = access(db, actor, &p.id)?;
-    let next = cursor_position(db, &chat, actor, &p.cursor)?;
+    let next = cursor_position(db, &chat, actor, &cursor_scope(&chat), &p.cursor)?;
     let old = read_sequence(db, &chat, actor)?;
     if next == chat.read_after && old == 0 {
         return Ok(json!({"read_sequence": "0"}));

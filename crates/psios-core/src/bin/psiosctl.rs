@@ -529,6 +529,11 @@ enum Cmd {
         #[command(subcommand)]
         command: JoinChallengeCommand,
     },
+    /// Manage the local opt-in Cluster controller and its Node key binding.
+    ClusterController {
+        #[command(subcommand)]
+        command: ClusterControllerCommand,
+    },
     /// Read the state of a specifically authorized enrolled block device.
     BlockDevice {
         id: String,
@@ -601,6 +606,9 @@ enum JoinChallengeCommand {
         file: String,
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
         ttl_seconds: u32,
+        /// Scope the challenge to this exact controller response JSON.
+        #[arg(long, value_name = "CONTROLLER_JSON")]
+        controller: Option<String>,
     },
     Get {
         id: String,
@@ -616,6 +624,23 @@ enum JoinChallengeCommand {
     Cancel {
         #[arg(default_value = "-")]
         file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClusterControllerCommand {
+    Get,
+    /// Initialize with the current local Node credential JSON.
+    Initialize {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Replace the binding using its current response and the new Node credential.
+    Rebind {
+        #[arg(long)]
+        controller: String,
+        #[arg(long, default_value = "-")]
+        credential: String,
     },
 }
 
@@ -1047,10 +1072,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_value(c.prove_node_credential(&challenge)?)?
             }
         },
-        Cmd::ClusterJoinChallenge { command } => serde_json::to_value(match command {
-            JoinChallengeCommand::Prepare { file, ttl_seconds } => {
+        Cmd::ClusterController { command } => serde_json::to_value(match command {
+            ClusterControllerCommand::Get => c.cluster_controller()?,
+            ClusterControllerCommand::Initialize { file } => {
                 let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
-                c.prepare_node_join_challenge(&credential, ttl_seconds)?
+                c.initialize_cluster_controller(&credential.reference)?
+            }
+            ClusterControllerCommand::Rebind {
+                controller,
+                credential,
+            } => {
+                if controller == "-" && credential == "-" {
+                    return Err("controller and credential cannot both read standard input".into());
+                }
+                let controller: ResourceRef =
+                    serde_json::from_value(input(&controller)?["reference"].clone())?;
+                let credential: NodeCredential = serde_json::from_value(input(&credential)?)?;
+                c.rebind_cluster_controller(&controller, &credential.reference)?
+            }
+        })?,
+        Cmd::ClusterJoinChallenge { command } => serde_json::to_value(match command {
+            JoinChallengeCommand::Prepare {
+                file,
+                ttl_seconds,
+                controller,
+            } => {
+                if controller.as_deref() == Some("-") && file == "-" {
+                    return Err(
+                        "controller and peer credential cannot both read standard input".into(),
+                    );
+                }
+                let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
+                match controller {
+                    Some(controller) => {
+                        let controller: ResourceRef =
+                            serde_json::from_value(input(&controller)?["reference"].clone())?;
+                        c.prepare_cluster_scoped_join_challenge(
+                            &controller,
+                            &credential,
+                            ttl_seconds,
+                        )?
+                    }
+                    None => c.prepare_node_join_challenge(&credential, ttl_seconds)?,
+                }
             }
             JoinChallengeCommand::Get { id } => c.node_join_challenge(&id)?,
             JoinChallengeCommand::Confirm { challenge, proof } => {

@@ -85,7 +85,51 @@ pub struct NodeJoinChallenge {
     pub controller: Option<ResourceRef>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ClusterControllerState {
+    Active,
+    RebindRequired,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClusterController {
+    pub reference: ResourceRef,
+    pub cluster_id: String,
+    pub controller_node: String,
+    pub credential: ResourceRef,
+    pub mode: String,
+    pub lifecycle: ClusterControllerState,
+}
+
 impl Client {
+    pub fn cluster_controller(&self) -> ApiResult<ClusterController> {
+        serde_json::from_value(self.call("Cluster.Controller.Get", json!({}))?)
+            .map_err(|_| invalid("invalid Cluster controller response"))
+    }
+
+    pub fn initialize_cluster_controller(
+        &self,
+        credential: &ResourceRef,
+    ) -> ApiResult<ClusterController> {
+        serde_json::from_value(self.call(
+            "Cluster.Controller.Initialize",
+            json!({"credential":credential}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster controller response"))
+    }
+
+    pub fn rebind_cluster_controller(
+        &self,
+        controller: &ResourceRef,
+        credential: &ResourceRef,
+    ) -> ApiResult<ClusterController> {
+        serde_json::from_value(self.call(
+            "Cluster.Controller.RebindCredential",
+            json!({"controller":controller,"credential":credential}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster controller response"))
+    }
+
     pub fn node_credential(&self) -> ApiResult<NodeCredential> {
         serde_json::from_value(self.call("Node.Credential.Get", json!({}))?)
             .map_err(|_| invalid("invalid Node credential response"))

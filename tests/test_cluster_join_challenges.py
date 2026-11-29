@@ -3,7 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
 import json
+import os
 import signal
+import subprocess
 import time
 import unittest
 
@@ -160,6 +162,44 @@ class ClusterJoinChallenges(unittest.TestCase):
         self.assertIn("PreconditionFailed", results)
         self.assertIn(winner["lifecycle"], ("Consumed", "Cancelled"))
         self.assertEqual(winner, self.call("Get", {"id": pending["reference"]["resource_id"]}))
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_JOIN_PREVIOUS_BIN_DIR"), "requires genuine format-153 binaries")
+    def test_earlier_pending_and_consumed_challenges_survive_the_cancellation_upgrade(self):
+        previous = Node(os.environ["PSIOS_TEST_JOIN_PREVIOUS_BIN_DIR"])
+        self.addCleanup(previous.close)
+        old_daemon = previous.daemon.copy()
+        node_id = previous.call("Node.Get", {})["reference"]["resource_id"]
+        parameters = dict(credential=self.pin, ttl_seconds=120)
+        initial = previous.call("Cluster.JoinChallenge.Prepare", parameters)
+        confirmation = dict(challenge=initial["reference"], signed=self.proof(initial))
+        original_receipt = previous.call("Cluster.JoinChallenge.Confirm", confirmation)
+        pending = previous.call("Cluster.JoinChallenge.Prepare", parameters)
+        blocked_proof = dict(challenge=pending["reference"], signed=self.proof(pending))
+        previous.stop(signal.SIGKILL)
+
+        previous.binaries = self.controller.binaries
+        previous.daemon[0] = str(previous.binaries / "psiosd")
+        verify = [*previous.daemon, "verify", "--scratch-dir", previous.base]
+        before = json.loads(subprocess.check_output(verify, timeout=20))
+        self.assertEqual((before["node_id"], before["database_format"], before["migration_required"]),
+                         (node_id, 153, True))
+        previous.start()
+        self.assertEqual(previous.call("Cluster.JoinChallenge.Confirm", confirmation), original_receipt)
+        self.assertEqual(previous.call("Cluster.JoinChallenge.Get", {"id": pending["reference"]["resource_id"]}), pending)
+        cancelled = previous.call("Cluster.JoinChallenge.Cancel", {"challenge": pending["reference"]})
+        self.assertEqual(cancelled["lifecycle"], "Cancelled")
+        with self.assertRaises(Failure) as blocked:
+            previous.call("Cluster.JoinChallenge.Confirm", blocked_proof)
+        self.assertEqual(blocked.exception.code, "PreconditionFailed")
+        previous.stop()
+        after = json.loads(subprocess.check_output(verify, timeout=20))
+        self.assertEqual((after["node_id"], after["database_format"], after["migration_required"]),
+                         (node_id, 154, False))
+        witness = (previous.witness / "head").read_bytes()
+        refused = subprocess.run([*old_daemon, "serve"], capture_output=True, timeout=10)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"SchemaVersionUnsupported", refused.stderr)
+        self.assertEqual((previous.witness / "head").read_bytes(), witness)
 
 
 if __name__ == "__main__":

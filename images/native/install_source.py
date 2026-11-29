@@ -46,8 +46,11 @@ def partition_copy(work, image, partition, name):
         path.unlink(missing_ok=True)
 
 
-def gpt_facts(work, image, layout, *, pass_fds=()):
-    return gpt_identity(create.validate_layout(work, image, layout, pass_fds=pass_fds))
+def gpt_facts(work, image, layout, *, pass_fds=(), expected_boot_gpt=None):
+    table = create.validate_layout(work, image, layout, pass_fds=pass_fds)
+    if expected_boot_gpt is not None and create.boot_gpt_evidence(image, layout, table) != expected_boot_gpt:
+        raise ValueError("disk GPT identity does not match the trusted build receipt")
+    return gpt_identity(table)
 
 
 def gpt_identity(table):
@@ -195,7 +198,8 @@ def check_home(work, home, expected_uuid):
         raise ValueError("factory home partition does not contain only the empty native homes")
 
 
-def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> tuple[Path, dict]:
+def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str,
+                *, target_size=None, allow_larger=False) -> tuple[Path, dict]:
     """Return verified source bytes and authenticated build facts in the private workdir."""
     digest_field(receipt_sha256, "pinned receipt")
     work = work.absolute()
@@ -212,11 +216,18 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str) -> 
         deployment_sha256 = digest_field(manifest.get("deployment_manifest_sha256"), "deployment manifest")
         initramfs_sha256 = digest_field(manifest.get("installed_initramfs_sha256"), "installed initramfs")
         size = layout.image_mib * MIB
+        if target_size is not None and target_size != size:
+            if not allow_larger:
+                raise ValueError("block device and native image must have the same exact size")
+            if target_size < size:
+                raise ValueError("target must fit all factory image partitions")
+            if target_size > MAX_TARGET_BYTES or target_size % SECTOR_BYTES:
+                raise ValueError("larger targets require whole 512-byte sectors and at most 2 TiB")
         staged_image = scratch / "factory.raw"
         create.boot_media.pinned_copy(image, staged_image, image_sha256, size, sparse=True)
         if staged_image.stat().st_size != size:
             raise ValueError("factory image size does not match the pinned receipt")
-        gpt = gpt_facts(scratch, staged_image, layout)
+        gpt = gpt_facts(scratch, staged_image, layout, expected_boot_gpt=manifest.get("boot_gpt"))
         check_efi(scratch, staged_image, manifest["efi_application_sha256"])
         with partition_copy(scratch, staged_image, layout.partitions[1], "factory-state.ext4") as state:
             config_sha256 = check_state(scratch, state, manifest)

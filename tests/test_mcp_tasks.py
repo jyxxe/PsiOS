@@ -72,7 +72,7 @@ class McpTaskTests(McpTaskFixture, unittest.TestCase):
         n = self.node
         tool = "node.pci"
         flags = ("--tool", tool)
-        grant = self.grant([self.node_id], units=8, tools=[tool])
+        grant = self.grant([self.node_id], units=12, tools=[tool])
         wrong = self.grant([self.profile], tools=[tool])
 
         def legacy(access, extra=flags):
@@ -95,22 +95,35 @@ class McpTaskTests(McpTaskFixture, unittest.TestCase):
         properties = listed["inputSchema"]["properties"]
         self.assertEqual((properties["limit"]["maximum"], properties["cursor"]["properties"]["offset"]["maximum"]),
                          (32, 255))
+        self.assertEqual(properties["include_driver_module"], {"type": "boolean", "default": False})
         self.assertEqual(direct(peer, {"path": "/sys"})["structuredContent"], {"code": "InvalidArgument"})
+        self.assertEqual(direct(peer, {"include_driver_module": "true"})["structuredContent"],
+                         {"code": "InvalidArgument"})
         first = self.check_receipt(direct(peer, {"limit": 1}), tool, grant)["result"]
         self.assertEqual(first["devices"], expected[:1])
         cursor = first["next_cursor"]
         second = self.check_receipt(direct(peer, {"limit": 1, "cursor": cursor}), tool, grant)["result"]
         self.assertEqual(second["devices"], expected[1:2])
+        extended = self.check_receipt(direct(peer, {"limit": 1, "include_driver_module": True}),
+                                      tool, grant)["result"]
+        self.assertEqual(extended["devices"], linux_devices(include_driver_module=True)[:1])
+        self.assertNotEqual(extended["snapshot_digest"], first["snapshot_digest"])
+        self.assertEqual(direct(peer, {"limit": 1, "cursor": extended["next_cursor"]})["structuredContent"]["code"],
+                         "ResyncRequired")
+        self.assertEqual(direct(peer, {"limit": 1, "cursor": cursor, "include_driver_module": True})
+                         ["structuredContent"]["code"], "ResyncRequired")
         other = legacy(self.grant([self.node_id], tools=[tool]))
         self.assertEqual(direct(other, {"limit": 1, "cursor": cursor})["structuredContent"]["code"], "ResyncRequired")
 
         invocation = key()
-        arguments = {"name": tool, "arguments": {"limit": 1, "cursor": cursor}}
+        arguments = {"name": tool, "arguments": {"limit": 1, "cursor": extended["next_cursor"],
+                                                  "include_driver_module": True}}
         modern = self.task_wire(grant, extra=flags)
         task = self.task_call(modern, "tools/call", arguments, invocation=invocation)["result"]["taskId"]
         settled = self.wait_status(modern, task)
         page = self.check_receipt(settled["result"], tool, grant)["result"]
-        self.assertEqual((page["devices"], page["snapshot_digest"]), (expected[1:2], first["snapshot_digest"]))
+        self.assertEqual((page["devices"], page["snapshot_digest"]),
+                         (linux_devices(include_driver_module=True)[1:2], extended["snapshot_digest"]))
         modern.close()
         n.stop(signal.SIGKILL)
         n.start()

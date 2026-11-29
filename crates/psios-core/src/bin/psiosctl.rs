@@ -652,6 +652,11 @@ enum JoinChallengeCommand {
         #[arg(long, default_value = "-")]
         proof: String,
     },
+    /// Export both signatures and their historical credential bindings.
+    Evidence {
+        #[arg(default_value = "-")]
+        file: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1237,6 +1242,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let offer: SignedClusterJoinOffer = serde_json::from_value(input(&offer)?)?;
                 let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
                 serde_json::to_value(c.confirm_cluster_join_offer(&offer, &signed)?)?
+            }
+            JoinChallengeCommand::Evidence { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.export_cluster_join_evidence(&challenge)?)?
             }
         },
         Cmd::BlockDevice { id } => c.block_device(&id)?,

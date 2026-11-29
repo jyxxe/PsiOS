@@ -1,5 +1,5 @@
 //! Enrollment records for peers with a confirmed authenticated Cluster offer.
-use super::{JOIN_CHALLENGE_KIND, controller, live, validate_record};
+use super::{JOIN_CHALLENGE_KIND, controller, live, stored_evidence, validate_record};
 use crate::{
     Result,
     db::{Db, Doc},
@@ -60,7 +60,7 @@ fn public(record: &Doc) -> Value {
 pub(crate) fn enroll(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     policy::admin(actor)?;
     let request: Enroll = decode(params)?;
-    let (cluster, _) = controller::scope(db, actor, &request.controller)?;
+    let (cluster, controller_key) = controller::scope(db, actor, &request.controller)?;
     let confirmation = db.of(&request.confirmation.resource_id, JOIN_CHALLENGE_KIND)?;
     validate_record(&confirmation)?;
     let expected = serde_json::to_value(&request.confirmation)?;
@@ -98,6 +98,16 @@ pub(crate) fn enroll(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> 
         "Node join enrollment expired",
     )?;
     let peer: NodeCredential = decode(&confirmation.spec["credential"])?;
+    if let Some(evidence) = stored_evidence(&confirmation)? {
+        evidence
+            .verify(&request.confirmation, &cluster, &controller_key, &peer)
+            .map_err(|_| {
+                crate::err(
+                    "RecoveryRequired",
+                    "stored membership transcript failed verification",
+                )
+            })?;
+    }
     let (joining, same_node): (u32, u32) = db.c.query_row(
         "SELECT count(*), coalesce(sum((body->>'node_id')=?1),0) FROM current
          WHERE kind=?2 AND body->>'cluster_id'=?3 AND body->>'lifecycle'='Joining'",

@@ -1,7 +1,10 @@
 """Authenticate both Node signers across independently initialized Core processes."""
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
+import signal
+import sqlite3
 import unittest
 
 from support import Failure, Node
@@ -92,8 +95,45 @@ class ClusterJoinOffers(unittest.TestCase):
         self.assertEqual(accepted, controller.call(confirm, dict(reference, signed=signed, offer=offer)))
         self.denied(controller, confirm, dict(reference, signed=signed), "PreconditionFailed")
         self.denied(controller, attest, reference, "PreconditionFailed")
+
+        export = "Cluster.JoinChallenge.ExportEvidence"
+        evidence_request = {"challenge": accepted["reference"]}
+        self.denied(controller, export, reference, "PreconditionFailed")
+        self.denied(controller, export, evidence_request, "PermissionDenied", observer["token"])
+        accepted_file = controller.base / "confirmation.json"
+        accepted_file.write_text(json.dumps(accepted))
+        exported = controller.cli(controller.witness / "owner.token", "cluster-join-challenge", "evidence",
+                                  str(accepted_file))
+        self.assertEqual(exported["reference"], accepted["reference"])
+        self.assertEqual(exported["confirmation"], accepted["confirmation"])
+        self.assertEqual(exported["transcript"], dict(
+            cluster=cluster, controller=controller_key, peer=peer_key, offer=offer, peer_proof=signed))
+        self.assertNotIn("authenticated_transcript", accepted)
+
+        legacy = controller.call(prepare, dict(credential=peer_key, ttl_seconds=120))
+        legacy_signed = peer.call("Node.Credential.Prove",
+                                  {key: legacy[key] for key in ("credential", "audience", "challenge")})
+        legacy_receipt = controller.call(confirm, dict(challenge=legacy["reference"], signed=legacy_signed))
+        self.denied(controller, export, {"challenge": legacy_receipt["reference"]}, "UnsupportedCapability")
+
         peer.call("Node.Credential.Rotate", {"expected_version": peer_key["reference"]["version"]})
         self.denied(peer, prove, request, "PreconditionFailed")
+        controller.call("Node.Credential.Rotate", {"expected_version": controller_key["reference"]["version"]})
+        controller.stop(signal.SIGKILL)
+        controller.start()
+        self.assertEqual(exported, controller.call(export, evidence_request))
+
+        resource = accepted["reference"]["resource_id"]
+        with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
+            revision, current = conn.execute("SELECT rev, body FROM current WHERE id=?", (resource,)).fetchone()
+            body = json.loads(current)
+            proof = body["authenticated_transcript"]["peer_proof"]
+            signature = proof["signature"]
+            proof["signature"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+            encoded = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
+        damaged = dict(accepted["reference"], digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
+        self.denied(controller, export, {"challenge": damaged}, "RecoveryRequired")
 
 
 if __name__ == "__main__":

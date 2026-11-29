@@ -9,8 +9,8 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use psios_api::{
-    NodeCredential, NodeCredentialState, NodeJoinChallenge, ResourceRef, SignedClusterJoinOffer,
-    SignedNodeJoinProof, canonical, sha256,
+    ClusterJoinEvidence, ClusterJoinTranscript, NodeCredential, NodeCredentialState,
+    NodeJoinChallenge, ResourceRef, SignedClusterJoinOffer, SignedNodeJoinProof, canonical, sha256,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
@@ -22,6 +22,7 @@ pub(crate) const CANCEL_FORMAT: u32 = JOIN_FORMAT + 1;
 pub(crate) const CONTROLLER_FORMAT: u32 = CANCEL_FORMAT + 1;
 pub(crate) const OFFER_RECEIPT_FORMAT: u32 = CONTROLLER_FORMAT + 1;
 pub(crate) const MEMBER_FORMAT: u32 = OFFER_RECEIPT_FORMAT + 1;
+pub(crate) const TRANSCRIPT_FORMAT: u32 = MEMBER_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]
@@ -275,10 +276,80 @@ pub(crate) fn confirm(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value>
     body["lifecycle"] = json!("Consumed");
     body["confirmation"] =
         json!({"challenge_ref":expected,"proof_digest":proof_digest,"confirmed_at":now()});
-    if let Some(digest) = offer_digest {
+    if let Some((offer, digest)) = request.offer.zip(offer_digest) {
+        let (cluster, controller) = scope.ok_or_else(|| {
+            err(
+                "RecoveryRequired",
+                "authenticated offer has no Cluster binding",
+            )
+        })?;
         body["confirmation"]["offer_digest"] = json!(digest);
+        body["authenticated_transcript"] = serde_json::to_value(ClusterJoinTranscript {
+            cluster,
+            controller,
+            peer: credential,
+            offer,
+            peer_proof: request.signed,
+        })?;
     }
     Ok(public(&db.status(&record, body)?, false))
+}
+
+fn stored_evidence(record: &Doc) -> Result<Option<ClusterJoinEvidence>> {
+    let Some(transcript) = record.body.get("authenticated_transcript") else {
+        return Ok(None);
+    };
+    let decode_evidence = || -> Result<ClusterJoinEvidence> {
+        Ok(ClusterJoinEvidence {
+            reference: decode(&record.reference())?,
+            confirmation: decode(&record.body["confirmation"])?,
+            transcript: decode(transcript)?,
+        })
+    };
+    let evidence = decode_evidence()
+        .map_err(|_| err("RecoveryRequired", "invalid stored Cluster join transcript"))?;
+    require(
+        serde_json::to_value(&evidence.transcript.peer)? == record.spec["credential"]
+            && serde_json::to_value(&evidence.transcript.cluster.reference)?
+                == record.spec["controller"],
+        "RecoveryRequired",
+        "stored Cluster join transcript disagrees with the challenge pin",
+    )?;
+    Ok(Some(evidence))
+}
+
+pub(crate) fn export_evidence(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: ExactChallenge = decode(params)?;
+    let record = db.of(&request.challenge.resource_id, JOIN_CHALLENGE_KIND)?;
+    validate_record(&record)?;
+    require(
+        record.body["lifecycle"] == "Consumed"
+            && record.reference() == serde_json::to_value(&request.challenge)?,
+        "PreconditionFailed",
+        "expected the exact consumed Cluster challenge revision",
+    )?;
+    let evidence = stored_evidence(&record)?.ok_or_else(|| {
+        err(
+            "UnsupportedCapability",
+            "a full transcript is unavailable for this confirmation",
+        )
+    })?;
+    let transcript = &evidence.transcript;
+    evidence
+        .verify(
+            &request.challenge,
+            &transcript.cluster,
+            &transcript.controller,
+            &transcript.peer,
+        )
+        .map_err(|_| {
+            err(
+                "RecoveryRequired",
+                "stored Cluster join transcript failed verification",
+            )
+        })?;
+    Ok(serde_json::to_value(evidence)?)
 }
 
 pub(crate) fn cancel(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {

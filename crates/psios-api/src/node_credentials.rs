@@ -141,6 +141,70 @@ pub struct SignedClusterJoinOffer {
     pub controller_proof: SignedNodeJoinProof,
 }
 
+/// The two public signatures and historical credential bindings for an authenticated join.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterJoinTranscript {
+    pub cluster: ClusterController,
+    pub controller: NodeCredential,
+    pub peer: NodeCredential,
+    pub offer: SignedClusterJoinOffer,
+    pub peer_proof: SignedNodeJoinProof,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterJoinEvidence {
+    pub reference: ResourceRef,
+    pub confirmation: NodeJoinConfirmation,
+    pub transcript: ClusterJoinTranscript,
+}
+
+impl ClusterJoinEvidence {
+    /// Verify both signatures against an independently trusted receipt and historical pins.
+    pub fn verify(
+        &self,
+        expected: &ResourceRef,
+        cluster: &ClusterController,
+        controller: &NodeCredential,
+        peer: &NodeCredential,
+    ) -> ApiResult<()> {
+        let transcript = &self.transcript;
+        if transcript.cluster != *cluster
+            || transcript.controller != *controller
+            || transcript.peer != *peer
+        {
+            return Err(ApiError::new(
+                "PreconditionFailed",
+                "join evidence does not match the trusted historical pins",
+            )
+            .into());
+        }
+        let original = &transcript.offer.challenge.reference;
+        let offer_digest = sha256(&canonical(&json!(transcript.offer)));
+        let proof_digest = sha256(&canonical(&json!(transcript.peer_proof)));
+        if self.reference != *expected
+            || self.reference.resource_id != original.resource_id
+            || self.reference.version == original.version
+            || self.confirmation.challenge_ref != *original
+            || self.confirmation.offer_digest.as_deref() != Some(offer_digest.as_str())
+            || self.confirmation.proof_digest != proof_digest
+        {
+            return Err(ApiError::new(
+                "IntegrityMismatch",
+                "join evidence disagrees with the confirmation receipt",
+            )
+            .into());
+        }
+        transcript.offer.verify(cluster, controller, peer)?;
+        transcript.peer_proof.verify(
+            peer,
+            &cluster.cluster_id,
+            &transcript.offer.peer_proof_nonce()?,
+        )
+    }
+}
+
 impl NodeJoinChallenge {
     /// A domain-separated digest of the pending offer, carried as the controller proof nonce.
     pub fn controller_offer_nonce(&self) -> ApiResult<String> {
@@ -219,6 +283,17 @@ impl SignedClusterJoinOffer {
 }
 
 impl Client {
+    pub fn export_cluster_join_evidence(
+        &self,
+        challenge: &ResourceRef,
+    ) -> ApiResult<ClusterJoinEvidence> {
+        serde_json::from_value(self.call(
+            "Cluster.JoinChallenge.ExportEvidence",
+            json!({"challenge":challenge}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster join evidence response"))
+    }
+
     pub fn enroll_cluster_member(
         &self,
         controller: &ResourceRef,

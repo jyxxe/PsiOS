@@ -49,6 +49,7 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Cluster.JoinChallenge.Confirm" => crate::cluster::confirm(db, actor, p),
         "Cluster.JoinChallenge.Cancel" => crate::cluster::cancel(db, actor, p),
         "Cluster.JoinChallenge.Attest" => crate::cluster::attest(db, actor, p),
+        "Cluster.JoinChallenge.ExportEvidence" => crate::cluster::export_evidence(db, actor, p),
         "Cluster.Controller.Get" => crate::cluster::controller::get(db, actor, p),
         "Cluster.Controller.Initialize" => crate::cluster::controller::initialize(db, actor, p),
         "Cluster.Controller.RebindCredential" => crate::cluster::controller::rebind(db, actor, p),

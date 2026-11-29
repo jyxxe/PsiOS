@@ -52,6 +52,9 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Cluster.Controller.Get" => crate::cluster::controller::get(db, actor, p),
         "Cluster.Controller.Initialize" => crate::cluster::controller::initialize(db, actor, p),
         "Cluster.Controller.RebindCredential" => crate::cluster::controller::rebind(db, actor, p),
+        "Cluster.Member.Enroll" => crate::cluster::member::enroll(db, actor, p),
+        "Cluster.Member.Get" => crate::cluster::member::get(db, actor, p),
+        "Cluster.Member.Withdraw" => crate::cluster::member::withdraw(db, actor, p),
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),
@@ -413,6 +416,8 @@ impl Store {
                     | "Cluster.JoinChallenge.Attest"
                     | "Cluster.Controller.Initialize"
                     | "Cluster.Controller.RebindCredential"
+                    | "Cluster.Member.Enroll"
+                    | "Cluster.Member.Withdraw"
                     | "BlockDevice.Retire"
                     | "Principal.Revoke"
                     | "Delegation.Create"

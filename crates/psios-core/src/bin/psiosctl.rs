@@ -535,6 +535,11 @@ enum Cmd {
         #[command(subcommand)]
         command: ClusterControllerCommand,
     },
+    /// Enroll or withdraw a locally recorded Cluster member.
+    ClusterMember {
+        #[command(subcommand)]
+        command: ClusterMemberCommand,
+    },
     /// Read the state of a specifically authorized enrolled block device.
     BlockDevice {
         id: String,
@@ -663,6 +668,25 @@ enum ClusterControllerCommand {
         controller: String,
         #[arg(long, default_value = "-")]
         credential: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClusterMemberCommand {
+    /// Enroll using the active controller and an authenticated confirmation receipt.
+    Enroll {
+        #[arg(long)]
+        controller: String,
+        #[arg(long, default_value = "-")]
+        confirmation: String,
+    },
+    Get {
+        id: String,
+    },
+    /// Withdraw the exact joining Member revision.
+    Withdraw {
+        #[arg(default_value = "-")]
+        file: String,
     },
 }
 
@@ -1125,6 +1149,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     serde_json::from_value(input(&controller)?["reference"].clone())?;
                 let credential: NodeCredential = serde_json::from_value(input(&credential)?)?;
                 c.rebind_cluster_controller(&controller, &credential.reference)?
+            }
+        })?,
+        Cmd::ClusterMember { command } => serde_json::to_value(match command {
+            ClusterMemberCommand::Enroll {
+                controller,
+                confirmation,
+            } => {
+                if controller == "-" && confirmation == "-" {
+                    return Err(
+                        "controller and confirmation cannot both read standard input".into(),
+                    );
+                }
+                let controller: ResourceRef =
+                    serde_json::from_value(input(&controller)?["reference"].clone())?;
+                let confirmation: ResourceRef =
+                    serde_json::from_value(input(&confirmation)?["reference"].clone())?;
+                c.enroll_cluster_member(&controller, &confirmation)?
+            }
+            ClusterMemberCommand::Get { id } => c.cluster_member(&id)?,
+            ClusterMemberCommand::Withdraw { file } => {
+                let member: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                c.withdraw_cluster_member(&member)?
             }
         })?,
         Cmd::ClusterJoinChallenge { command } => match command {

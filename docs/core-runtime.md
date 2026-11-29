@@ -71,6 +71,8 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 在本机 CLI 中，控制端运行 `psiosctl cluster-join-challenge attest challenge.json > offer.json`。对端使用独立取得的控制器绑定与公钥，运行 `psiosctl node-credential prove-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > proof.json`。控制端用 `psiosctl cluster-join-challenge confirm-offer --offer offer.json --proof proof.json` 验证双方签名并记录回执。对端签名绑定完整邀请和控制器原签名。回执包含 `offer_digest`，重试需提供相同邀请和证明。
 
+控制端可在原挑战期限内运行 `psiosctl cluster-member enroll --controller controller.json --confirmation confirmed.json`，为包含 `offer_digest` 的确认回执登记 `Joining` 成员。每份回执只能登记一次，同一节点只能有一项待加入的成员记录，控制器最多有 128 项待加入记录。可用 `psiosctl cluster-member get ID` 查询，或用 `psiosctl cluster-member withdraw member.json` 将精确修订转为 `Left`。退出后重新加入需要新回执。能力协商、`Ready` 准入、租约和共享资源授权仍待实现。[成员登记与重启验收](../tests/test_cluster_member_enrollment.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

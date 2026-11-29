@@ -103,6 +103,30 @@ pub struct ClusterController {
     pub lifecycle: ClusterControllerState,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ClusterMemberState {
+    Joining,
+    Left,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClusterMember {
+    pub reference: ResourceRef,
+    pub cluster_id: String,
+    pub controller_node: String,
+    pub node_id: String,
+    pub credential: ResourceRef,
+    pub confirmation: ResourceRef,
+    pub offer_digest: String,
+    pub proof_digest: String,
+    pub lifecycle: ClusterMemberState,
+    pub enrolled_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_from: Option<ResourceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at: Option<String>,
+}
+
 /// A cluster-scoped challenge signed by the local controller's bound Node credential.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -189,6 +213,28 @@ impl SignedClusterJoinOffer {
 }
 
 impl Client {
+    pub fn enroll_cluster_member(
+        &self,
+        controller: &ResourceRef,
+        confirmation: &ResourceRef,
+    ) -> ApiResult<ClusterMember> {
+        serde_json::from_value(self.call(
+            "Cluster.Member.Enroll",
+            json!({"controller":controller,"confirmation":confirmation}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster Member enrollment response"))
+    }
+
+    pub fn cluster_member(&self, id: &str) -> ApiResult<ClusterMember> {
+        serde_json::from_value(self.call("Cluster.Member.Get", json!({"id":id}))?)
+            .map_err(|_| invalid("invalid Cluster Member response"))
+    }
+
+    pub fn withdraw_cluster_member(&self, member: &ResourceRef) -> ApiResult<ClusterMember> {
+        serde_json::from_value(self.call("Cluster.Member.Withdraw", json!({"member":member}))?)
+            .map_err(|_| invalid("invalid Cluster Member withdrawal response"))
+    }
+
     pub fn cluster_controller(&self) -> ApiResult<ClusterController> {
         serde_json::from_value(self.call("Cluster.Controller.Get", json!({}))?)
             .map_err(|_| invalid("invalid Cluster controller response"))

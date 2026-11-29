@@ -172,6 +172,7 @@ struct ConversationMessages {
     id: String,
     cursor: Option<String>,
     thread_id: Option<String>,
+    contains: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -488,6 +489,9 @@ impl CoreRequest {
                 let mut query = json!({"id":request.id,"cursor":request.cursor,"limit":16});
                 if let Some(thread) = request.thread_id {
                     query["thread_id"] = json!(thread);
+                }
+                if let Some(term) = request.contains {
+                    query["contains"] = json!(term);
                 }
                 let page = client.call("Message.List", query)?;
                 let messages = page["items"].as_array().ok_or_else(|| {

@@ -621,13 +621,23 @@ async function test() {
       'hasMarkup: !!entry.querySelector("em"), hasThreadButton: !!entry.querySelector("button")}; })()');
     assert.deepEqual(firstMessage, {focus: "chat-detail", text: "现场记录 1\n<em>以文字显示</em>",
       hasMarkup: false, hasThreadButton: false});
+    await evaluate('document.querySelector("#chat-search-input").value = "before membership, private"');
+    await click("#chat-search-submit");
+    await waitFor("hidden history absent from search", 'document.querySelector("#chat-content .empty")?.textContent === "没有匹配消息。"');
+    await click("#chat-search-clear");
+    await waitFor("unfiltered visible history", 'document.querySelectorAll(".chat-entry").length === 16');
     await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
     await waitFor("visible thread only", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
       'document.querySelector(".chat-entry p").textContent.startsWith("现场记录 2\\n") && ' +
       'Array.from(document.querySelectorAll(".chat-entry p")).at(-1).textContent.startsWith("现场记录 18\\n")');
     assert.ok(await evaluate('document.querySelector("#chat-composer").hidden && !document.querySelector("#chat-thread-back").hidden'));
+    await evaluate('document.querySelector("#chat-search-input").value = "记录 18"');
+    await click("#chat-search-submit");
+    await waitFor("literal search stays in the current thread", 'document.querySelectorAll(".chat-entry").length === 1 && ' +
+      'document.querySelector(".chat-entry p").textContent.startsWith("现场记录 18")');
     await click("#chat-thread-back");
-    await waitFor("back to conversation history", 'document.querySelectorAll(".chat-entry").length === 16');
+    await waitFor("back to unfiltered conversation history", 'document.querySelectorAll(".chat-entry").length === 16 && ' +
+      '!document.querySelector("#chat-search-input").value');
     await click("#chat-history-next");
     await waitFor("later messages", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
       'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 17")');

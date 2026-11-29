@@ -177,6 +177,13 @@
                 <button id="close-chat" type="button">返回列表</button>
               </header>
               <button id="chat-thread-back" type="button" hidden>返回会话</button>
+              <form id="chat-search" role="search" class="chat-search">
+                <label for="chat-search-input">搜索消息</label>
+                <input id="chat-search-input" type="search" maxlength="256" />
+                <button id="chat-search-submit" type="submit">查找</button>
+                <button id="chat-search-clear" type="button" hidden>清除搜索</button>
+              </form>
+              <p id="chat-search-status" class="message" role="status"></p>
               <div id="chat-content" aria-live="polite"></div>
               <div class="pagination" aria-label="会话历史分页">
                 <button id="chat-history-previous" type="button">较早消息</button>

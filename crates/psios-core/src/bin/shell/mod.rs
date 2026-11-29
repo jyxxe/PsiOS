@@ -88,6 +88,7 @@ pub(super) struct Options {
     pub resolver_delegation: Option<String>,
     pub pci_delegation: Option<String>,
     pub usb_delegation: Option<String>,
+    pub application_actions_delegation: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -102,6 +103,7 @@ enum Endpoint {
     Tasks,
     Applications,
     ApplicationReleases,
+    ApplicationAction,
     VolumeDirectory,
     VolumePreview,
     Conversations,
@@ -152,6 +154,20 @@ struct ApplicationReleases {
 }
 
 #[derive(Deserialize)]
+enum ApplicationAction {
+    Start,
+    Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplicationActionRequest {
+    reference: ResourceRef,
+    action: ApplicationAction,
+    key: String,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DirectoryPage {
     after_id: Option<String>,
@@ -182,6 +198,7 @@ struct ReviewWorkItem {
 struct ConversationMessages {
     id: String,
     cursor: Option<String>,
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +206,7 @@ struct ConversationMessages {
 struct ChatDraft {
     id: String,
     text: String,
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +297,7 @@ enum CoreRequest {
     NodeInventory(DeviceBus, String, Option<DeviceInventoryCursor>),
     Applications(Page),
     ApplicationReleases(ApplicationReleases),
+    ApplicationAction(ApplicationActionRequest, String),
     VolumeDirectory(files::Directory, VolumeAccess),
     VolumePreview(files::Preview, VolumeAccess),
     Conversations(DirectoryPage),
@@ -471,6 +490,36 @@ impl CoreRequest {
                     }),
                 ))
             }
+            Self::ApplicationAction(request, delegation) => {
+                let reference = json!(request.reference);
+                let resolved = client.call("Resource.Resolve", json!({"reference": reference}))?;
+                if resolved["reference"] != reference
+                    || resolved["resource"]["kind"] != "Application"
+                {
+                    return Err(ApiError::new(
+                        "PreconditionFailed",
+                        "expected an exact application reference",
+                    )
+                    .into());
+                }
+                let tool = match request.action {
+                    ApplicationAction::Start => "application.start",
+                    ApplicationAction::Stop => "application.stop",
+                };
+                check()?;
+                let prepared = client.call("Task.Prepare", json!({
+                    "tool": tool,
+                    "input": {"id": request.reference.resource_id, "expected_resource_version": request.reference.version},
+                    "key": request.key,
+                    "delegation_id": delegation,
+                }))?;
+                check()?;
+                let accepted = client.call("Task.Submit", prepared)?;
+                let id = accepted["task_id"].as_str().ok_or_else(|| {
+                    ApiError::new("RecoveryRequired", "application task receipt is malformed")
+                })?;
+                Ok(json_response(StatusCode::ACCEPTED, json!({"task_id": id})))
+            }
             Self::Conversations(request) => {
                 let page = client.call(
                     "Conversation.List",
@@ -499,10 +548,11 @@ impl CoreRequest {
                 ))
             }
             Self::ConversationMessages(request) => {
-                let page = client.call(
-                    "Message.List",
-                    json!({"id":request.id,"cursor":request.cursor,"limit":16}),
-                )?;
+                let mut query = json!({"id":request.id,"cursor":request.cursor,"limit":16});
+                if let Some(thread) = request.thread_id {
+                    query["thread_id"] = json!(thread);
+                }
+                let page = client.call("Message.List", query)?;
                 let messages = page["items"].as_array().ok_or_else(|| {
                     ApiError::new("RecoveryRequired", "conversation history is malformed")
                 })?;
@@ -521,6 +571,11 @@ impl CoreRequest {
                             "from":message["sender_principal_id"],
                             "accepted_at":message["accepted_at"],
                             "text":text,
+                            "thread_id":if entry["thread_anchor"].as_bool() == Some(true) {
+                                &message["message_id"]
+                            } else {
+                                &message["thread_id"]
+                            },
                         })
                     })
                     .collect::<Vec<_>>();
@@ -671,10 +726,12 @@ impl CoreRequest {
                 })?;
                 check()?;
                 let key = format!("{namespace}:{}", uuid::Uuid::new_v4().simple());
-                let prepared = client.call(
-                    "Message.Prepare",
-                    json!({"conversation_id":draft.id,"client_send_id":key,"text":draft.text}),
-                )?;
+                let mut request =
+                    json!({"conversation_id":draft.id,"client_send_id":key,"text":draft.text});
+                if let Some(thread) = draft.thread_id {
+                    request["thread_id"] = json!(thread);
+                }
+                let prepared = client.call("Message.Prepare", request)?;
                 Ok(json_response(StatusCode::OK, json!({"prepared":prepared})))
             }
             Self::SendChatMessage(request) => {
@@ -948,6 +1005,22 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
         Endpoint::ApplicationReleases => Ok(CoreRequest::ApplicationReleases(
             serde_json::from_value(data).map_err(|_| INVALID)?,
         )),
+        Endpoint::ApplicationAction => {
+            let request: ApplicationActionRequest =
+                serde_json::from_value(data).map_err(|_| INVALID)?;
+            if !uuid::Uuid::parse_str(&request.key)
+                .is_ok_and(|key| key.hyphenated().to_string() == request.key)
+            {
+                return Err(INVALID);
+            }
+            Ok(CoreRequest::ApplicationAction(
+                request,
+                options
+                    .application_actions_delegation
+                    .clone()
+                    .ok_or(INVALID)?,
+            ))
+        }
         Endpoint::VolumeDirectory => Ok(CoreRequest::VolumeDirectory(
             serde_json::from_value(data).map_err(|_| INVALID)?,
             options.files.clone().ok_or(INVALID)?,
@@ -1092,6 +1165,9 @@ impl Shell {
             "/api/tasks" => Endpoint::Tasks,
             "/api/applications" => Endpoint::Applications,
             "/api/application-releases" => Endpoint::ApplicationReleases,
+            "/api/application-action" if self.options.application_actions_delegation.is_some() => {
+                Endpoint::ApplicationAction
+            }
             "/api/volume-directory" if self.options.files.is_some() => Endpoint::VolumeDirectory,
             "/api/volume-preview"
                 if self
@@ -1140,6 +1216,9 @@ impl Shell {
                 "observe_pci":self.options.pci_delegation.is_some(),
                 "observe_usb":self.options.usb_delegation.is_some(),
             });
+            if self.options.application_actions_delegation.is_some() {
+                reply["manage_applications"] = json!(true);
+            }
             if let Some(files) = &self.options.files {
                 reply["browse_files"] = json!(true);
                 if files.preview {

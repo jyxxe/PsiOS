@@ -3,6 +3,7 @@ from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import signal
@@ -13,8 +14,8 @@ from support import Failure, Node, target
 
 
 class ClusterNodeProfile(unittest.TestCase):
-    def node(self):
-        node = Node()
+    def node(self, binaries=None):
+        node = Node(binaries)
         self.addCleanup(node.close)
         return node, node.call("Node.Credential.Rotate", {})
 
@@ -199,6 +200,41 @@ class ClusterNodeProfile(unittest.TestCase):
             conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
         changed = dict(left["reference"], digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
         self.denied(controller, method, {"member": changed}, "RecoveryRequired")
+
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_PREVIOUS_CLUSTER_PROFILE_BIN_DIR"),
+                         "requires exact format 160 Core binaries")
+    def test_upgraded_member_keeps_the_old_digest_and_retains_new_signatures(self):
+        from cluster_profile_upgrade import upgrade
+
+        previous = os.environ["PSIOS_TEST_PREVIOUS_CLUSTER_PROFILE_BIN_DIR"]
+        controller, controller_key = self.node(previous)
+        peer, peer_key = self.node(previous)
+        cluster = controller.call("Cluster.Controller.Initialize", {"credential": controller_key["reference"]})
+        export = "Cluster.Member.ExportCompatibilityEvidence"
+
+        def observation():
+            offer, receipt = self.exchange(controller, peer, controller_key, peer_key, cluster)
+            signed = peer.call("Node.Credential.ProfileForCluster", dict(
+                offer=offer, cluster=cluster, controller=controller_key))
+            return dict(controller=cluster["reference"], confirmation=receipt["reference"], signed=signed)
+
+        original = observation()
+        member = controller.call("Cluster.Member.Enroll", {
+            "controller": original["controller"], "confirmation": original["confirmation"],
+        })
+        record = "Cluster.Member.RecordCompatibility"
+        request = dict(original, member=member["reference"])
+        recorded = controller.call(record, request)
+        current = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug"))
+        upgrade(controller, current, previous_format=160, next_format=161)
+        self.assertEqual(controller.call(record, request), recorded)
+        self.denied(controller, export, {"member": recorded["reference"]}, "UnsupportedCapability")
+        fresh = observation()
+        updated = controller.call(record, dict(fresh, member=recorded["reference"]))
+        evidence = controller.call(export, {"member": updated["reference"]})
+        self.assertEqual(evidence["proof"], fresh["signed"]["proof"])
+        self.assertEqual(evidence["compatibility"], updated["compatibility"])
 
 
 if __name__ == "__main__":

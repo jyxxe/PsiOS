@@ -14,20 +14,20 @@ def verify(node):
     return json.loads(result)
 
 
-def upgrade(node, binaries):
+def upgrade(node, binaries, previous_format=159, next_format=160):
     old_daemon = node.daemon.copy()
     identity = node.call("Node.Get", {})["reference"]["resource_id"]
     node.stop(signal.SIGKILL)
     node.binaries = binaries.resolve()
     node.daemon[0] = str(node.binaries / "psiosd")
     before = verify(node)
-    assert (before["database_format"], before["migration_required"]) == (159, True), before
+    assert (before["database_format"], before["migration_required"]) == (previous_format, True), before
     node.start()
     assert node.call("Node.Get", {})["reference"]["resource_id"] == identity
     node.stop()
     after = verify(node)
     assert (after["database_format"], after["witness"], after["migration_required"]) == (
-        160, "Confirmed", False), after
+        next_format, "Confirmed", False), after
     head_path = node.witness / "head"
     previous_head = head_path.read_bytes()
     failed = subprocess.run([*old_daemon, "serve"], capture_output=True, timeout=15)

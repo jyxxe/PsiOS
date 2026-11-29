@@ -1,4 +1,6 @@
 //! Bounded observations of installed applications through the local Flatpak backend.
+pub(crate) mod context;
+
 use super::sysfs::{inventory_page, validate_inventory};
 use crate::{Result, command, err, host::Work, linux_clock, now, require};
 use psios_api::{DeviceInventoryQuery, sha256};
@@ -125,6 +127,26 @@ fn flatpak(args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+fn full_commit(reference: &str, deadline: Instant) -> Result<String> {
+    let bytes = flatpak(
+        &["info", "--system", "--show-commit", "--", reference],
+        deadline,
+    )?;
+    let commit = std::str::from_utf8(&bytes).map_err(|_| {
+        err(
+            "DependencyUnavailable",
+            "Flatpak returned invalid commit metadata",
+        )
+    })?;
+    let commit = commit.strip_suffix('\n').unwrap_or(commit);
+    require(
+        commit.len() == 64 && commit_bytes(commit),
+        "DependencyUnavailable",
+        "Flatpak returned an invalid full deployment commit",
+    )?;
+    Ok(commit.to_owned())
+}
+
 fn sample(deadline: Instant) -> Result<Vec<Application>> {
     let list = flatpak(
         &[
@@ -138,34 +160,13 @@ fn sample(deadline: Instant) -> Result<Vec<Application>> {
     let mut rows = applications(&list)?;
     // The list renderer abbreviates commits even when its display column is full width.
     for application in &mut rows {
-        let commit = flatpak(
-            &[
-                "info",
-                "--system",
-                "--show-commit",
-                "--",
-                &application.reference,
-            ],
-            deadline,
-        )?;
-        let commit = std::str::from_utf8(&commit).map_err(|_| {
-            err(
-                "DependencyUnavailable",
-                "Flatpak returned invalid commit metadata",
-            )
-        })?;
-        let commit = commit.strip_suffix('\n').unwrap_or(commit);
-        require(
-            commit.len() == 64 && commit_bytes(commit),
-            "DependencyUnavailable",
-            "Flatpak returned an invalid full deployment commit",
-        )?;
+        let commit = full_commit(&application.reference, deadline)?;
         require(
             commit.starts_with(&application.commit),
             "Conflict",
             "Flatpak deployment changed during observation",
         )?;
-        application.commit = commit.to_owned();
+        application.commit = commit;
     }
     Ok(rows)
 }

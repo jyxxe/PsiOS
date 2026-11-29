@@ -309,6 +309,7 @@ pub fn perform(w: &Work, checkpoint: impl FnOnce(&Value) -> Result<()>) -> Resul
         Action::Pci(query) => pci::observe(w, query),
         Action::Usb(query) => usb::observe(w, query),
         Action::FlatpakApplications(query) => flatpak::observe(w, query),
+        Action::FlatpakContext(query) => flatpak::context::observe(query),
         Action::RoutingRules(q) => network::observe_rules(q, w),
         Action::Processes(p) => process::page(&w.target.id, p),
         Action::InspectProcess(expected) => process::inspect(&w.target.id, expected),

@@ -59,7 +59,13 @@ export function chatView(request, byId, element, message) {
 
   async function loadHistory(id, name, pages = [null], focus = false) {
     const revision = ++historyRevision;
-    if (selection !== id) composer.hide();
+    if (selection !== id) {
+      composer.hide();
+      if (selection !== null) {
+        history = [null];
+        nextMessage = null;
+      }
+    }
     selection = id;
     for (const button of rows.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.conversationId === id));
@@ -81,8 +87,14 @@ export function chatView(request, byId, element, message) {
     } catch (error) {
       if (revision !== historyRevision) return;
       if (error.code === "CursorExpired" && pages.length > 1) {
+        history = [null];
+        nextMessage = null;
         await loadHistory(id, name, [null], focus);
         return;
+      }
+      if (error.code === "PermissionDenied" || error.code === "NotFound") {
+        history = [null];
+        nextMessage = null;
       }
       composer.hide();
       content.replaceChildren(element("p", error.message, "message error"));
@@ -120,7 +132,12 @@ export function chatView(request, byId, element, message) {
       message(notice, "");
       selection = null;
       const restored = page.items.find(conversation => conversation.id === selected);
-      if (restored) void loadHistory(restored.id, restored.name, savedHistory);
+      if (restored) {
+        void loadHistory(restored.id, restored.name, savedHistory);
+      } else {
+        history = [null];
+        nextMessage = null;
+      }
     } catch (error) {
       if (revision === listRevision) message(notice, error.message, true);
     }
@@ -134,15 +151,17 @@ export function chatView(request, byId, element, message) {
     const button = rows.querySelector('button[aria-pressed="true"]');
     selection = null;
     history = [null];
+    nextMessage = null;
     clearHistory();
     button?.setAttribute("aria-pressed", "false");
     button?.focus();
   });
   return {
-    show: loadList, hide,
+    show: () => loadList(),
+    hide,
     reset() { reset(); composer.reset(); },
     capability: composer.capability,
-    refresh: () => loadList([null], selection, [null]),
+    refresh: () => loadList(),
   };
 }
 

@@ -84,11 +84,13 @@ function click(selector) {
   return evaluate("document.querySelector(" + JSON.stringify(selector) + ").click()");
 }
 
-async function keyboardActivate(selector) {
+async function keyboardActivate(selector, useSpace = false) {
   await evaluate("document.querySelector(" + JSON.stringify(selector) + ").focus()");
-  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter",
-    text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
-  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  const key = useSpace ? { key: " ", code: "Space", windowsVirtualKeyCode: 32 }
+    : { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+  const text = useSpace ? " " : "\r";
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text, unmodifiedText: text });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 }
 
 async function selectTask(id) {
@@ -140,12 +142,23 @@ async function verifyNodePci() {
   const address = value => 'document.querySelector("#node-pci-rows th")?.textContent === ' + JSON.stringify(value);
   assert.ok(await evaluate('!document.querySelector("#node-pci").hidden'));
   await keyboardActivate("#node-pci-read");
-  await waitFor("observed PCI device", address(input.addresses[0]));
-  if (input.addresses.length > 6) {
+  await waitFor("observed PCI device", address(input.devices[0].address));
+  assert.ok(await evaluate('document.querySelector("#node-pci-module-column").hidden && !document.querySelector(".pci-driver-module")'));
+  await keyboardActivate("#node-pci-include-module", true);
+  assert.ok(await evaluate('!document.querySelector("#node-pci-rows th") && document.querySelector("#node-pci-next").disabled'));
+  await keyboardActivate("#node-pci-read");
+  const modules = 'Array.from(document.querySelectorAll(".pci-driver-module"), cell => cell.textContent)';
+  const checkModules = (start, end) => input.devices.slice(start, end).map(device => device.driver_module ?? "—");
+  await waitFor("PCI page with module attribution", address(input.devices[0].address));
+  assert.ok(await evaluate('!document.querySelector("#node-pci-module-column").hidden'));
+  assert.deepEqual(await evaluate(modules), checkModules(0, 6));
+  if (input.devices.length > 6) {
     await keyboardActivate("#node-pci-next");
-    await waitFor("next PCI page", address(input.addresses[6]));
+    await waitFor("next PCI page", address(input.devices[6].address));
+    assert.deepEqual(await evaluate(modules), checkModules(6, 12));
     await keyboardActivate("#node-pci-prev");
-    await waitFor("first PCI page", address(input.addresses[0]));
+    await waitFor("first PCI page", address(input.devices[0].address));
+    assert.deepEqual(await evaluate(modules), checkModules(0, 6));
   }
   await keyboardActivate('#window-node [data-action="minimize"]');
   assert.ok(await evaluate('!document.querySelector("#node-pci-rows th") && !document.querySelector("#node-pci-meta").textContent'));
@@ -159,6 +172,7 @@ async function verifyNodePci() {
   assert.ok(await evaluate('!document.querySelector("#node-pci-rows th")'));
   await click("#logout");
   await waitFor("cleared PCI session", 'document.querySelector("#workspace").hidden && document.querySelector("#node-pci").hidden');
+  assert.ok(await evaluate('!document.querySelector("#node-pci-include-module").checked'));
   assert.deepEqual(exceptions, []);
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }

@@ -14,7 +14,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use psios_api::{ApiError, ApiResult, Client, DeviceInventoryCursor, ResourceRef, parse};
+use psios_api::{ApiError, ApiResult, Client, ResourceRef, parse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{Session, now};
@@ -133,12 +133,6 @@ struct Empty {}
 #[serde(deny_unknown_fields)]
 struct Page {
     cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PciPageRequest {
-    cursor: Option<DeviceInventoryCursor>,
 }
 
 #[derive(Deserialize)]
@@ -273,7 +267,7 @@ struct CancelPendingTask {
 enum CoreRequest {
     Call(&'static str, Value),
     NodeResolver(String),
-    NodePci(String, Option<DeviceInventoryCursor>),
+    NodePci(String, observations::PciPageRequest),
     Applications(Page),
     ApplicationReleases(ApplicationReleases),
     VolumeDirectory(files::Directory, VolumeAccess),
@@ -309,9 +303,9 @@ impl CoreRequest {
                 StatusCode::OK,
                 observations::resolver(client, &delegation, &check)?,
             )),
-            Self::NodePci(delegation, cursor) => Ok(json_response(
+            Self::NodePci(delegation, page) => Ok(json_response(
                 StatusCode::OK,
-                observations::pci(client, &delegation, cursor, &check)?,
+                observations::pci(client, &delegation, page, &check)?,
             )),
             Self::VolumeDirectory(directory, access) => Ok(json_response(
                 StatusCode::OK,
@@ -920,10 +914,10 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
             ))
         }
         Endpoint::NodePci => {
-            let page: PciPageRequest = serde_json::from_value(data).map_err(|_| INVALID)?;
+            let page = serde_json::from_value(data).map_err(|_| INVALID)?;
             Ok(CoreRequest::NodePci(
                 options.pci_delegation.clone().ok_or(INVALID)?,
-                page.cursor,
+                page,
             ))
         }
         Endpoint::Tasks => {

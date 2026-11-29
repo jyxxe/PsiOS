@@ -291,6 +291,7 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(pair["observe_pci"])
         token = pair["token"]
         self.error(shell, 400, "InvalidArgument", route, data={"limit": 32}, token=token)
+        self.error(shell, 400, "InvalidArgument", route, data={"include_driver_module": "true"}, token=token)
         unknown = "sha256:" + "f" * 64
         self.error(shell, 400, "InvalidArgument", route,
                    data={"cursor": {"snapshot_digest": unknown, "offset": 0}}, token=token)
@@ -313,7 +314,12 @@ class ShellTests(unittest.TestCase):
                 break
         self.assertIsNone(cursor)
         self.assertEqual(actual, expected)
+        status, _, extended = shell.http(route, {"include_driver_module": True}, token)
+        self.assertEqual(status, 200, extended)
+        self.assertEqual(extended["devices"], linux_devices(include_driver_module=True)[:6])
         if first_cursor is not None:
+            self.error(shell, 409, "ResyncRequired", route,
+                       data={"cursor": first_cursor, "include_driver_module": True}, token=token)
             other, _ = self.pci_grant(scope)
             separate = self.shell(pci_delegation=other)
             self.error(separate, 409, "ResyncRequired", route, data={"cursor": first_cursor},
@@ -325,8 +331,8 @@ class ShellTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER") and PCI_DEVICES.is_dir(),
                          "requires headless Chrome, Node.js and Linux PCI sysfs")
     def test_browser_pci_pages_clear_on_minimize_and_recheck_revocation(self):
-        addresses = sorted(path.name for path in PCI_DEVICES.iterdir())
-        if not (1 <= len(addresses) <= 256):
+        devices = linux_devices(include_driver_module=True)
+        if not (1 <= len(devices) <= 256):
             self.skipTest("the kernel PCI inventory is empty or exceeds the supported budget")
         scope = self.node.call("Node.Get", {})["reference"]["resource_id"]
         delegation, grant = self.pci_grant(scope)
@@ -334,7 +340,7 @@ class ShellTests(unittest.TestCase):
         parent, child = socket.socketpair()
         with parent, child:
             parent.settimeout(45)
-            args = dict(origin=shell.origin, code=shell.code, nodePci=True, addresses=addresses[:7],
+            args = dict(origin=shell.origin, code=shell.code, nodePci=True, devices=devices[:12],
                         profile=str(self.node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],

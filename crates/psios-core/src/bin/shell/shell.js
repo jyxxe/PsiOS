@@ -29,6 +29,8 @@ const pciNotice = byId("node-pci-status");
 const pciTable = byId("node-pci-table");
 const pciRows = byId("node-pci-rows");
 const pciMeta = byId("node-pci-meta");
+const pciIncludeModule = byId("node-pci-include-module");
+const pciModuleColumn = byId("node-pci-module-column");
 const taskRows = byId("task-rows");
 const taskDetail = byId("task-detail");
 const taskContent = byId("task-content");
@@ -79,6 +81,7 @@ function leave(text, error = false) {
   resolver.hidden = true;
   clearResolver();
   pciPanel.hidden = true;
+  pciIncludeModule.checked = false;
   clearPci();
   launcher.close();
   launcherQuery.value = "";
@@ -568,6 +571,7 @@ function clearPci() {
   pciRead.disabled = false;
   pciPrevious.disabled = pciNext.disabled = true;
   pciTable.hidden = true;
+  pciModuleColumn.hidden = !pciIncludeModule.checked;
   pciRows.replaceChildren();
   pciMeta.replaceChildren();
   message(pciNotice, "");
@@ -576,18 +580,24 @@ function clearPci() {
 async function loadPci(page = [null]) {
   clearPci();
   const revision = pciUpdate;
+  const includeDriverModule = pciIncludeModule.checked;
   pciRead.disabled = true;
   message(pciNotice, "正在读取…");
   try {
-    const result = await request("/api/node-pci", { cursor: page.at(-1) });
+    const result = await request("/api/node-pci", {
+      cursor: page.at(-1), include_driver_module: includeDriverModule,
+    });
     if (revision !== pciUpdate) return;
     for (const device of result.devices) {
       const row = element("tr");
       const address = element("th", device.address, "mono");
       address.scope = "row";
       row.append(address, element("td", device.vendor_id + " / " + device.device_id, "mono"),
-        element("td", device.class_code, "mono"), element("td", device.driver ?? "未绑定", "mono"),
-        element("td", device.parent_address ?? "—", "mono"));
+        element("td", device.class_code, "mono"), element("td", device.driver ?? "未绑定", "mono"));
+      if (includeDriverModule) {
+        row.append(element("td", device.driver_module ?? "—", "mono pci-driver-module"));
+      }
+      row.append(element("td", device.parent_address ?? "—", "mono"));
       pciRows.append(row);
     }
     pciTable.hidden = result.devices.length === 0;
@@ -987,6 +997,7 @@ byId("pair-form").addEventListener("submit", async (event) => {
 
 resolverRead.addEventListener("click", loadResolver);
 pciRead.addEventListener("click", () => loadPci());
+pciIncludeModule.addEventListener("change", clearPci);
 pciPrevious.addEventListener("click", () => loadPci(pciCursors.slice(0, -1)));
 pciNext.addEventListener("click", () => loadPci([...pciCursors, pciNextCursor]));
 

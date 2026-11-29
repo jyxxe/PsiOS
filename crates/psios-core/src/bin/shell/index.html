@@ -65,6 +65,7 @@
               <button id="node-pci-read" type="button">读取首页</button>
               <button id="node-pci-prev" type="button" disabled>上一页</button>
               <button id="node-pci-next" type="button" disabled>下一页</button>
+              <label><input id="node-pci-include-module" type="checkbox"> 显示内核模块</label>
             </div>
             <p id="node-pci-status" class="message" role="status"></p>
             <div class="table-panel">
@@ -72,7 +73,8 @@
                 <thead>
                   <tr>
                     <th scope="col">设备地址</th><th scope="col">厂商和设备</th>
-                    <th scope="col">类别</th><th scope="col">驱动</th><th scope="col">上级设备</th>
+                    <th scope="col">类别</th><th scope="col">驱动</th>
+                    <th id="node-pci-module-column" scope="col" hidden>内核模块</th><th scope="col">上级设备</th>
                   </tr>
                 </thead>
                 <tbody id="node-pci-rows"></tbody>

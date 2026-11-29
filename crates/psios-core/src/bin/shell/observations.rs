@@ -1,5 +1,5 @@
 use psios_api::{
-    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, LocalReadTool,
+    ApiError, ApiResult, Client, DeviceInventoryCursor, LocalReadTool, PciInventoryQuery,
     ResourceRef, id, parse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -34,6 +34,16 @@ struct PciDevice {
     class_code: String,
     revision: String,
     driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    driver_module: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PciPageRequest {
+    cursor: Option<DeviceInventoryCursor>,
+    #[serde(default)]
+    include_driver_module: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -130,12 +140,13 @@ pub(super) fn resolver(
 pub(super) fn pci(
     client: &Client,
     delegation: &str,
-    cursor: Option<DeviceInventoryCursor>,
+    page: PciPageRequest,
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
-    let query = DeviceInventoryQuery {
+    let query = PciInventoryQuery {
         limit: Some(PCI_PAGE_SIZE),
-        cursor,
+        cursor: page.cursor,
+        include_driver_module: page.include_driver_module,
     };
     let report: PciPage = read(
         client,

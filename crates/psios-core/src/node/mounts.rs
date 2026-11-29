@@ -371,21 +371,20 @@ fn native_capacity(directory: &rustix::fd::OwnedFd) -> Option<NativeCapacity> {
     })
 }
 
-fn native_backing_disk(storage: &serde_json::Map<String, Value>) -> Value {
+fn native_backing_disk(mounts: &[Mount]) -> Value {
     use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
 
-    let volume = |key: &str| {
-        let field = storage.get(key)?;
-        if field["filesystem"] != "ext4" {
-            return None;
-        }
-        Some((field["device"].as_str()?, field["mount_id"].as_u64()?))
+    let volume = |path: &str| {
+        mounts.iter().find(|mount| {
+            mount.filesystem_type == "ext4"
+                && matches!(&mount.mount_point, LinuxPath::Text(point) if point == path)
+        })
     };
-    let (Some((state, state_mount)), Some((home, home_mount))) = (volume("state"), volume("home"))
-    else {
+    let (Some(state), Some(home)) = (volume("/var/lib"), volume("/mnt/psios-homes")) else {
         return json!({"status": "Unavailable"});
     };
-    let result = super::block::native_backing_disk(state, home);
+    let number = |device: &Device| format!("{}:{}", device.major, device.minor);
+    let result = super::block::native_backing_disk(&number(&state.device), &number(&home.device));
     let current = |path, id| {
         statx(
             CWD,
@@ -397,7 +396,9 @@ fn native_backing_disk(storage: &serde_json::Map<String, Value>) -> Value {
             mount.stx_mask & StatxFlags::MNT_ID.bits() != 0 && mount.stx_mnt_id == id
         })
     };
-    if !current("/var/lib", state_mount) || !current("/mnt/psios-homes", home_mount) {
+    if !current("/var/lib", u64::from(state.mount_id))
+        || !current("/mnt/psios-homes", u64::from(home.mount_id))
+    {
         return json!({"status": "Unavailable"});
     }
     match result {
@@ -480,7 +481,7 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
             }),
         );
     }
-    storage.insert("backing_disk".into(), native_backing_disk(&storage));
+    storage.insert("backing_disk".into(), native_backing_disk(&mounts));
     Ok(Value::Object(storage))
 }
 

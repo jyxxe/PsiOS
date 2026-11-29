@@ -25,8 +25,9 @@ def check_backing_disk(console, disk, state, home):
         "state_partition": console.run(f"cat /sys/class/block/{state}/dev"),
         "home_partition": console.run(f"cat /sys/class/block/{home}/dev"),
     }, storage
-    assert storage["backing_disk"]["state_partition"] == storage["state"]["device"]
-    assert storage["backing_disk"]["home_partition"] == storage["home"]["device"]
+    for name in ("state", "home"):
+        device = storage[name]["device"]
+        assert storage["backing_disk"][f"{name}_partition"] == f"{device['major']}:{device['minor']}"
 
 
 def replace_with_unrelated_partition(work, image, name, start, size):

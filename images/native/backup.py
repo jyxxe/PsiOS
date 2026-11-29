@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import uuid
 
 import create
-from install_source import RECEIPT_LIMIT, check_efi, check_ext4, digest_field, partition_copy
+from install_source import RECEIPT_LIMIT, check_efi, digest_field
 from stage_update import identity, open_cold_raw, publication_parent, publish_bundle, require, require_unchanged, write_receipt
 
 
@@ -26,19 +27,26 @@ def sync_image(disk):
         os.fsync(file.fileno())
 
 
-def verify_disk(work, disk, build, layout):
+def verify_disk(work, disk, build, layout, *, replay_journals=False):
     table = create.validate_layout(work, disk, layout)
     observed = create.boot_gpt_evidence(disk, layout, table)
     require(build.get("boot_gpt", observed) == observed, "backup GPT identity differs from the build record")
     check_efi(work, disk, build["efi_application_sha256"])
+    recovered = []
     for index, name in ((1, "state"), (2, "home")):
         expected = build[f"{name}_uuid"]
-        with partition_copy(work, disk, layout.partitions[index], f"{name}.ext4") as partition:
-            check_ext4(work, partition, expected, name)
+        require(uuid.UUID(expected).int != 0, f"backup {name} UUID must be nonzero")
+        partition, replayed = create.check_filesystem(work, disk, index, expected, layout,
+                                                     allow_replay=replay_journals)
+        try:
             if name == "state":
                 marker = create.read_root_file(work, partition, "/deployment-uuid", 64, "0444")
                 require(marker == (expected + "\n").encode("ascii"), "backup deployment marker does not match")
-    return observed
+            if replayed:
+                recovered.append(index + 1)
+        finally:
+            partition.unlink()
+    return observed, recovered
 
 
 def capture(args):
@@ -59,17 +67,23 @@ def capture(args):
                 before = os.fstat(original.fileno())
                 layout = layout.for_source(before.st_size)
                 image = bundle / IMAGE
-                digest = create.copy_stopped_disk(image, original.fileno(), layout.disk_bytes)
-                boot_gpt = verify_disk(work, image, build, layout)
+                original_digest = create.copy_stopped_disk(image, original.fileno(), layout.disk_bytes)
+                boot_gpt, recovered = verify_disk(work, image, build, layout, replay_journals=args.replay_journals)
                 sync_image(image)
                 with create.boot_media.regular_file(receipt) as meta:
                     os.fsync(meta.fileno())
                 manifest = {
                     "format": 1, "kind": KIND, "image_bytes": layout.disk_bytes,
-                    "image_sha256": digest, "build_receipt_sha256": receipt_hash, "boot_gpt": boot_gpt,
+                    "image_sha256": original_digest, "build_receipt_sha256": receipt_hash, "boot_gpt": boot_gpt,
                 }
+                if recovered:
+                    repaired_digest = create.sha256(image)
+                    require(repaired_digest != original_digest, "journal recovery did not produce a new disk digest")
+                    manifest.update(format=2, image_sha256=repaired_digest, journal_recovery={
+                        "source_image_sha256": original_digest, "replayed_partitions": recovered,
+                    })
                 manifest_sha = write_receipt(bundle, MANIFEST, manifest)
-                require_unchanged(args.image, original, identity(before), digest, "backup source disk")
+                require_unchanged(args.image, original, identity(before), original_digest, "backup source disk")
                 open_cold_raw(original)
                 publish_bundle(bundle, parent_fd, output.name)
     return {"status": "Captured", "backup_sha256": manifest_sha, **manifest}
@@ -81,12 +95,25 @@ def backup_manifest(path, expected):
         raw = stream.read(RECEIPT_LIMIT + 1)
     require(len(raw) <= RECEIPT_LIMIT and hashlib.sha256(raw).hexdigest() == expected, "backup manifest SHA-256 mismatch")
     contents = json.loads(raw)
-    require(isinstance(contents, dict) and set(contents) == {
+    fields = {
         "format", "kind", "image_bytes", "image_sha256", "build_receipt_sha256", "boot_gpt",
-    } and type(contents["format"]) is int and contents["format"] == 1 and contents["kind"] == KIND
+    }
+    require(isinstance(contents, dict) and type(contents.get("format")) is int
+            and contents["format"] in (1, 2), "unsupported native backup manifest")
+    if contents["format"] == 2:
+        fields.add("journal_recovery")
+    require(set(contents) == fields and contents["kind"] == KIND
             and type(contents["image_bytes"]) is int, "invalid native backup manifest")
     digest_field(contents["image_sha256"], "backup image")
     digest_field(contents["build_receipt_sha256"], "backup build receipt")
+    if contents["format"] == 2:
+        recovery = contents["journal_recovery"]
+        require(isinstance(recovery, dict) and set(recovery) == {"source_image_sha256", "replayed_partitions"}
+                and recovery["replayed_partitions"] in ([2], [3], [2, 3])
+                and all(type(number) is int for number in recovery["replayed_partitions"]),
+                "invalid native backup journal recovery evidence")
+        original = digest_field(recovery["source_image_sha256"], "pre-recovery backup source")
+        require(original != contents["image_sha256"], "invalid identical source and recovered backup digests")
     return contents
 
 
@@ -117,7 +144,8 @@ def verify_backup(args, work, restored=None):
                 disk = restored
                 digest = create.copy_stopped_disk(disk, original.fileno(), layout.disk_bytes)
             require(digest == manifest["image_sha256"], "backup image SHA-256 mismatch")
-            require(verify_disk(work, disk, build, layout) == manifest["boot_gpt"], "backup GPT differs from the manifest")
+            boot_gpt, _ = verify_disk(work, disk, build, layout)
+            require(boot_gpt == manifest["boot_gpt"], "backup GPT differs from the manifest")
             open_cold_raw(original)
             unchanged = identity(before)
             require(identity(os.fstat(original.fileno())) == unchanged
@@ -152,6 +180,8 @@ def main():
     create_backup.add_argument("output", type=Path, help="new private backup directory")
     create_backup.add_argument("--receipt", type=Path, required=True)
     create_backup.add_argument("--receipt-sha256", required=True)
+    create_backup.add_argument("--replay-journals", action="store_true",
+                               help="replay pending ext4 journals on the private backup copy")
     verify = subcommands.add_parser("verify", help="read and verify a backup without modifying it")
     recover = subcommands.add_parser("restore-copy", help="restore an independently verified new raw file")
     for command in (verify, recover):

@@ -85,6 +85,35 @@ def exercise(args, work):
     assert refused.returncode == 1 and "filesystem must be clean" in refused.stderr, refused.stderr
     assert not dirty_output.exists() and sha(restored) == dirty and sha(disk) == original
 
+    recovered_bundle = work / "journal-recovered"
+    clean = work / "journal-restored.raw"
+    recovery = json.loads(subprocess.check_output(
+        [*backup, "capture", restored, recovered_bundle, *capture[-4:], "--replay-journals"], timeout=210))
+    assert recovery["format"] == 2 and recovery["journal_recovery"]["source_image_sha256"] == dirty
+    assert 3 in recovery["journal_recovery"]["replayed_partitions"], recovery
+    assert recovery["image_sha256"] != dirty and sha(restored) == dirty
+    recovery_pin = recovery["backup_sha256"]
+    assert recovery_pin == sha(recovered_bundle / "backup.json")
+    verify_recovery = [*backup, "verify", recovered_bundle, "--backup-sha256", recovery_pin]
+    recover_clean = [*backup, "restore-copy", recovered_bundle, "--backup-sha256", recovery_pin, clean]
+    verified = json.loads(subprocess.check_output(verify_recovery, timeout=210))
+    assert verified["status"] == "Verified" and verified["journal_recovery"] == recovery["journal_recovery"]
+    assert json.loads(subprocess.check_output(recover_clean, timeout=210))["status"] == "Restored"
+    assert sha(clean) == recovery["image_sha256"]
+    check_clean_shutdown(clean)
+    shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
+    with boot(work, clean) as console:
+        console.login("psios", operator)
+        assert call(console, "Node.Get", {})["reference"]["resource_id"] == node
+        assert call(console, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
+        assert console.run("cat ~/backup-evidence") == "backup persistent home\nafter restore"
+        console.send("exit")
+        console.login("root", admin)
+        console.send("poweroff")
+        assert console.vm.wait(35) == 0
+    check_clean_shutdown(clean)
+    assert sha(restored) == dirty
+
     rejected = work / "rejected.raw"
     contents = bundle / "disk.raw"
     with contents.open("r+b") as raw:
@@ -97,7 +126,7 @@ def exercise(args, work):
         refused = subprocess.run(command, capture_output=True, text=True, timeout=150)
         assert refused.returncode == 1 and "backup image SHA-256 mismatch" in refused.stderr, refused.stderr
     assert not rejected.exists() and sha(contents) == changed and sha(disk) == original
-    print("PASS native cold capture, live-writer and power-cut refusal, pinned verification, and booted restore")
+    print("PASS clean native restore and explicit journal recovery of the untouched power-cut disk")
 
 
 if __name__ == "__main__":

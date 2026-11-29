@@ -922,7 +922,7 @@ def filesystem_superblock(superblock, expected_uuid):
     return state, bool(incompat & 4 or ro_compat & 0x10000)
 
 
-def check_filesystem(work, disk, index, expected_uuid, layout):
+def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=True):
     partition = layout.partitions[index]
     start, size, _ = partition
     fs = work / f"previous-partition-{index + 1}.ext4"
@@ -931,6 +931,8 @@ def check_filesystem(work, disk, index, expected_uuid, layout):
         copy_mib(source, out, size, replace=False)
         out.truncate(size * MIB)
     state, pending = filesystem_state(fs, expected_uuid)
+    if not allow_replay and (state, pending) != (1, False):
+        raise ValueError(f"partition {index + 1} filesystem must be clean")
     if pending and (state & ~1) == 0:
         replay = subprocess.run(["e2fsck", "-p", "-E", "journal_only", fs], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, timeout=90, preexec_fn=file_limit(size * MIB))

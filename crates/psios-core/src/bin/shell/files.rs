@@ -42,14 +42,35 @@ impl Download {
         client: &Client,
         check: &impl Fn() -> ApiResult<()>,
     ) -> ApiResult<Vec<u8>> {
-        client.volume_file_bytes_checked(
+        let bytes = client.volume_file_bytes_checked(
             &access.volume,
             &self.volume_version,
             &self.path,
             &access.delegation,
             MAX_VOLUME_FILE_READ_BYTES,
             check,
-        )
+        )?;
+        let authority = client.call(
+            "Capability.CheckLocalReadTool",
+            json!({
+                "delegation_id":access.delegation,
+                "volume_file":{
+                    "target":{"id":access.volume,"expected_resource_version":self.volume_version},
+                    "path":self.path,
+                    "offset":0,
+                    "limit":1
+                }
+            }),
+        )?;
+        match authority["allowed"].as_bool() {
+            Some(true) => Ok(bytes),
+            Some(false) => Err(ApiError::new(
+                "PermissionDenied",
+                "volume file delegation is unavailable",
+            )
+            .into()),
+            None => Err(ApiError::new("RecoveryRequired", "invalid volume file authority").into()),
+        }
     }
 }
 

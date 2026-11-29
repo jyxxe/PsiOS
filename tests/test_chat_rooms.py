@@ -337,6 +337,46 @@ class RoomTests(unittest.TestCase):
         self.join(self.get(room, self.a), self.bob)
         self.rejected("NotFound", "Message.List", dict(joined_query, cursor=prior), self.b)
 
+    def test_message_search_fences_literal_terms_threads_and_hidden_history(self):
+        n = self.node
+        room = self.create()
+        hidden = self.send(room, self.a, "磁盘故障 private before Bob joined")["message_id"]
+        room = self.join(room, self.bob)
+        root = self.send(room, self.a, "复核记录")["message_id"]
+        room_match = self.send(room, self.a, "磁盘故障 outside the thread")["message_id"]
+        prepared = self.prepare(room, self.a, "磁盘故障 确认", thread_id=root)
+        thread_match = n.call("Message.Send", prepared, self.a)["message_id"]
+        self.send(room, self.b, "standalone unrelated message")
+
+        def ids(page):
+            return [item["message"]["message_id"] for item in page["items"]]
+
+        term = "磁盘故障"
+        page = self.page(room, self.b, contains=term, limit=1)
+        cursor = page["cursor"]
+        self.assertTrue(page["has_more"])
+        self.assertEqual(ids(page), [room_match])
+        self.assertEqual(page["read_sequence"], "0")
+        self.assertEqual(ids(self.page(room, self.b, contains=term, thread_id=root)), [thread_match])
+        self.assertEqual(ids(self.page(room, self.b, contains="outside")), [room_match])
+        self.assertEqual(ids(self.page(room, self.b, contains="Outside")), [])
+        self.assertEqual(ids(self.page(room, self.b, contains="%")), [])
+        self.assertEqual(ids(self.page(room, self.a, contains=term)), [hidden, room_match, thread_match])
+        self.rejected("InvalidArgument", "Message.List", dict(id=room["id"], contains=""), self.b)
+        self.rejected("InvalidArgument", "Message.List", dict(id=room["id"], contains="故" * 86), self.b)
+        self.rejected("CursorExpired", "Message.AckRead", dict(id=room["id"], cursor=cursor), self.b)
+        self.rejected("CursorExpired", "Message.List", dict(id=room["id"], cursor=cursor, contains="other"), self.b)
+        self.rejected("CursorExpired", "Message.List",
+                      dict(id=room["id"], cursor=cursor, contains=term, thread_id=root), self.b)
+        self.rejected("CursorExpired", "Message.List", dict(id=room["id"], cursor=cursor, contains=term), self.a)
+
+        n.stop(signal.SIGKILL)
+        n.start()
+        later = self.send(room, self.a, "磁盘故障 after restart")["message_id"]
+        remaining = self.page(room, self.b, contains=term, cursor=cursor)
+        self.assertEqual(ids(remaining), [thread_match, later])
+        self.assertFalse(remaining["has_more"])
+
     @unittest.skipUnless(os.getenv("PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR"), "requires pinned format-151 binaries")
     def test_thread_migration_preserves_existing_messages_and_room_cursor(self):
         current = self.node.binaries

@@ -65,6 +65,9 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 
 ## 原生安装与停机更新
 
+- 本机控制台提供 `psiosctl native-status`，无需联络 Core 即可读取本次启动、部署清单和当前挂载的状态与主目录。报告区分清单预期的卷 UUID、内核实际挂载及固件策略。已有原生测试用真实内核数据与安装回执比对结果。[原生诊断](native-disk.md) · [来宾验收](../tests/native_disk.py)
+- 原生容量诊断核对实际 ext4 挂载并报告普通写入者可用空间和 inode。OVMF 来宾中的真实文件写入和释放改变相应计数，移开 Core 套接字后仍能查询。[容量验收](../tests/native_disk.py)
+- 普通账户可离线查看 IANA 时区，本机管理员可更新显示时区。真实 OVMF 验收覆盖夏令时、正常重启和隔离停机升级，系统 UTC 计时保持独立。[时区验收](../tests/native_timezone.py)
 - 原生盘在生产引导启动服务前应用 `/etc/hostname`，制作新盘时可设置，停机升级保留。真实 OVMF 联合验收核对持久文件及内核主机名。旧官方盘升级后应用原配置，管理员修改后重启生效，含 NUL 的配置在登录前触发救援。[主机配置](native-disk.md) · [联合验收](../tests/native_combined_core.py)
 - 生产引导持久化标准 Linux `/etc/machine-id`。真实来宾验证了同源克隆区分、准备中断恢复、断电后保留和无效 ID 的救援拒绝。正式旧盘升级补建 ID，下一代升级沿用该值。[原生机器标识](native-disk.md) · [来宾验收](../tests/native_disk.py)
 - 便携归档中的安装器核验新盘构建回执和镜像，按强制身份与精确审批写入空白整盘。实际 Linux loop 块设备已验证分区先于 GPT 发布、中断对账和禁止重复写入。隔离 Linux 来宾已验证 Virtio 与 PCIe NVMe 的设备身份、拒绝不匹配的批准、全盘回读和两次 OVMF 启动后保留同一 Task。引导时也验证了混接情况下对重复部署和分属两盘的文件系统拒绝挂载。物理安装和跨宿主启动对账仍待验收。[原生安装说明](native-disk.md#安装到空白块设备) · [隔离来宾验收](../tests/native_install_virtio.py) · [混盘验收](../tests/native_storage.py)
@@ -88,6 +91,8 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 
 ## Agent 会话与模型结算
 
+- 原生 amd64 盘已验证独立构建的静态 CPU 推理引擎。真实无网卡 OVMF 来宾通过 Unix socket 执行直接与队列盘点 Task，结果与来宾的启动 ID 和内存一致。引擎停止后可重放原回执并继续传统管理，正常重启后保留权重和 Task。[构建及部署](local-inference.md#在原生-amd64-磁盘中运行-cpu-推理) · [联合验收](../tests/native_local_inference.py)
+
 - 本机 Shell 的 Agent Runtime 使用当前主体权限分页读取会话状态、轮次、模型、Skill 和最近任务。详情将同一会话修订的调用次数、模型租约时长和提供者报告的 Token 汇总展示。真实 Core 与 Chromium 验收覆盖跨主体读取拒绝、分页、修订变化、授权撤销和窗口清空。[运行会话界面](core-local.md#本机-psios-shell) · [浏览器验收](../tests/test_shell.py)
 - `psios-mcp` 支持 2025-11-25 和 2026-07-28 两版 STDIO。工具使用当前 Agent 授权执行原生 Task，可读取系统状态、资源压力、明确绑定的卷及已登记的 systemd 服务。现代轮询式 Tasks 使用持久调用键恢复原 Task，并保留句柄有效期间的结果。验收覆盖两版官方 Python 客户端及官方 TypeScript Tasks 扩展、守护进程强杀后的重连、取消、撤权、格式升级和结果回收。MCP HTTP OAuth、任务推送和远端接管仍待开发。[运行说明](core-runtime.md#现代-mcp-tasks) · [任务验收](../tests/test_mcp_tasks.py) · [真实卷与服务](../tests/test_mcp_bound_read_tools.py)
 - 会话可按配置将最近的有界工具结果纳入模型上下文。Core 在原模型租约上固定会话修订、上下文摘要与实际制品引用。已验证升级保留旧租约、内容过期后的授权修复、截断和引用模式。[模型上下文](../tests/agent_context_upgrade.py) · [结果材料验收](../tests/test_agent_tool_context.py)
@@ -105,6 +110,7 @@ Shell 执行历史按当前任务修订分页读取，显示 Core 的 Run、Oper
 
 ## OCI 恢复与网络状态
 
+- OCI 创建回执写入后、启动检查点写入前发生 Core 中断时，本地所有者可用原有独立任务核验并审批清理同一容器。真实引擎验收覆盖 Core 替换后接续原任务、删除回执再次丢失、外部删除和容器替换。应用及卷占用只在确认原容器删除后释放，原卷数据保留。[创建恢复验收](../tests/oci_create_intent.py)
 - OCI 停止和重启都记录持久命令检查点。停止回执丢失时，可在独立核实原容器已退出后授权清理，始终保留原应用和卷占用，直到观测证实容器已消失。真实 Docker 已验证普通队列满、停止与删除回执先后丢失、重启检查点失败、原审批和占用核验。应用日志按专门授权读取，停止后保留有界私有尾部。[OCI 与卷回归](../tests/oci.py) · [停止故障](../tests/oci_recovery.py) · [重启核验](../tests/oci_restart.py)
 - 注册网络探针可发布有持久证据的状态和生命周期事件。本机 TCP/DNS 验收覆盖状态变化触发 Schedule、撤权后阻止后续连接、跨命名空间重置、证据回收和保留原授权范围的旧格式升级。精确 Watch 支持 200 字节的资源筛选，游标仍满足 v1 长度契约。已验证确认位置经历重启、作用域回收及授权变化后可用同一筛选恢复。[网络探针状态](../tests/test_network_probe_state.py) · [精确作用域](../tests/test_bounded_watch_scopes.py)
 

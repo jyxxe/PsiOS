@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from native_disk import REPO, boot, check_clean_shutdown, check_machine_identity, check_state, password, sha
 
@@ -74,6 +75,13 @@ def exercise(args, work):
         accepted = json.loads(first.run(confirm))
         assert accepted["lifecycle"] == "Consumed"
         assert accepted["confirmation"]["challenge_ref"] == challenge["reference"]
+
+        pending_started = time.monotonic()
+        pending = json.loads(first.run("psiosctl cluster-join-challenge prepare peer.json --ttl-seconds 120"))
+        for console in (first, second):
+            write_json(console, "pending.json", pending)
+        pending_proof = json.loads(second.run("psiosctl node-credential prove pending.json"))
+        write_json(first, "pending-proof.json", pending_proof)
         poweroff(second, administrator)
         poweroff(first, administrator)
 
@@ -84,10 +92,17 @@ def exercise(args, work):
         assert restarted.run("cat /proc/sys/kernel/random/boot_id") != first_boot
         assert json.loads(restarted.run("psiosctl node-credential get")) == keys[0]
         assert json.loads(restarted.run(confirm)) == accepted
+        pending_id = shlex.quote(pending["reference"]["resource_id"])
+        expired = json.loads(restarted.run(f"psiosctl cluster-join-challenge get {pending_id}"))
+        assert time.monotonic() - pending_started < 115, "test exceeded the original challenge's validity window"
+        assert expired["lifecycle"] == "Expired"
+        error = restarted.run("output=$(psiosctl cluster-join-challenge confirm --challenge pending.json "
+                              "--proof pending-proof.json 2>&1) && exit 1; printf '%s' \"$output\"")
+        assert "DeadlineExceeded" in error
         poweroff(restarted, administrator)
     check_clean_shutdown(controller / "disk.raw")
     assert sha(factory) == factory_digest
-    print("Both native guests kept distinct identities and recovered the identical join proof receipt.")
+    print("Both native guests kept distinct identities. Reboot recovered the consumed receipt and expired the pending proof.")
 
 
 if __name__ == "__main__":

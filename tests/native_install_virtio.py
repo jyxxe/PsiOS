@@ -2,6 +2,7 @@
 """Install to a disposable Virtio, NVMe or SATA AHCI disk and boot the installed PsiOS."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,7 +35,7 @@ MIB = 1024 * 1024
 TOOLS = {
     "native/core-cgroup", "native/create.py", "native/dhcp", "native/dhcp-event",
     "native/enroll", "native/init", "native/install.py", "native/install_source.py",
-    "native/install_target.py", "native/ipv4", "native/ipv6", "native/shutdown",
+    "native/install_target.py", "native/ipv4", "native/ipv6", "native/maintenance", "native/shutdown",
     "native/static", "native/storage", "rescue/base.json", "rescue/boot_media.py",
 }
 BOOT_ASSET_DIRS = ("native", "rescue")
@@ -281,8 +282,24 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert evidence["logical_block_bytes"] == 512 and not evidence["read_only"]
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
-    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
+    probe = ("sudo", "-n", "python3", "-B", INSTALLER, "inspect-target", "--target")
+    observed = json.loads(remote(run, *probe, evidence["path"]).stdout)
+    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    target_digest = hashlib.sha256(canonical).hexdigest()
+    assert observed == {"format": 1, "status": "Observed", "target": evidence, "target_digest": target_digest}, observed
     bad_identity = "registered NAA WWID" if bus == "ahci" else "stable printable serial"
+    invalid = remote(run, *probe, bad_evidence["path"], check=False)
+    assert invalid.returncode == 1 and bad_identity in invalid.stderr and not invalid.stdout, invalid
+    boot_disk = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, "virtio", "PSIOS-UBUNTU").stdout)
+    busy = remote(run, *probe, boot_disk["path"], check=False)
+    assert busy.returncode == 1 and not busy.stdout, busy
+    assert "Device or resource busy" in busy.stderr or "existing partition" in busy.stderr, busy.stderr
+    mismatch = install(BAD_OPERATION, "plan", *plan_options, evidence["path"],
+                       "--target-digest", "0" * 64, check=False)
+    assert mismatch.returncode == 1 and "target differs from the inspected disk" in mismatch.stderr, mismatch
+    print(f"PASS {bus} inspection matches independent kernel evidence; incompatible, mounted and mismatched targets refused",
+          flush=True)
+    bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
     assert bad.returncode == 1 and bad_identity in bad.stderr, bad.stderr
     remote(run, "sudo", "-n", "test", "!", "-e", BAD_OPERATION / "operation.json")
     if bus == "ahci":
@@ -297,7 +314,8 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
         default = install(OPERATION, "plan", *plan_options, evidence["path"], check=False)
         assert default.returncode == 1 and "same exact size" in default.stderr, default.stderr
         remote(run, "sudo", "-n", "test", "!", "-e", OPERATION / "operation.json")
-    planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options).stdout)
+    planned = json.loads(install(OPERATION, "plan", *plan_options, evidence["path"], *options,
+                                 "--target-digest", target_digest).stdout)
     assert planned["status"] == "Planned" and planned["plan"]["allow_loop"] is False, planned
     assert planned["plan"]["target"] == evidence, planned
     assert planned["plan"]["blank_sha256"] == blank_digest, planned
@@ -330,7 +348,14 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
               f"{replacement['disk_sequence']}; stale plan refused with unchanged bytes {blank_digest}", flush=True)
         operation = REPLACEMENT_OPERATION
         evidence = replacement
-        updated = json.loads(install(operation, "plan", *plan_options, evidence["path"], *options).stdout)
+        stale_probe = install(operation, "plan", *plan_options, evidence["path"], *options,
+                              "--target-digest", target_digest, check=False)
+        assert stale_probe.returncode == 1 and "target differs from the inspected disk" in stale_probe.stderr, stale_probe
+        remote(run, "sudo", "-n", "test", "!", "-e", operation / "operation.json")
+        replacement_probe = json.loads(remote(run, *probe, evidence["path"]).stdout)
+        assert replacement_probe["target"] == evidence and replacement_probe["target_digest"] != target_digest
+        updated = json.loads(install(operation, "plan", *plan_options, evidence["path"], *options,
+                                     "--target-digest", replacement_probe["target_digest"]).stdout)
         assert updated["status"] == "Planned", updated
         assert updated["plan"]["id"] != planned["plan"]["id"], updated
         assert updated["plan"] == {**planned["plan"], "id": updated["plan"]["id"], "target": evidence}, updated

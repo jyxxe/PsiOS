@@ -678,6 +678,21 @@ def check_machine_id_clone(work, image, operator, admin):
         assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
         assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
         c.run("kill -CONT $(pidof psiosd)")
+        c.run(f"ln -s /var/lib/etc/machine-id {logs}/.current.pending")
+        c.send("poweroff")
+        assert c.vm.wait(35) == 0
+    check_clean_shutdown(clone)
+
+    with boot(work, clone, vars_file="machine-identity-vars.fd", pace_commands=True) as c:
+        c.until(b"PsiOS could not persist the local boot log")
+        c.login("psios", operator)
+        assert check_machine_identity(c) == observed
+        assert call(c, "Principal.WhoAmI", {})["authority_id"] == node
+        c.send("exit")
+        c.login("root", admin)
+        assert c.run(f"readlink {logs}/.current.pending") == "/var/lib/etc/machine-id"
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
+        assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(clone)

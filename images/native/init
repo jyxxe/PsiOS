@@ -57,14 +57,16 @@ record_boot_log() (
     boot_id=$(cat /proc/sys/kernel/random/boot_id) || return 1
     printf '%s\n' "$boot_id" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
     rm -f "$pending" "$rotation" || return 1
+    header="PSIOS-BOOT-LOG/1 $boot_id $1"
     (
         set -C
         set -o pipefail
         {
-            printf 'PSIOS-BOOT-LOG/1 %s %s\n' "$boot_id" "$1"
+            printf '%s\n' "$header"
             dmesg | LC_ALL=C tr -cd '\11\12\40-\176' | tail -c 65536
         } > "$pending"
     ) || return 1
+    [ "$(stat -c '%s' "$pending")" -gt "$((${#header} + 1))" ] || return 1
     # Copy the old current record before replacing it. A cut between the
     # two renames can leave duplicates, but the last complete log is intact.
     if [ -f "$current" ]; then

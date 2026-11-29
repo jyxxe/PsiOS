@@ -89,6 +89,8 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 顶部“应用”打开启动器。可按当前应用名或英文标识筛选，按 Enter 打开第一项，按 Esc 返回原焦点。最近打开的四个应用优先排列。已打开或已最小化的应用从原窗口恢复，并按当前 Core 授权读取内容。会话结束时清除搜索和最近使用记录。
 
+顶部“工作区”可创建和切换命名工作区，查看所有已经打开或最小化的窗口，把窗口移动到指定工作区，或删除空工作区。一次配对最多容纳八个工作区。通过 Dock、启动器或窗口列表打开已有应用时会前往该窗口所在的工作区。切换保留各工作区的贴靠、最大化和焦点状态，清除隐藏窗口的数据，并按当前 Core 授权重读重新显示的窗口。此布局随配对会话结束清除。[实际浏览器验收](../tests/test_shell.py)
+
 以 `ctl shell --resolver-delegation "$DELEGATION_ID"` 启动，可在“节点管理”中按需读取当前 DNS 解析器。此委托为配对主体在本机 Node 上授予 `node.resolver`、`task.submit` 和 `task.read`。窗口展示地址、IPv6 接口作用域、观测时间和启动 ID。Shell 用 Core 任务的固定制品核对结果，返回浏览器前复查委托。最小化、遮挡和断开会话都会清除观测内容。
 
 以 `ctl shell --flatpak-delegation "$DELEGATION_ID"` 启动，可在“节点管理”分页读取默认系统安装中的 Flatpak 应用引用、来源和完整活动提交。本机 Node 委托需要 `node.flatpak_apps`、`task.submit` 和 `task.read`。窗口清除与复查规则同样适用。安装内容变化时可重新读取首页。[真实 Flatpak 与 Shell 验收](../tests/test_shell.py)
@@ -97,7 +99,9 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 Shell 可以查看节点状态、调度开关、执行队列和权威存储余量，以及分页浏览当前主体可见的任务和最新状态。状态盘与见证盘分别显示字节和 inode 的可用量及预留值。低于阈值、已配置 inode 预留但文件系统无法计数，以及只读挂载均有相应提示。节点面板要求 `node.inventory`。列表要求 `resource.read` 和 `task.read`，详情按 `task.read` 及任务归属检查。任务列表使用 Core 签发的快照游标。返回首页或快照过期后重新刷新会读取新快照。Core 暂停服务后可在同一会话刷新。 任务详情可按固定引用预览不超过 64 KiB 的结果制品。Shell 在展示前向 Core 核对任务归属和制品权限，再校验完整 SHA-256。选择“下载”可保存不超过 8 MiB 的原始字节。Shell 逐块读取，核对完整摘要并复核任务引用后才发送附件。浏览器复核接收到的字节，文件名包含同一 SHA-256。超过界面上限时可将固定引用交给 `psiosctl artifact` 并显式指定字节上限。
 
-“应用管理”分页显示当前主体获准查看的本机应用名称和状态。选中应用后，使用独立的 `application.releases` 授权读取其固定版本快照。版本列表显示选用、暂存、未选用和退役状态。刷新可取得新快照。窗口被最小化或遮挡后，再次打开会按当前授权取得列表和详情。应用安装、启动、切换或退役继续沿用 Core 的 Task 与审批流程。
+“应用管理”分页显示当前主体获准查看的本机应用名称和状态。选中应用后，使用独立的 `application.releases` 授权读取其固定版本快照。版本列表显示选用、暂存、未选用和退役状态。刷新可取得新快照。窗口被最小化或遮挡后，再次打开会按当前授权取得列表和详情。
+
+以 `ctl shell --application-actions-delegation "$DELEGATION_ID"` 启动时，可以为所见应用修订提交启动或停止申请。所选委托须覆盖相应应用的 `application.start` 或 `application.stop`，以及 `task.submit`。启动申请进入 Core 审批，停止申请按已有委托与策略调度。任务中心用当前主体的 `task.read` 权限查看原申请。回执丢失时，在同一详情视图重试会使用原请求键。应用安装、版本切换和退役继续使用现有 Core 入口。
 
 以 `ctl shell --files-volume "$volume_id" --files-delegation "$delegation_id"` 启动可打开“文件”窗口。当前主体需要对所选卷拥有资源读取权限，委托须允许 `volume.files`、`task.submit` 和 `task.read`。窗口提供目录导航、分页及普通文件大小。每次读取都使用 Core Task，翻页同时核对卷修订和目录修订。目录变动后从第一页重新读取。最小化和会话结束时清除已显示的内容，恢复时按当前委托重新读取。[卷读取规则](core-runtime.md) · [Shell 进程与浏览器验收](../tests/test_shell.py)
 

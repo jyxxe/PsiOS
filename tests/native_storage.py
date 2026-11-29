@@ -33,6 +33,27 @@ def check_gpt_report(args, image, receipt, expected):
     return command
 
 
+def repair_copy(args, damaged, output, receipt, before, *, good=None, repaired_sha=None, error=None):
+    command = [sys.executable, args.installer.with_name("repair_gpt.py"), damaged, output,
+               "--receipt", receipt, "--receipt-sha256", sha(receipt)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=150)
+    assert sha(damaged) == before
+    if error is not None:
+        assert result.returncode == 1 and error in result.stderr, result.stderr
+        assert not output.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report == {"format": 1, "status": "Repaired", "authoritative_copy": good,
+                      "source_sha256": before, "image_sha256": repaired_sha,
+                      "boot_gpt": json.loads(receipt.read_bytes())["boot_gpt"]}, report
+    assert sha(output) == repaired_sha and output.stat().st_mode & 0o777 == 0o600
+    check_gpt_report(args, output, receipt, ("Matched", "Matched"))
+    duplicate = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert duplicate.returncode == 1 and "output already exists" in duplicate.stderr, duplicate.stderr
+    assert sha(output) == repaired_sha
+
+
 def check_changed_gpt(args, work, installed, receipt_path):
     sys.path.insert(0, str(args.installer.resolve().parent))
     from activation_storage import BootStorage
@@ -44,7 +65,9 @@ def check_changed_gpt(args, work, installed, receipt_path):
     command = check_gpt_report(args, installed, receipt_path, ("Matched", "Matched"))
     rejected = subprocess.run([*command[:-1], "f" * 64], capture_output=True, text=True, timeout=20)
     assert rejected.returncode == 1 and "receipt SHA-256 does not match" in rejected.stderr
-    assert sha(installed) == original
+    ambiguous = "requires exactly one copy matching the trusted receipt"
+    repair_copy(args, installed, work / "unneeded.raw", receipt_path, original, error=ambiguous)
+    repaired = work / "repaired-from-backup.raw"
     for change in ("disk-id", "part-uuid", "backup"):
         changed = work / f"{change}.raw"
         subprocess.run(["cp", "--sparse=always", installed, changed], check=True)
@@ -88,8 +111,23 @@ def check_changed_gpt(args, work, installed, receipt_path):
                                     capture_output=True, text=True, timeout=150)
             assert result.returncode != 0 and "GPT identity does not match" in result.stderr, result.stderr
             assert not rejected.exists()
+            repair_copy(args, changed, work / "no-authoritative-copy.raw", receipt_path, before, error=ambiguous)
+            # Keep a valid but wrong primary table alongside the original backup.
+            with installed.open("rb") as healthy, changed.open("r+b") as damaged:
+                healthy.seek(-33 * 512, 2)
+                damaged.seek(-33 * 512, 2)
+                damaged.write(healthy.read(33 * 512))
+            before = sha(changed)
+            check_gpt_report(args, changed, receipt_path, ("Mismatch", "Matched"))
+            repair_copy(args, changed, repaired, receipt_path, before, good="backup", repaired_sha=original)
+        elif change == "backup":
+            output = work / "repaired-from-primary.raw"
+            repair_copy(args, changed, output, receipt_path, before, good="primary", repaired_sha=original)
+            output.unlink()
         assert sha(changed) == before
         changed.unlink()
+    assert sha(installed) == original
+    return repaired
 
 
 def exercise(args, work):
@@ -164,7 +202,17 @@ def exercise(args, work):
             assert c.vm.wait(25) == 0
         assert sha(installed) == sha(duplicate) == original
 
-    check_changed_gpt(args, work, installed, receipt_path)
+    repaired = check_changed_gpt(args, work, installed, receipt_path)
+    with boot(work, repaired, disk_bus="nvme", pace_commands=True) as c:
+        c.login("psios", operator)
+        assert call(c, "Node.Get", {})["reference"]["resource_id"] == node
+        assert call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
+        assert c.run("cat ~/layout-evidence") == "native storage round trip"
+        c.send("exit")
+        c.login("root", admin)
+        c.send("poweroff")
+        assert c.vm.wait(35) == 0
+    check_clean_shutdown(repaired)
     replace_with_unrelated_partition(work, installed, "first-home.ext4", 257, 64)
     replace_with_unrelated_partition(work, duplicate, "second-state.ext4", 65, 192)
     before = (sha(installed), sha(duplicate))
@@ -173,6 +221,7 @@ def exercise(args, work):
         assert c.vm.wait(25) == 0
     assert (sha(installed), sha(duplicate)) == before
     print("Verified three storage buses, unchanged duplicate and split disks, and early GPT identity refusal.")
+    print("Rebuilt each GPT copy from trusted evidence and independently booted the recovered disk.")
 
 
 if __name__ == "__main__":

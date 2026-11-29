@@ -88,12 +88,15 @@ if git -C "$repo" cat-file -e "$sha:images/native/README.txt" 2>/dev/null; then
     if git -C "$repo" cat-file -e "$sha:images/native/install.py" 2>/dev/null; then
         native_files+=(install.py install_source.py install_target.py)
     fi
-        if git -C "$repo" cat-file -e "$sha:images/native/inspect_gpt.py" 2>/dev/null; then
-            native_files+=(inspect_gpt.py)
-        fi
-        if git -C "$repo" cat-file -e "$sha:images/native/backup.py" 2>/dev/null; then
-            native_files+=(backup.py)
-        fi
+    if git -C "$repo" cat-file -e "$sha:images/native/inspect_gpt.py" 2>/dev/null; then
+        native_files+=(inspect_gpt.py)
+    fi
+    if git -C "$repo" cat-file -e "$sha:images/native/backup.py" 2>/dev/null; then
+        native_files+=(backup.py)
+    fi
+    if git -C "$repo" cat-file -e "$sha:images/native/repair_gpt.py" 2>/dev/null; then
+        native_files+=(repair_gpt.py)
+    fi
     if git -C "$repo" cat-file -e "$sha:images/native/stage_update.py" 2>/dev/null; then
         native_files+=(stage_update.py update_trial.py)
     fi

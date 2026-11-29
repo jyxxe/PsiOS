@@ -166,6 +166,15 @@ sudo python3 native/install.py inspect --state-dir "$INSTALL_STATE"
 
 在另一台 Linux 主机上，可用归档内的 `python3 native/inspect_gpt.py node.raw --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"` 对停机 raw 镜像或冷备份作只读诊断。它分别报告主 GPT、备份 GPT 和保护 MBR，可区分 GPT 校验和损坏与有效 GPT 的身份不符。两份 GPT 与可信回执相符时返回 0。报告 `RecoveryRequired` 时返回 1，镜像保持原样。诊断需使用包含 `boot_gpt` 的可信回执。
 
+当保护 MBR 有效且仅一份 GPT 与可信回执相符时，可以在停机盘的副本中重建另一份表。
+
+```sh
+python3 native/repair_gpt.py damaged.raw repaired.raw \
+  --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"
+```
+
+工具核对 EFI 加载器摘要及两个 ext4 卷的身份，重建后再次核验完整布局和两份 GPT。成功时原子发布新的 `0600` raw 文件，并报告采用的 GPT 副本以及原盘和修复副本的完整摘要。原盘保持原样，ext4 日志交由独立的恢复流程处理。确认新副本可独立启动后再恢复服务，并保留原盘用于进一步诊断。[修复副本验收](../tests/native_storage.py)
+
 ## 停机整盘备份和恢复副本
 
 在原生系统正常关机后，使用归档中的 `native/backup.py` 为 raw 系统盘创建私有备份目录。可信构建回执绑定 EFI 和卷身份，备份工具检查 GPT 与两个 ext4 卷，再记录这次停机盘的完整摘要。活动的 QEMU 写者、待修复的卷和已存在的输出会被拒绝。把命令返回的 `backup_sha256` 保存在独立的可信记录中。

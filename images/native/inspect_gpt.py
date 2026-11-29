@@ -39,27 +39,12 @@ def revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect(image, receipt_path, expected_receipt):
-    digest_field(expected_receipt, "pinned receipt")
-    with create.boot_media.regular_file(receipt_path) as receipt:
-        raw = receipt.read(RECEIPT_LIMIT + 1)
-    if len(raw) > RECEIPT_LIMIT or hashlib.sha256(raw).hexdigest() != expected_receipt:
-        raise ValueError("build receipt SHA-256 does not match")
-    build, layout, _ = create.parse_receipt(raw)
-    expected = build.get("boot_gpt")
-    if expected is None:
-        raise ValueError("build receipt does not include native GPT evidence")
-
-    with create.boot_media.regular_file(image) as disk:
-        opened = os.fstat(disk.fileno())
-        layout = layout.for_source(opened.st_size)
-        final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
-        valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
-        primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
-        backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
-        if (revision(os.fstat(disk.fileno())) != revision(opened)
-                or revision(image.lstat()) != revision(opened)):
-            raise ValueError("raw image changed during native GPT inspection")
+def inspect_gpt(disk, layout, expected):
+    final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
+    disk.seek(0)
+    valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
+    primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
+    backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
     matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
     return {
         "format": 1, "status": "Matched" if matched else "RecoveryRequired",
@@ -67,6 +52,30 @@ def inspect(image, receipt_path, expected_receipt):
         "protective_mbr": "Valid" if valid_mbr else "Invalid",
         "primary": primary, "backup": backup,
     }
+
+
+def pinned_gpt_receipt(receipt_path, expected_receipt):
+    digest_field(expected_receipt, "pinned receipt")
+    with create.boot_media.regular_file(receipt_path) as receipt:
+        raw = receipt.read(RECEIPT_LIMIT + 1)
+    if len(raw) > RECEIPT_LIMIT or hashlib.sha256(raw).hexdigest() != expected_receipt:
+        raise ValueError("build receipt SHA-256 does not match")
+    build, layout, _ = create.parse_receipt(raw)
+    if "boot_gpt" not in build:
+        raise ValueError("build receipt does not include native GPT evidence")
+    return build, layout
+
+
+def inspect(image, receipt_path, expected_receipt):
+    build, layout = pinned_gpt_receipt(receipt_path, expected_receipt)
+    expected = build["boot_gpt"]
+    with create.boot_media.regular_file(image) as disk:
+        opened = os.fstat(disk.fileno())
+        report = inspect_gpt(disk, layout.for_source(opened.st_size), expected)
+        if (revision(os.fstat(disk.fileno())) != revision(opened)
+                or revision(image.lstat()) != revision(opened)):
+            raise ValueError("raw image changed during native GPT inspection")
+    return report
 
 
 def main():

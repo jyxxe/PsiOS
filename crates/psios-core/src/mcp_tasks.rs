@@ -16,6 +16,7 @@ use std::collections::HashSet;
 pub(crate) const FORMAT: u32 = crate::schedule::event_workflow_overlap::FORMAT + 1;
 pub(crate) const SCHEMA: &str = include_str!("mcp_tasks.sql");
 pub(crate) const FLATPAK_BINDING_FORMAT: u32 = crate::node::flatpak::context::FORMAT + 1;
+pub(crate) const FLATPAK_RUNTIME_BINDING_FORMAT: u32 = crate::node::flatpak::runtime::FORMAT + 1;
 const ADAPTER: &str = "psios-mcp-stdio";
 const PROTOCOL: &str = "2026-07-28";
 const OWNER_LIMIT: u32 = 32;
@@ -505,7 +506,7 @@ pub(crate) fn access(db: &Db<'_>, actor: &str, method: &str, value: &Value) -> R
     let delegation = saved.authorize(db, actor, &request.delegation_id)?;
     require(
         request.bindings.iter().any(|configured| {
-            if matches!(configured, LocalReadBinding::NodeFlatpakContext(_)) {
+            if configured.requires_exact_deployment() {
                 configured == &saved.spec.tool
             } else {
                 configured.name() == saved.spec.tool.name()

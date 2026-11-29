@@ -69,8 +69,11 @@ struct Options {
     #[arg(long, value_name = "APPLICATION_ID", value_parser = parse_target)]
     application_inspect: Option<String>,
     /// Include the static permissions of one exact installed system Flatpak deployment.
-    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_context)]
+    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_deployment)]
     flatpak_context: Option<FlatpakContextQuery>,
+    /// Include the installed runtime of one exact system Flatpak deployment.
+    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_deployment)]
+    flatpak_runtime: Option<FlatpakContextQuery>,
     /// Enable modern durable Tasks for an exact local endpoint identity.
     #[arg(long, value_name = "ENDPOINT_ID", value_parser = parse_endpoint)]
     tasks_endpoint: Option<String>,
@@ -92,7 +95,7 @@ fn parse_target(id: &str) -> Result<String, &'static str> {
     Ok(id.to_owned())
 }
 
-fn parse_flatpak_context(value: &str) -> Result<FlatpakContextQuery, &'static str> {
+fn parse_flatpak_deployment(value: &str) -> Result<FlatpakContextQuery, &'static str> {
     const ERROR: &str =
         "expected a full Flatpak app reference followed by @ and a 64-digit lowercase commit";
     let (reference, expected_commit) = value.rsplit_once('@').ok_or(ERROR)?;
@@ -577,6 +580,9 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
         LocalReadBinding::NodeFlatpakContext(_) => {
             "Read the static sandbox and bus permissions of the exact configured system Flatpak deployment."
         }
+        LocalReadBinding::NodeFlatpakRuntime(_) => {
+            "Read the installed primary runtime and full commit of the exact configured system Flatpak deployment."
+        }
         LocalReadBinding::VolumeUsage { .. } => {
             "Measure file and allocation usage of the configured volume root."
         }
@@ -738,6 +744,9 @@ fn main() -> io::Result<()> {
     }
     if let Some(query) = options.flatpak_context {
         bindings.push(LocalReadBinding::NodeFlatpakContext(query));
+    }
+    if let Some(query) = options.flatpak_runtime {
+        bindings.push(LocalReadBinding::NodeFlatpakRuntime(query));
     }
     if bindings.len() > MAX_LOCAL_READ_BINDINGS {
         return Err(io::Error::other("too many configured local read tools"));

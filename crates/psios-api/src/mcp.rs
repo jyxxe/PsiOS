@@ -1,7 +1,7 @@
 //! The bounded set of diagnostics available through local adapters.
 use crate::{
     BlockInventoryQuery, DeviceInventoryQuery, FlatpakContextQuery, MAX_DEVICE_INVENTORY_PAGE,
-    NODE_FLATPAK_CONTEXT_TOOL, ResourceRef,
+    NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, ResourceRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -170,6 +170,8 @@ pub enum LocalReadBinding {
     NodeFlatpakApplications(DeviceInventoryQuery),
     #[serde(rename = "node.flatpak_context")]
     NodeFlatpakContext(FlatpakContextQuery),
+    #[serde(rename = "node.flatpak_runtime")]
+    NodeFlatpakRuntime(FlatpakContextQuery),
     #[serde(rename = "volume.usage")]
     VolumeUsage { target_id: String },
     #[serde(rename = "volume.files")]
@@ -221,6 +223,7 @@ impl LocalReadBinding {
             Self::NodePci(_) => LocalReadTool::NodePci.name(),
             Self::NodeFlatpakApplications(_) => LocalReadTool::NodeFlatpakApplications.name(),
             Self::NodeFlatpakContext(_) => NODE_FLATPAK_CONTEXT_TOOL,
+            Self::NodeFlatpakRuntime(_) => NODE_FLATPAK_RUNTIME_TOOL,
             Self::VolumeUsage { .. } => "volume.usage",
             Self::VolumeFiles { .. } => "volume.files",
             Self::VolumeReadChunk { .. } => "volume.read_chunk",
@@ -239,6 +242,7 @@ impl LocalReadBinding {
             Self::NodePci(_) => Some(LocalReadTool::NodePci),
             Self::NodeFlatpakApplications(_) => Some(LocalReadTool::NodeFlatpakApplications),
             Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
             | Self::VolumeUsage { .. }
             | Self::VolumeFiles { .. }
             | Self::VolumeReadChunk { .. }
@@ -248,10 +252,17 @@ impl LocalReadBinding {
     }
 
     pub fn requires_node_scope(&self) -> bool {
-        matches!(self, Self::NodeFlatpakContext(_))
+        self.requires_exact_deployment()
             || self
                 .unbound_tool()
                 .is_some_and(LocalReadTool::requires_node_scope)
+    }
+
+    pub fn requires_exact_deployment(&self) -> bool {
+        matches!(
+            self,
+            Self::NodeFlatpakContext(_) | Self::NodeFlatpakRuntime(_)
+        )
     }
 
     /// Resource ID and kind selected by deployment configuration.
@@ -269,6 +280,7 @@ impl LocalReadBinding {
             | Self::NodePci(_)
             | Self::NodeFlatpakApplications(_)
             | Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
             | Self::NodeDevices(_) => None,
         }
     }
@@ -278,7 +290,7 @@ impl LocalReadBinding {
         let Some((id, _)) = self.target() else {
             return Some(match self {
                 Self::NodeDevices(query) => json!(query),
-                Self::NodeFlatpakContext(query) => json!(query),
+                Self::NodeFlatpakContext(query) | Self::NodeFlatpakRuntime(query) => json!(query),
                 Self::NodePci(query) | Self::NodeFlatpakApplications(query) => {
                     let mut page = query.clone();
                     page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
@@ -327,6 +339,7 @@ impl LocalReadBinding {
             | Self::NodePci(_)
             | Self::NodeFlatpakApplications(_)
             | Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
             | Self::NodeDevices(_) => unreachable!(),
         }
     }

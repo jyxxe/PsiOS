@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const TOOL: &str = "node.flatpak_runtime";
+pub(crate) const TOOL: &str = psios_api::NODE_FLATPAK_RUNTIME_TOOL;
 pub(crate) const FORMAT: u32 = crate::mcp_tasks::FLATPAK_BINDING_FORMAT + 1;
 
 #[derive(Eq, PartialEq, Serialize)]

@@ -55,6 +55,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 `node.flatpak_runtime` 为固定系统应用部署读取已安装的主运行时。给当前 Node 单独授予 `node.flatpak_runtime`、`task.submit` 和 `task.read`，传入应用完整 `reference` 及 `expected_commit`。结果含应用和运行时的完整部署引用与提交。Core 在同一挂载命名空间内复核两个提交。若运行时缺失，则任务以 `DependencyUnavailable` 结束。应用权限检查可另行调用。[真实部署与运行时缺失验收](../tests/test_flatpak_inventory.py)
 
+MCP 可用 `psios-mcp --flatpak-runtime "$APP_REF@$COMMIT"` 为 Agent 固定这项观测。两个 STDIO 版本都使用同一个 Node 授权，工具参数为空。现代 Tasks 的持久句柄绑定应用版本和当前委托，换用另一个应用或提交时拒绝访问旧结果。[MCP 绑定与回执恢复验收](../tests/test_flatpak_inventory.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

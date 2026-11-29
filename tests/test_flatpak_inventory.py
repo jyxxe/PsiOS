@@ -209,6 +209,58 @@ class FlatpakInventory(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
 class FlatpakMcp(McpTaskFixture, unittest.TestCase):
+    def test_runtime_binding_stays_exact_in_both_protocols_and_durable_task_recovery(self):
+        application, other = installed_apps()
+        grant = self.grant([self.node_id], units=4, tools=[RUNTIME_TOOL])
+        context = self.grant([self.node_id], tools=[CONTEXT_TOOL])
+
+        def flags(deployment):
+            return ("--flatpak-runtime", deployment["reference"] + "@" + deployment["commit"])
+
+        def legacy(delegation):
+            wire = Wire([*self.adapter_command(delegation), "--protocol", LEGACY, *flags(application)])
+            self.addCleanup(wire.close)
+            wire.initialize()
+            return wire
+
+        denied = legacy(context)
+        self.assertEqual(denied.request("tools/list")["result"]["tools"], [])
+        self.assertEqual(denied.invoke(RUNTIME_TOOL)["structuredContent"], {"code": "PermissionDenied"})
+        reader = legacy(grant)
+        [descriptor] = reader.request("tools/list")["result"]["tools"]
+        self.assertEqual(descriptor["name"], RUNTIME_TOOL)
+        self.assertEqual(descriptor["inputSchema"], {"type": "object", "additionalProperties": False})
+        invalid = reader.request("tools/call", {"name": RUNTIME_TOOL, "arguments": {"reference": other["reference"]}})
+        self.assertEqual(invalid["result"]["structuredContent"], {"code": "InvalidArgument"})
+        self.assertEqual(self.tasks(), [])
+        delivered = self.check_receipt(reader.invoke(RUNTIME_TOOL), RUNTIME_TOOL, grant)["result"]
+        self.assertEqual(delivered["application"], {key: application[key] for key in ("reference", "commit")})
+        expected_runtime = subprocess.check_output(
+            [FLATPAK, "info", "--system", "--show-commit", "--", delivered["runtime"]["reference"]],
+            text=True, timeout=12).strip()
+        self.assertEqual(delivered["runtime"]["commit"], expected_runtime)
+
+        fields = {"name": RUNTIME_TOOL}
+        invocation = key()
+        wire = self.task_wire(grant, extra=flags(application))
+        handle = self.task_call(wire, "tools/call", fields, invocation=invocation)["result"]["taskId"]
+        settled = self.wait_status(wire, handle)
+        result = self.check_receipt(settled["result"], RUNTIME_TOOL, grant)["result"]
+        self.assertEqual(result["runtime"], delivered["runtime"])
+        for replacement in (other, dict(application, commit="0" * 64)):
+            differently_bound = self.task_wire(grant, extra=flags(replacement))
+            self.assertEqual(self.task_call(differently_bound, "tasks/get", {"taskId": handle})["error"]["code"], -32602)
+        wire.close()
+        self.node.stop(signal.SIGKILL)
+        self.node.start()
+        resumed = self.task_wire(grant, extra=flags(application))
+        self.assertEqual(self.task_call(resumed, "tools/call", fields, invocation=invocation)["result"]["taskId"], handle)
+        self.assertEqual(self.wait_status(resumed, handle), settled)
+        self.assertEqual(len(self.tasks()), 2)
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.assertEqual(self.task_call(resumed, "tools/list")["result"]["tools"], [])
+        self.assertEqual(self.task_call(resumed, "tasks/get", {"taskId": handle})["error"]["code"], -32602)
+
     def assert_protocol(self, protocol, expected):
         grant = self.grant([self.node_id], units=4, tools=[TOOL])
         other = self.grant([self.node_id], tools=["node.pressure"])

@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import time
 
+from native_core_identity import PROFILE, check_owner
 from native_disk import REPO, boot as boot_native, check_clean_shutdown, check_state, password, sha
 from native_install import sparse
 from qemu_boot import boot as boot_ubuntu, identity
@@ -142,11 +143,12 @@ def make_source(args, work):
     admin, admin_hash = password(work, "admin.hash")
     image = work / "factory.raw"
     receipt = work / "factory.json"
+    profile_args = ["--separate-core-owner"] if args.separate_core_owner else []
     with receipt.open("xb") as output:
         subprocess.run([sys.executable, "-B", work / "native/create.py", image,
                         "--kernel-iso", args.kernel_iso, "--core-archive", args.archive,
                         "--core-sha256", args.archive_sha256, "--console-hash", operator_hash,
-                        "--root-console-hash", admin_hash], check=True, stdout=output, timeout=240)
+                        "--root-console-hash", admin_hash, *profile_args], check=True, stdout=output, timeout=240)
     return image, receipt, operator, admin
 
 
@@ -248,7 +250,8 @@ def replace_nvme(run, control, original):
     return observed
 
 
-def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None):
+def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None,
+                     *, core_identity=None):
     remote(run, "sudo", "-n", "install", "-d", "-m", "0700",
            GUEST, GUEST / "native", GUEST / "rescue", OPERATION, BAD_OPERATION)
     if control is not None:
@@ -303,6 +306,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert planned["plan"]["blank_sha256"] == blank_digest, planned
     assert planned["plan"]["source"]["image_sha256"] == source_digest, planned
     assert planned["plan"]["source"]["receipt_sha256"] == receipt_digest, planned
+    assert planned["plan"]["source"].get("core_service_identity") == core_identity, planned
     expected_image = source_digest
     if larger:
         deployment = planned["plan"]["deployment_image"]
@@ -387,7 +391,7 @@ def boot_installed(args, work, target, receipt, operator, admin):
         with boot_native(work, target, vcpus=1, disk_bus=args.target_bus, pace_commands=True) as console:
             console.login("psios", operator)
             assert console.run("sha256sum /psios-deployment.json").split()[0] == deployment["deployment_manifest_sha256"]
-            state = check_state(console)
+            state = check_owner(console) if args.separate_core_owner else check_state(console)
             assert state[2]["availability"] == "Available", state[2]
             console.send("exit")
             console.login("root", admin)
@@ -416,7 +420,10 @@ def exercise(args, work):
     assert manifest["package_sha256"] == sha(args.package)
     image, receipt, operator, admin = make_source(args, work)
     source_digest = sha(image)
-    assert source_digest == json.loads(receipt.read_bytes())["initial_image_sha256"]
+    factory_receipt = json.loads(receipt.read_bytes())
+    core_identity = PROFILE if args.separate_core_owner else None
+    assert source_digest == factory_receipt["initial_image_sha256"]
+    assert factory_receipt.get("core_service_identity") == core_identity, factory_receipt
     target_size = image.stat().st_size + (4 * MIB + 17 * 512 if args.larger_target else 0)
     target = sparse(work, "installed.raw", target_size)
     rejected = sparse(work, "rejected.raw", target_size)
@@ -437,7 +444,8 @@ def exercise(args, work):
         assert package == manifest["package_version"], package
         control = instance / "control.sock" if replacement is not None else None
         evidence, installed_digest = install_in_guest(run, args.tool_deb, work, image, receipt, source_digest,
-                                                      blank, args.target_bus, target_size, control)
+                                                      blank, args.target_bus, target_size, control,
+                                                      core_identity=core_identity)
         assert evidence["boot_id"] == ubuntu[2], evidence
     if replacement is not None:
         assert sha(target) == blank, "the removed NVMe changed"
@@ -462,6 +470,7 @@ def main():
     parser.add_argument("--kernel-iso", type=Path, required=True, help="pinned kernel ISO")
     parser.add_argument("--target-bus", choices=("virtio", "nvme", "ahci"), default="virtio")
     parser.add_argument("--larger-target", action="store_true", help="install to a larger, sector-aligned blank test disk")
+    parser.add_argument("--separate-core-owner", action="store_true", help="test the separate Core service identity")
     parser.add_argument("--tool-deb", type=Path, action="append", default=[],
                         help="trusted offline Ubuntu tool or dependency package, repeat as needed")
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))

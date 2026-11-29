@@ -1073,19 +1073,24 @@ jobs:
           mkdir "$RUNNER_TEMP/installer-tools"
           (cd "$RUNNER_TEMP/installer-tools" && timeout 180 "$GITHUB_WORKSPACE/tools/ci-ubuntu-apt" download fdisk mtools)
           tools/build-portable-core "$RUNNER_TEMP/native-core.tar.gz"
-      - name: Install onto Virtio, PCIe NVMe and SATA AHCI devices and reboot each installed disk
+      - name: Install and reboot Virtio, PCIe NVMe and SATA AHCI disks with both supported Virtio identities
         run: |
           archive="$RUNNER_TEMP/native-core.tar.gz"
+          digest=$(sha256sum "$archive" | cut -d ' ' -f1)
           tool_args=()
           for tool in "$RUNNER_TEMP"/installer-tools/*.deb; do tool_args+=(--tool-deb "$tool"); done
-          for bus in virtio nvme ahci; do
-            capacity=()
-            if [[ "$bus" == nvme ]]; then capacity+=(--larger-target); fi
+          test_install() {
+            local bus=$1
+            shift
             python3 -B tests/native_install_virtio.py --base "$RUNNER_TEMP/base.img" \
               --package "$RUNNER_TEMP"/psios-package/psios-core_*.deb \
-              --archive "$archive" --archive-sha256 "$(sha256sum "$archive" | cut -d ' ' -f1)" \
-              --kernel-iso "$RUNNER_TEMP/kernel.iso" --target-bus "$bus" "${capacity[@]}" "${tool_args[@]}"
-          done
+              --archive "$archive" --archive-sha256 "$digest" \
+              --kernel-iso "$RUNNER_TEMP/kernel.iso" --target-bus "$bus" "${tool_args[@]}" "$@"
+          }
+          test_install virtio
+          test_install nvme --larger-target
+          test_install ahci
+          test_install virtio --separate-core-owner
 
   package-provenance:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jyxxe/PsiOS'

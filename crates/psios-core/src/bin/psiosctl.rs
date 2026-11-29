@@ -729,6 +729,11 @@ enum ClusterMemberCommand {
         #[arg(default_value = "-")]
         file: String,
     },
+    /// Export the retained signature and join evidence for the exact Member revision.
+    CompatibilityEvidence {
+        #[arg(default_value = "-")]
+        file: String,
+    },
     /// Verify and record the signed API and platform observation.
     RecordCompatibility {
         #[arg(long)]
@@ -1221,6 +1226,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let member: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
                 serde_json::to_value(c.withdraw_cluster_member(&member)?)?
+            }
+            ClusterMemberCommand::CompatibilityEvidence { file } => {
+                let member: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.cluster_member_compatibility_evidence(&member)?)?
             }
             ClusterMemberCommand::RecordCompatibility {
                 member,

@@ -36,8 +36,8 @@ pub use node_credentials::{
 };
 mod node_profile;
 pub use node_profile::{
-    ClusterMemberCompatibility, NODE_CLUSTER_PROTOCOL, NodeClusterProfile,
-    NodeClusterWorkAvailability, NodeCompatibilityVerdict, NodeSchedulingMode,
+    ClusterMemberCompatibility, ClusterMemberCompatibilityEvidence, NODE_CLUSTER_PROTOCOL,
+    NodeClusterProfile, NodeClusterWorkAvailability, NodeCompatibilityVerdict, NodeSchedulingMode,
     SignedNodeClusterProfile,
 };
 pub use project::*;

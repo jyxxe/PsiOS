@@ -59,6 +59,9 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Cluster.Member.List" => crate::cluster::member::list(db, actor, p),
         "Cluster.Member.Withdraw" => crate::cluster::member::withdraw(db, actor, p),
         "Cluster.Member.RecordCompatibility" => crate::cluster::profile::record(db, actor, p),
+        "Cluster.Member.ExportCompatibilityEvidence" => {
+            crate::cluster::profile::export(db, actor, p)
+        }
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),

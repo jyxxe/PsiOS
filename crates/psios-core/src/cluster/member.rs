@@ -53,6 +53,9 @@ pub(super) fn member(db: &Db<'_>, id: &str) -> Result<Doc> {
 
 pub(super) fn public(record: &Doc) -> Value {
     let mut value = record.body.clone();
+    if let Some(body) = value.as_object_mut() {
+        body.remove("compatibility_proof");
+    }
     value["reference"] = record.reference();
     value
 }

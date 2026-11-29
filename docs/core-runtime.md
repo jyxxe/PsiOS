@@ -79,6 +79,8 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 较新的 Worker 报告同时签署本次启动对应的 Node 修订、工作准入修订、调度模式、排空状态和普通队列是否有空余。它复用现有 Node 调度与准入记录，排空原因继续保留在 Worker 本地。新控制端仍可验证没有这项内容的早期签名报告。滚动升级时先更新控制端，再更新需要提交该观测的 Worker。队列容量是签署时的观测，后续资源准入需由 Worker 依据当前授权和容量执行。[真实排空与队列验收](../tests/test_cluster_node_profile.py)
 
+所有者可用 `psiosctl cluster-member compatibility-evidence member.json` 导出当前成员修订所记录的 Worker 签名和关联入群证据。Core 在导出前核对签名和摘要。两个节点轮换凭据或成员退出后，保存的观测仍可核验。Rust SDK 支持用独立取得的成员记录、集群绑定和历史公钥核对证据。早期观测保留原摘要，请求导出缺失的签名时返回 `UnsupportedCapability`。[签名保留与恢复验收](../tests/test_cluster_node_profile.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

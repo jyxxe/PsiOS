@@ -1,10 +1,12 @@
 """Record a real peer capability observation and reject stale or invalid signatures."""
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
 import platform
 import signal
+import sqlite3
 import unittest
 
 from support import Failure, Node, target
@@ -16,9 +18,9 @@ class ClusterNodeProfile(unittest.TestCase):
         self.addCleanup(node.close)
         return node, node.call("Node.Credential.Rotate", {})
 
-    def denied(self, node, method, params, code):
+    def denied(self, node, method, params, code, token=None):
         with self.assertRaises(Failure) as error:
-            node.call(method, params)
+            node.call(method, params, token)
         self.assertEqual(error.exception.code, code)
 
     def exchange(self, controller, peer, controller_key, peer_key, cluster):
@@ -145,6 +147,58 @@ class ClusterNodeProfile(unittest.TestCase):
         controller.stop(signal.SIGKILL)
         controller.start()
         self.assertEqual(controller.call("Cluster.Member.Get", {"id": member["reference"]["resource_id"]}), member)
+
+
+    def test_retained_compatibility_evidence_survives_rotation_restart_and_withdrawal(self):
+        controller, controller_key = self.node()
+        peer, peer_key = self.node()
+        cluster = controller.call("Cluster.Controller.Initialize", {"credential": controller_key["reference"]})
+        offer, receipt = self.exchange(controller, peer, controller_key, peer_key, cluster)
+        method = "Cluster.Member.ExportCompatibilityEvidence"
+        member = controller.call("Cluster.Member.Enroll", dict(
+            controller=cluster["reference"], confirmation=receipt["reference"]))
+        self.denied(controller, method, {"member": member["reference"]}, "NotFound")
+        signed = peer.call("Node.Credential.ProfileForCluster", dict(
+            offer=offer, cluster=cluster, controller=controller_key))
+        recorded = controller.call("Cluster.Member.RecordCompatibility", dict(
+            member=member["reference"], controller=cluster["reference"],
+            confirmation=receipt["reference"], signed=signed))
+        exact = {"member": recorded["reference"]}
+        self.assertNotIn("compatibility_proof", recorded)
+        self.denied(controller, method, {"member": member["reference"]}, "PreconditionFailed")
+        agent, _ = controller.agent(["resource.read"])
+        self.denied(controller, method, exact, "PermissionDenied", agent["token"])
+
+        path = controller.base / "recorded-member.json"
+        path.write_text(json.dumps(recorded))
+        exported = controller.cli(controller.witness / "owner.token", "cluster-member",
+                                  "compatibility-evidence", str(path))
+        self.assertEqual(exported["member"], exact["member"])
+        self.assertEqual(exported["compatibility"], recorded["compatibility"])
+        self.assertEqual(exported["proof"], signed["proof"])
+        join = controller.call("Cluster.JoinChallenge.ExportEvidence", {"challenge": receipt["reference"]})
+        self.assertEqual(exported["join"], join)
+
+        for node, key in ((controller, controller_key), (peer, peer_key)):
+            node.call("Node.Credential.Rotate", {"expected_version": key["reference"]["version"]})
+        controller.stop(signal.SIGKILL)
+        controller.start()
+        self.assertEqual(controller.call(method, exact), exported)
+        left = controller.call("Cluster.Member.Withdraw", exact)
+        self.denied(controller, method, exact, "PreconditionFailed")
+        evidence = controller.call(method, {"member": left["reference"]})
+        self.assertEqual(evidence, dict(exported, member=left["reference"]))
+
+        resource = left["reference"]["resource_id"]
+        with closing(sqlite3.connect(controller.state / "state.db")) as conn, conn:
+            revision, stored = conn.execute("SELECT rev, body FROM current WHERE id=?", (resource,)).fetchone()
+            body = json.loads(stored)
+            signature = body["compatibility_proof"]["signature"]
+            body["compatibility_proof"]["signature"] = ("A" if signature[0] != "A" else "B") + signature[1:]
+            encoded = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            conn.execute("UPDATE versions SET body=? WHERE id=? AND rev=?", (encoded, resource, revision))
+        changed = dict(left["reference"], digest="sha256:" + hashlib.sha256(encoded.encode()).hexdigest())
+        self.denied(controller, method, {"member": changed}, "RecoveryRequired")
 
 
 if __name__ == "__main__":

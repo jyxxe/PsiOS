@@ -1,6 +1,7 @@
 use crate::{
-    ApiError, ApiResult, Client, ClusterController, ClusterMember, NodeCredential, ResourceRef,
-    SignedClusterJoinOffer, SignedNodeJoinProof, WorkAdmissionMode, canonical, invalid, sha256,
+    ApiError, ApiResult, Client, ClusterController, ClusterJoinEvidence, ClusterMember,
+    NodeCredential, ResourceRef, SignedClusterJoinOffer, SignedNodeJoinProof, WorkAdmissionMode,
+    canonical, invalid, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -62,6 +63,56 @@ pub struct ClusterMemberCompatibility {
     pub observed_at: String,
 }
 
+/// The retained observation signature and the exact join transcript that authorized it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterMemberCompatibilityEvidence {
+    pub member: ResourceRef,
+    pub compatibility: ClusterMemberCompatibility,
+    pub proof: SignedNodeJoinProof,
+    pub join: ClusterJoinEvidence,
+}
+
+impl ClusterMemberCompatibilityEvidence {
+    /// Check the observation against a trusted Member and independently pinned historical keys.
+    pub fn verify(
+        &self,
+        member: &ClusterMember,
+        cluster: &ClusterController,
+        controller: &NodeCredential,
+        peer: &NodeCredential,
+    ) -> ApiResult<()> {
+        if self.member != member.reference
+            || member.compatibility.as_ref() != Some(&self.compatibility)
+            || self.compatibility.source_member.resource_id != member.reference.resource_id
+            || member.cluster_id != cluster.cluster_id
+            || member.controller_node != cluster.controller_node
+            || member.node_id != peer.node_id
+            || member.credential != peer.reference
+        {
+            return Err(ApiError::new(
+                "PreconditionFailed",
+                "compatibility evidence disagrees with the trusted Member",
+            )
+            .into());
+        }
+        self.join
+            .verify(&self.compatibility.confirmation, cluster, controller, peer)?;
+        let signed = SignedNodeClusterProfile {
+            profile: self.compatibility.profile.clone(),
+            proof: self.proof.clone(),
+        };
+        if signed.digest() != self.compatibility.proof_digest {
+            return Err(ApiError::new(
+                "IntegrityMismatch",
+                "stored compatibility signature disagrees with the Member digest",
+            )
+            .into());
+        }
+        signed.verify(&self.join.transcript.offer, cluster, controller, peer)
+    }
+}
+
 fn token(value: &str) -> bool {
     (1..=48).contains(&value.len())
         && value
@@ -103,6 +154,10 @@ impl NodeClusterProfile {
 }
 
 impl SignedNodeClusterProfile {
+    pub fn digest(&self) -> String {
+        sha256(&canonical(&json!(self)))
+    }
+
     pub fn verify(
         &self,
         offer: &SignedClusterJoinOffer,
@@ -135,6 +190,17 @@ impl Client {
             json!({"offer":offer,"cluster":cluster,"controller":controller}),
         )?)
         .map_err(|_| invalid("invalid signed Node capability profile"))
+    }
+
+    pub fn cluster_member_compatibility_evidence(
+        &self,
+        member: &ResourceRef,
+    ) -> ApiResult<ClusterMemberCompatibilityEvidence> {
+        serde_json::from_value(self.call(
+            "Cluster.Member.ExportCompatibilityEvidence",
+            json!({"member":member}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster Member compatibility evidence"))
     }
 
     pub fn record_cluster_member_compatibility(

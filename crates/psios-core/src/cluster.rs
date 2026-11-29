@@ -26,6 +26,7 @@ pub(crate) const MEMBER_FORMAT: u32 = OFFER_RECEIPT_FORMAT + 1;
 pub(crate) const TRANSCRIPT_FORMAT: u32 = MEMBER_FORMAT + 1;
 pub(crate) const PROFILE_FORMAT: u32 = TRANSCRIPT_FORMAT + 1;
 pub(crate) const WORK_AVAILABILITY_FORMAT: u32 = PROFILE_FORMAT + 1;
+pub(crate) const COMPATIBILITY_EVIDENCE_FORMAT: u32 = WORK_AVAILABILITY_FORMAT + 1;
 pub(crate) const JOIN_CHALLENGE_KIND: &str = "NodeJoinChallenge";
 
 #[derive(Deserialize)]

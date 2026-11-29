@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect a stopped PsiOS authority or native boot failure without booting the target OS."""
 import argparse
+import base64
 from functools import partial
 import json
 import os
@@ -74,13 +75,14 @@ def configuration(args):
 
 
 def prepare(work, args, require_secure_boot, *, filesystem_uuid=None, disk_transport="virtio",
-            source_sha256=None, boot_failure_only=False):
+            source_sha256=None, boot_failure_only=False, boot_logs_only=False):
     scratch = scratch_mib(args)
     boot_media.prepare_kernel(work, args.iso)
     shutil.copyfile(HERE / "init", work / "psios-rescue")
     (work / "psios-rescue").chmod(0o755)
     members = ["psios-rescue"]
-    if not boot_failure_only:
+    evidence_only = boot_failure_only or boot_logs_only
+    if not evidence_only:
         pinned_copy(args.core, work / "psiosd", args.core_sha256, 64 * 1024 * 1024)
         (work / "psiosd").chmod(0o755)
         members.append("psiosd")
@@ -93,11 +95,12 @@ def prepare(work, args, require_secure_boot, *, filesystem_uuid=None, disk_trans
                 f"FILESYSTEM_UUID={filesystem_uuid.hex if filesystem_uuid else ''}\n"
                 f"DISK_TRANSPORT={disk_transport}\n"
                 f"SOURCE_SHA256={source_sha256 or ''}\n"
-                f"BOOT_FAILURE_ONLY={int(boot_failure_only)}\n")
+                f"BOOT_FAILURE_ONLY={int(boot_failure_only)}\n"
+                f"BOOT_LOGS_ONLY={int(boot_logs_only)}\n")
     (work / "rescue-settings").write_text(settings)
     (work / "rescue-settings").chmod(0o600)
     members.append("rescue-settings")
-    if not boot_failure_only:
+    if not evidence_only:
         (work / "rescue.json").write_text(json.dumps(configuration(args), allow_nan=False))
         (work / "rescue.json").chmod(0o644)
         members.append("rescue.json")
@@ -166,6 +169,27 @@ def native_boot_failure(body, filesystem, present):
     return report
 
 
+def native_boot_logs(body, filesystem):
+    names = ("current", "previous")
+    records = {}
+    for name, line in zip(names, body.split(b"\n"), strict=True):
+        label, _, payload = line.partition(b" ")
+        if label != name.encode("ascii") or not payload or len(payload) > 87600:
+            raise ValueError("invalid native boot log report")
+        if payload == b"-":
+            records[name] = None
+            continue
+        header, _, kernel = base64.b64decode(payload, validate=True).partition(b"\n")
+        metadata = re.fullmatch(rb"PSIOS-BOOT-LOG/1 ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) "
+                                rb"([a-z][a-z0-9-]{0,63})", header)
+        if metadata is None or not re.fullmatch(rb"[\x09\x0a\x20-\x7e]{1,65536}", kernel):
+            raise ValueError("invalid native boot log contents")
+        records[name] = {"boot_id": metadata[1].decode("ascii"), "stage": metadata[2].decode("ascii"),
+                         "kernel_log": kernel.decode("ascii")}
+    status = "Found" if any(records.values()) else "Missing"
+    return {"filesystem_uuid": str(filesystem), "boot_logs": {"status": status, **records}}
+
+
 def source_revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -194,7 +218,7 @@ def inspect(args):
                                                     args.efi_stub, args.efi_stub_sha256)
         prepare(work, args, signing is not None, filesystem_uuid=args.filesystem_uuid,
                 disk_transport=args.disk_transport, source_sha256=args.source_sha256,
-                boot_failure_only=args.boot_failure_only)
+                boot_failure_only=args.boot_failure_only, boot_logs_only=args.boot_logs_only)
         # Hand QEMU the exact already-open read-only file. Raw format disables
         # backing-file discovery and the guest gets no interface to the network.
         accelerator = "kvm" if signing is None and os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
@@ -251,11 +275,15 @@ def inspect(args):
             b"OK clean": "Clean", b"OK replayed": "ReplayedOnTemporaryOverlay"}
         if args.boot_failure_only:
             success = {b"OK found": True, b"OK missing": False}
+        if args.boot_logs_only:
+            success = {b"OK logs": None}
         if status.strip() not in success:
             failure = re.fullmatch(rb"ERROR ([A-Za-z0-9-]+)", status.strip())
             raise ValueError("rescue inspection failed: " + (failure[1].decode() if failure else "no valid report"))
         if args.boot_failure_only:
             report = native_boot_failure(body, args.filesystem_uuid, success[status.strip()])
+        elif args.boot_logs_only:
+            report = native_boot_logs(body, args.filesystem_uuid)
         else:
             report = json.loads(body)
             if report["sqlite_integrity"] != "Verified" or report["foreign_keys"] != "Verified":
@@ -302,8 +330,11 @@ def main():
                         help="QEMU attachment for the image (default virtio)")
     parser.add_argument("--state", type=guest_path, default="/var/lib/psios")
     parser.add_argument("--witness", type=guest_path, help="defaults to STATE.witness")
-    parser.add_argument("--boot-failure-only", action="store_true",
-                        help="read the native boot failure from a stopped image without starting Core")
+    diagnostics = parser.add_mutually_exclusive_group()
+    diagnostics.add_argument("--boot-failure-only", action="store_true",
+                             help="read the native boot failure from a stopped image without starting Core")
+    diagnostics.add_argument("--boot-logs-only", action="store_true",
+                             help="read the two bounded native boot logs from a stopped image without starting Core")
     parser.add_argument("--max-copy-mib", type=int, default=64, help="database and journal copy limit (1–256 MiB)")
     parser.add_argument("--migration-config", type=Path, metavar="CORE_JSON",
                         help="rehearse opening a private authority copy with the staged Core and deployment configuration")
@@ -320,13 +351,13 @@ def main():
     signing = boot_media.signing_requested(args, parser)
     if signing != (args.ovmf_vars is not None) or (signing and args.firmware != "uefi"):
         parser.error("signed rescue requires --firmware uefi and a pre-enrolled --ovmf-vars store")
-    if args.boot_failure_only:
+    if args.boot_failure_only or args.boot_logs_only:
         if args.partition != 2 or args.filesystem_uuid is None:
-            parser.error("native boot failure inspection requires --partition 2 and --filesystem-uuid")
+            parser.error("native boot diagnostics require --partition 2 and --filesystem-uuid")
         if (any(option is not None for option in (args.core, args.core_sha256, args.uid, args.gid, args.witness,
                                                    args.migration_config, args.journal_overlay_mib))
                 or args.state != "/var/lib/psios" or args.max_copy_mib != 64):
-            parser.error("native boot failure inspection reads a clean source using its fixed state layout")
+            parser.error("native boot diagnostics read a clean source using its fixed state layout")
     else:
         if args.core is None or args.core_sha256 is None or args.uid is None:
             parser.error("authority verification requires --core, --core-sha256 and --uid")

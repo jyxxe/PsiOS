@@ -436,6 +436,9 @@ def check_offline_native_status(c, native):
     for kind, mount in offline["storage"].items():
         observed = mount.pop("capacity")
         initial = native["storage"][kind].pop("capacity")
+        if initial is None:
+            assert observed is None
+            continue
         assert observed["total_bytes"] == initial["total_bytes"], observed
         assert observed["total_inodes"] == initial["total_inodes"], observed
     assert offline == {key: value for key, value in native.items()

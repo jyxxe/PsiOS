@@ -552,7 +552,7 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
             "Observe the nameservers configured in the Core's mount namespace."
         }
         LocalReadBinding::NodePci(_) => {
-            "Read a bounded page of verified PCI devices and their bound Linux drivers on the local node."
+            "Read a bounded page of verified PCI devices and their bound Linux drivers, optionally including linked kernel modules."
         }
         LocalReadBinding::NodeKernelModules(_) => {
             "Read a bounded page of loaded Linux kernel modules and their usage on the local node."
@@ -594,6 +594,10 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
                 }
             }
         });
+    }
+    if matches!(tool, LocalReadBinding::NodePci(_)) {
+        descriptor["inputSchema"]["properties"]["include_driver_module"] =
+            json!({"type":"boolean","default":false});
     }
     if matches!(tool, LocalReadBinding::VolumeFiles { .. }) {
         descriptor["inputSchema"]["properties"] = json!({

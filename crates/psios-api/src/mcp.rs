@@ -1,5 +1,8 @@
 //! The bounded set of diagnostics available through local adapters.
-use crate::{BlockInventoryQuery, DeviceInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, ResourceRef};
+use crate::{
+    BlockInventoryQuery, DeviceInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, PciInventoryQuery,
+    ResourceRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -166,7 +169,7 @@ pub enum LocalReadBinding {
     #[serde(rename = "node.resolver")]
     NodeResolver {},
     #[serde(rename = "node.pci")]
-    NodePci(DeviceInventoryQuery),
+    NodePci(PciInventoryQuery),
     #[serde(rename = "node.kernel_modules")]
     NodeKernelModules(DeviceInventoryQuery),
     #[serde(rename = "node.usb")]
@@ -203,7 +206,7 @@ impl From<LocalReadTool> for LocalReadBinding {
             LocalReadTool::NodeInventory => Self::NodeInventory {},
             LocalReadTool::NodeDevices => Self::NodeDevices(BlockInventoryQuery::default()),
             LocalReadTool::NodeResolver => Self::NodeResolver {},
-            LocalReadTool::NodePci => Self::NodePci(DeviceInventoryQuery::default()),
+            LocalReadTool::NodePci => Self::NodePci(PciInventoryQuery::default()),
             LocalReadTool::NodeKernelModules => {
                 Self::NodeKernelModules(DeviceInventoryQuery::default())
             }
@@ -273,7 +276,12 @@ impl LocalReadBinding {
         let Some((id, _)) = self.target() else {
             return Some(match self {
                 Self::NodeDevices(query) => json!(query),
-                Self::NodePci(query) | Self::NodeUsb(query) | Self::NodeKernelModules(query) => {
+                Self::NodePci(query) => {
+                    let mut page = query.clone();
+                    page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
+                    json!(page)
+                }
+                Self::NodeUsb(query) | Self::NodeKernelModules(query) => {
                     let mut page = query.clone();
                     page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
                     json!(page)

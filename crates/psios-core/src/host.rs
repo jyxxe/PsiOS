@@ -5,7 +5,7 @@ use crate::{
     db::{Db, Doc},
     policy, storage, *,
 };
-use psios_api::{BlockInventoryQuery, DeviceInventoryQuery, VERSION};
+use psios_api::{BlockInventoryQuery, DeviceInventoryQuery, PciInventoryQuery, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs::File, path::PathBuf};
@@ -118,7 +118,7 @@ pub enum Action {
     #[serde(rename = "node.resolver")]
     Resolver {},
     #[serde(rename = "node.pci")]
-    Pci(DeviceInventoryQuery),
+    Pci(PciInventoryQuery),
     #[serde(rename = "node.usb")]
     Usb(DeviceInventoryQuery),
     #[serde(rename = "node.kernel_modules")]

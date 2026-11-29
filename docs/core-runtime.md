@@ -36,6 +36,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 提交 `{"limit":16}` 可读取一页，范围为 1 至 32 行，条目编码总量最多 12 KiB。使用返回的 `next_cursor` 继续读取，最后一页返回 `null`。继续时重新核对设备、驱动、启动与挂载命名空间，以及 Node 和委托范围。任一条件变化时返回 `ResyncRequired`，可重新读取第一页。空参数仍返回完整的有界观测。[分页与持久结果验收](../tests/test_mcp_tasks.py)
 
+在 Task 或 MCP 请求中显式传入 `{"limit":16,"include_driver_module":true}`，可读取当前 PCI 驱动关联的 Linux 模块名。Core 核对 sysfs 中实际存在的驱动与模块对象。内核没有提供模块链接的条目省略 `driver_module`。模块名反映当前绑定关系，签名和 ABI 兼容性由宿主扩展的发布检查验证。分页时保留 `include_driver_module` 的取值，模块或驱动对象发生变化时重新读取第一页。普通 PCI 请求保留原有结果与游标契约。[原生 NVMe 模块关联验收](../tests/native_storage.py)
+
 ### USB 总线与端口观测
 
 `node.usb` 读取当前 Linux 节点的 USB 根集线器和物理设备。主体需要指定 Node 的 `node.usb`、`task.submit` 和 `task.read` 授权。结果给出总线、内核分配的设备地址、包含父级的端口位置、厂商和产品 ID、协议类别、协商速率以及内核授权状态。报告省略设备序列号和接口程序。

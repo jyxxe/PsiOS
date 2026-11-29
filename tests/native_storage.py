@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,45 @@ def replace_with_unrelated_partition(work, image, name, start, size):
     subprocess.run(["mkfs.ext4", "-q", "-F", partition], check=True)
     replace_partition(image, partition, start)
     partition.unlink()
+
+
+def check_nvme_driver_modules(c, node):
+    grant = call(c, "Grant.Issue", {"principal_id": "local-owner", "tool_targets": [node],
+                 "actions": ["task.submit", "task.read", "node.pci"], "units": 4, "ttl_seconds": 180})
+    delegation = shlex.quote(grant["delegation_ref"]["resource_id"])
+
+    def submit(key, query):
+        arguments = shlex.quote(json.dumps(query))
+        receipt = json.loads(c.run(f"printf '%s' {arguments} | psiosctl submit node.pci "
+                                   f"--delegation {delegation} --key {key}"))
+        return call(c, "Task.Wait", {"id": receipt["task_id"], "timeout_ms": 5000})
+
+    expected = dict(line.split() for line in c.run(
+        'for device in /sys/bus/pci/devices/*; do '
+        'if [ -L "$device/driver/module" ]; then '
+        'echo "$(basename "$device") $(basename "$(readlink -f "$device/driver/module")")"; fi; done'
+    ).splitlines())
+    assert "nvme" in expected.values(), expected
+    reports = []
+    for key, query in (("native-pci-plain", {}), ("native-pci-linked-modules", {"include_driver_module": True})):
+        task = submit(key, query)
+        assert task["lifecycle"] == "Succeeded", task
+        reference, = task["result"]["artifact_refs"]
+        reports.append(call(c, "Artifact.Read", {"reference": reference}))
+    plain, extended = reports
+    assert plain["boot_id"] == extended["boot_id"] == c.run("cat /proc/sys/kernel/random/boot_id")
+    assert all("driver_module" not in row for row in plain["devices"]), plain
+    assert {row["address"]: row["driver_module"] for row in extended["devices"] if "driver_module" in row} == expected
+    without_modules = [{key: value for key, value in row.items() if key != "driver_module"}
+                       for row in extended["devices"]]
+    assert plain["devices"] == without_modules
+    task = submit("native-pci-linked-page", {"include_driver_module": True, "limit": 1})
+    assert task["lifecycle"] == "Succeeded", task
+    reference, = task["result"]["artifact_refs"]
+    first = call(c, "Artifact.Read", {"reference": reference})
+    rejected = submit("native-pci-wrong-page", {"limit": 1, "cursor": first["next_cursor"]})
+    assert rejected["lifecycle"] == "Failed" and rejected["conditions"][0]["type"] == "ResyncRequired", rejected
+    print("Verified PCI module attribution against genuine sysfs, including the active NVMe driver.")
 
 
 def check_changed_gpt(args, work, installed, receipt_path):
@@ -128,6 +168,8 @@ def exercise(args, work):
             assert call(c, "Node.Get", {})["reference"]["resource_id"] == node
             assert call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
             assert c.run("cat ~/layout-evidence") == "native storage round trip"
+            if bus == "nvme":
+                check_nvme_driver_modules(c, node)
             c.send("exit")
             c.login("root", admin)
             c.send("poweroff")

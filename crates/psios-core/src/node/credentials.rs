@@ -5,7 +5,10 @@ use crate::{
     decode, err, label, policy, require,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use psios_api::{ResourceRef, canonical};
+use psios_api::{
+    NODE_JOIN_PROOF_DOMAIN, NodeJoinProof, ResourceRef, SignedNodeJoinProof, canonical,
+    valid_node_join_challenge,
+};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
@@ -147,11 +150,7 @@ pub(crate) fn prove(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let request: Prove = decode(params)?;
     label(&request.audience)?;
     require(
-        request.challenge.len() == 64
-            && request
-                .challenge
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        valid_node_join_challenge(&request.challenge),
         "InvalidArgument",
         "node challenge must contain 32 bytes in lowercase hexadecimal",
     )?;
@@ -178,8 +177,17 @@ pub(crate) fn prove(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
         "RecoveryRequired",
         "node credential public key disagrees with the vault",
     )?;
-    let proof = json!({"domain":"psios/node-join-proof/1","node_id":node,"credential":reference,
-        "audience":request.audience,"challenge":request.challenge});
-    let signature = pair.sign(&canonical(&proof));
-    Ok(json!({"reference":reference,"proof":proof,"signature":STANDARD.encode(signature.as_ref())}))
+    let proof = NodeJoinProof {
+        domain: NODE_JOIN_PROOF_DOMAIN.to_owned(),
+        node_id: node,
+        credential: current_reference.clone(),
+        audience: request.audience,
+        challenge: request.challenge,
+    };
+    let signature = pair.sign(&canonical(&serde_json::to_value(&proof)?));
+    Ok(serde_json::to_value(SignedNodeJoinProof {
+        reference: current_reference,
+        proof,
+        signature: STANDARD.encode(signature.as_ref()),
+    })?)
 }

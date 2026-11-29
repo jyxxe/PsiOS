@@ -5,6 +5,7 @@ mod client;
 mod device_inventory;
 mod mcp;
 mod model;
+mod node_credentials;
 mod project;
 mod retention;
 mod schedule;
@@ -26,6 +27,10 @@ pub use mcp::{
     VolumeFileChunkQuery, VolumeFilesQuery, valid_volume_entry_revision,
 };
 pub use model::*;
+pub use node_credentials::{
+    NODE_JOIN_PROOF_DOMAIN, NodeCredential, NodeCredentialState, NodeJoinProof,
+    SignedNodeJoinProof, valid_node_join_challenge,
+};
 pub use project::*;
 pub use retention::*;
 pub use schedule::ScheduleRenewalRequest;

@@ -1193,6 +1193,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
+ "ring",
  "rustix",
  "ryu-js",
  "serde",

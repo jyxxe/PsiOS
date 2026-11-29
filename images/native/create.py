@@ -559,7 +559,7 @@ def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, net
 
 
 def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, *, core_limits, trial,
-                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, tools=None):
+                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, tools=None, boot_gpt=None):
     (work / "psios-disk-uuid").write_text(str(instance) + "\n")
     (work / "psios-home-uuid").write_text(str(home_id) + "\n")
     sectors = [str(mib * 2048) for start, size, _ in layout.partitions[1:] for mib in (start, size)]
@@ -567,6 +567,10 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
     boot_scripts = ["init", "shutdown", "dhcp", "dhcp-event", "ipv4", "ipv6", "static", "storage", "enroll"]
     files = [*core_programs(work), "psios-source", "psios-disk-uuid", "psios-home-uuid", "psios-storage-layout",
              ZONE_ARCHIVE, TIMEZONE_COMMAND]
+    if boot_gpt is not None:
+        disk_id = uuid.UUID(boot_gpt["disk_uuid"]).bytes_le.hex()
+        (work / "psios-boot-gpt").write_text(f'{disk_id} {boot_gpt["partition_table_sha256"]}\n')
+        files.append("psios-boot-gpt")
     if network_profile == RDNSS:
         boot_scripts.extend(("rdnss-hook", "rdnss.conf", "dhcpcd.LICENSE"))
         files.append(RDNSS_PROGRAM)
@@ -604,6 +608,8 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
     }
     if layout.raw_disk_bytes is not None:
         inputs["raw_disk_bytes"] = layout.raw_disk_bytes
+    if boot_gpt is not None:
+        inputs["boot_gpt"] = boot_gpt
     if signing:
         inputs["secure_boot"] = signing.receipt()
     if network_profile:
@@ -658,7 +664,8 @@ def ramfs(work, args, instance, home_id, layout=Layout(), signing=None, network_
     base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
                                network_profile=network_profile, tools=tools)
     assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile,
-                   core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools)
+                   core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+                   tools=tools)
 
 
 def seeded_ext4(work, name, label, identity, size_mib, seed, owners):
@@ -701,9 +708,10 @@ def new_disk(work, disk, args, instance, home_id, layout):
     gpt = "label: gpt\nunit: sectors\n" + "".join(
         f"start={start * 2048},size={size * 2048},type={kind}\n" for start, size, kind in layout.partitions)
     subprocess.run(["sfdisk", "--quiet", disk], input=gpt, text=True, check=True, timeout=30)
-    validate_layout(work, disk, layout)
+    table = validate_layout(work, disk, layout)
     for index, partition in ((1, state), (2, home)):
         write_partition(disk, layout.partitions[index], partition, replace=False)
+    return boot_gpt_evidence(disk, layout, table)
 
 
 def copy_mib(src, dst, count, *, replace):
@@ -766,6 +774,14 @@ def parse_receipt(raw):
             raise ValueError(f"invalid previous build receipt field {name}")
     if prior["state_uuid"] == prior["home_uuid"]:
         raise ValueError("previous deployment filesystems have identical UUIDs")
+    if "boot_gpt" in prior:
+        gpt = prior["boot_gpt"]
+        if (not isinstance(gpt, dict) or set(gpt) != {"disk_uuid", "partition_table_sha256"}
+                or not isinstance(gpt["disk_uuid"], str) or str(uuid.UUID(gpt["disk_uuid"])) != gpt["disk_uuid"]
+                or uuid.UUID(gpt["disk_uuid"]).int == 0
+                or not isinstance(gpt["partition_table_sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", gpt["partition_table_sha256"])):
+            raise ValueError("invalid boot GPT evidence in previous build receipt")
     if prior["format"] == 1 and "raw_disk_bytes" in prior:
         raise ValueError("larger raw capacity requires a geometry-bearing build receipt")
     layout = Layout.from_receipt(prior) if prior["format"] >= 2 else Layout()
@@ -848,6 +864,16 @@ def verify_relocated_gpt(image, target_size, table):
         backup = read_gpt_copy(disk, last_sector, 1, usable[1] + 1, usable)
     if primary != backup or uuid.UUID(bytes_le=primary[0]) != uuid.UUID(table["id"]):
         raise ValueError("relocated image GPT copies do not agree")
+    return primary
+
+
+def boot_gpt_evidence(disk, layout, table):
+    """Read the disk GUID and the two identical, standard GPT entry arrays."""
+    identity, count, entry_size, entries = verify_relocated_gpt(disk, layout.disk_bytes, table)
+    disk_id = uuid.UUID(bytes_le=identity)
+    if disk_id.int == 0 or (count, entry_size) != (128, 128) or table["lastlba"] != layout.disk_bytes // SECTOR_BYTES - 34:
+        raise ValueError("unsupported GPT envelope for native boot")
+    return {"disk_uuid": str(disk_id), "partition_table_sha256": hashlib.sha256(entries).hexdigest()}
 
 
 def validate_layout(work, disk, layout, *, pass_fds=()):
@@ -958,7 +984,9 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
     if disk.stat().st_size != disk_size:
         raise ValueError("incomplete previous disk capture")
     digest = sha256(disk)
-    validate_layout(work, disk, layout)
+    table = validate_layout(work, disk, layout)
+    if "boot_gpt" in prior and boot_gpt_evidence(disk, layout, table) != prior["boot_gpt"]:
+        raise ValueError("previous disk GPT identity does not match the trusted build receipt")
     old_efi = work / "previous.efi"
     boot_media.run(work, ["mcopy", "-i", f"{disk.name}@@{ESP[0] * MIB}", EFI_PATH, old_efi])
     if sha256(old_efi) != prior["efi_application_sha256"]:
@@ -1017,11 +1045,13 @@ def verify_authority(work, disk, core_config, max_copy_mib):
     return report
 
 
-def prepare_trial_disk(work, disk, layout, configuration, *, secure_boot_required=False):
+def prepare_trial_disk(work, disk, layout, configuration, boot_gpt, *, secure_boot_required=False):
     trial = TrialInput(uuid.uuid4(), hashlib.sha256(configuration).hexdigest(), secure_boot_required)
     # A trial EFI payload can only open its own copied authority writable.
     boot_media.run(work, ["sfdisk", "--disk-id", disk, str(trial.disk_uuid)])
-    validate_layout(work, disk, layout)
+    table = validate_layout(work, disk, layout)
+    if boot_gpt_evidence(disk, layout, table) != {**boot_gpt, "disk_uuid": str(trial.disk_uuid)}:
+        raise ValueError("trial disk GPT identity does not match the candidate partition table")
     return trial
 
 
@@ -1065,7 +1095,8 @@ def finish_disk(work, disk, output, *, signing, upgrade, tools):
         "efi_application_sha256": sha256(efi), "installed_initramfs_sha256": sha256(work / "initrd"),
         "initial_image_sha256": sha256(disk),
     }
-    for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes"):
+    for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes",
+                 "boot_gpt"):
         if name in manifest:
             receipt[name] = manifest[name]
     if "boot_mode" in manifest:
@@ -1102,6 +1133,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     candidate_disk, trial_disk = candidate_work / "installed.raw", trial_work / "installed.raw"
     source_digest, replayed, configuration = source_snapshot(
         candidate_work, candidate_disk, source_fd, prior, layout, signing)
+    boot_gpt = boot_gpt_evidence(candidate_disk, layout, validate_layout(candidate_work, candidate_disk, layout))
     normalized = sha256(candidate_disk)
     with candidate_disk.open("rb") as frozen, trial_disk.open("xb") as clone:
         copy_sparse(frozen, clone, layout.disk_bytes, replace=False)
@@ -1110,7 +1142,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         raise ValueError("trial disk clone does not match the normalized source")
     for disk in (candidate_disk, trial_disk):
         disk.chmod(0o600)
-    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration,
+    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration, boot_gpt,
                                secure_boot_required=signing is not None)
 
     wired_driver = prior.get("wired_driver")
@@ -1134,7 +1166,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     for directory, mode in ((candidate_work, None), (trial_work, trial)):
         assemble_ramfs(directory, args, base, instance, home_id, layout, signing, network_profile,
                        core_limits=core_limits, trial=mode, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                       require_secure_boot=signing is not None and mode is None, tools=tools)
+                       require_secure_boot=signing is not None and mode is None, tools=tools, boot_gpt=boot_gpt)
     candidate_manifest = json.loads((candidate_work / "psios-deployment.json").read_bytes())
     trial_manifest = json.loads((trial_work / "psios-deployment.json").read_bytes())
     del trial_manifest["boot_mode"], trial_manifest["trial_disk_uuid"]
@@ -1191,16 +1223,19 @@ def build(args):
             instance, home_id = prior["state_uuid"], prior["home_uuid"]
             with boot_media.regular_file(args.upgrade_from) as source:
                 source_digest, replayed, core_config = source_snapshot(work, disk, source.fileno(), prior, layout, signing)
+            boot_gpt = boot_gpt_evidence(disk, layout, validate_layout(work, disk, layout))
             if args.trial_boot:
-                trial = prepare_trial_disk(work, disk, layout, core_config)
+                trial = prepare_trial_disk(work, disk, layout, core_config, boot_gpt)
         else:
             layout = Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
                             MIN_HOME_MIB if args.home_mib is None else args.home_mib)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
-        ramfs(work, args, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
-              trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools)
+        base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+                                   network_profile=network_profile, tools=tools)
         if not prior:
-            new_disk(work, disk, args, instance, home_id, layout)
+            boot_gpt = new_disk(work, disk, args, instance, home_id, layout)
+        assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
+                       trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools, boot_gpt=boot_gpt)
         disk.chmod(0o600)
         upgrade = None
         if prior:

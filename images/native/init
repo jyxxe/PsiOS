@@ -259,7 +259,12 @@ id=$(cat /psios-disk-uuid)
 home_id=$(cat /psios-home-uuid)
 . /psios-storage
 select_boot_storage
-if [ "$trial_boot" = yes ]; then
+if [ -e /psios-boot-gpt ] || [ -L /psios-boot-gpt ]; then
+    stage=deployment-gpt
+    [ -f /psios-boot-gpt ] && [ ! -L /psios-boot-gpt ] || exit 1
+    "$bb" grep -Eq '^[0-9a-f]{64}  /psios-boot-gpt$' /psios-payload.sha256
+    verify_boot_gpt
+elif [ "$trial_boot" = yes ]; then
     stage=trial-disk
     # The primary GPT header starts in sector 1 and stores the disk GUID at
     # byte 56. Compare the on-disk byte order against the EFI payload.

@@ -6,8 +6,9 @@ use crate::{
     label, policy, require,
 };
 use psios_api::{
-    LocalReadBinding, LocalReadTool, LocalReadToolsRequest, MAX_LOCAL_READ_BINDINGS,
-    ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef,
+    FlatpakContextQuery, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
+    MAX_LOCAL_READ_BINDINGS, NODE_FLATPAK_CONTEXT_TOOL, ResolveLocalReadToolsRequest,
+    ResolvedLocalReadTool, ResourceRef,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,14 +56,31 @@ fn read_only(db: &Db<'_>, name: &str) -> Result<()> {
 }
 
 fn available(db: &Db<'_>, actor: &str, delegation_id: &str, tool: LocalReadTool) -> Result<bool> {
-    let name = tool.name();
+    available_for_input(
+        db,
+        actor,
+        delegation_id,
+        tool.name(),
+        &json!({}),
+        tool.requires_node_scope(),
+    )
+}
+
+fn available_for_input(
+    db: &Db<'_>,
+    actor: &str,
+    delegation_id: &str,
+    name: &str,
+    input: &Value,
+    requires_node_scope: bool,
+) -> Result<bool> {
     let checked = (|| -> Result<()> {
         let delegation = policy::delegation(db, actor, delegation_id, name)?;
         read_only(db, name)?;
-        let action = Action::parse(name, &json!({}))?;
+        let action = Action::parse(name, input)?;
         let target = action.target(db, actor)?;
         require(
-            !tool.requires_node_scope() || explicitly_scoped(db, &delegation, &target.id)?,
+            !requires_node_scope || explicitly_scoped(db, &delegation, &target.id)?,
             "PermissionDenied",
             "this diagnostic requires an explicit Node scope",
         )?;
@@ -77,17 +95,44 @@ fn available(db: &Db<'_>, actor: &str, delegation_id: &str, tool: LocalReadTool)
 }
 
 #[derive(Deserialize)]
+enum FlatpakContextCheck {
+    #[serde(rename = "node.flatpak_context")]
+    Context,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CheckedTool {
+    Standard(LocalReadTool),
+    FlatpakContext(FlatpakContextCheck),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckLocalReadTool {
     delegation_id: String,
-    tool: LocalReadTool,
+    tool: CheckedTool,
+    input: Option<FlatpakContextQuery>,
 }
 
 pub(crate) fn check(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let request: CheckLocalReadTool = decode(params)?;
     label(&request.delegation_id)?;
-    let allowed = task_authority(db, actor, &request.delegation_id)?
-        && available(db, actor, &request.delegation_id, request.tool)?;
+    let delegation = &request.delegation_id;
+    let (name, input, scoped) = match (request.tool, request.input) {
+        (CheckedTool::Standard(tool), None) => (tool.name(), json!({}), tool.requires_node_scope()),
+        (CheckedTool::FlatpakContext(FlatpakContextCheck::Context), Some(query)) => {
+            (NODE_FLATPAK_CONTEXT_TOOL, json!(query), true)
+        }
+        _ => {
+            return Err(err(
+                "InvalidArgument",
+                "invalid input for checked local read tool",
+            ));
+        }
+    };
+    let allowed = task_authority(db, actor, delegation)?
+        && available_for_input(db, actor, delegation, name, &input, scoped)?;
     Ok(json!({"allowed":allowed}))
 }
 

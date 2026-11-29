@@ -93,6 +93,8 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 以 `ctl shell --flatpak-delegation "$DELEGATION_ID"` 启动，可在“节点管理”分页读取默认系统安装中的 Flatpak 应用引用、来源和完整活动提交。本机 Node 委托需要 `node.flatpak_apps`、`task.submit` 和 `task.read`。窗口清除与复查规则同样适用。安装内容变化时可重新读取首页。[真实 Flatpak 与 Shell 验收](../tests/test_shell.py)
 
+另加 `--flatpak-context-delegation "$CONTEXT_DELEGATION"` 后可从应用条目读取静态权限。该独立 Node 委托需要 `node.flatpak_context`、`task.submit` 和 `task.read`。所选应用的完整提交随请求核对。界面分别展示沙箱、会话总线和系统总线，动态 Portal 决策由桌面后端负责。[真实系统覆盖与撤权验收](../tests/test_shell.py)
+
 宽屏下可在标题栏选择“贴靠左侧”或“贴靠右侧”，其余窗口排列在下方。再次选中同一贴靠按钮可解除贴靠。两扇已贴靠窗口可以交换位置。最小化、最大化还原及切换屏幕宽度会保留本次会话的贴靠位置。可用键盘操作按钮，焦点顺序跟随显示顺序。
 
 Shell 可以查看节点状态、调度开关、执行队列和权威存储余量，以及分页浏览当前主体可见的任务和最新状态。状态盘与见证盘分别显示字节和 inode 的可用量及预留值。低于阈值、已配置 inode 预留但文件系统无法计数，以及只读挂载均有相应提示。节点面板要求 `node.inventory`。列表要求 `resource.read` 和 `task.read`，详情按 `task.read` 及任务归属检查。任务列表使用 Core 签发的快照游标。返回首页或快照过期后重新刷新会读取新快照。Core 暂停服务后可在同一会话刷新。 任务详情可按固定引用预览不超过 64 KiB 的结果制品。Shell 在展示前向 Core 核对任务归属和制品权限，再校验完整 SHA-256。选择“下载”可保存不超过 8 MiB 的原始字节。Shell 逐块读取，核对完整摘要并复核任务引用后才发送附件。浏览器复核接收到的字节，文件名包含同一 SHA-256。超过界面上限时可将固定引用交给 `psiosctl artifact` 并显式指定字节上限。

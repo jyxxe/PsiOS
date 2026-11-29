@@ -1,10 +1,10 @@
 use psios_api::{
-    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, LocalReadTool,
-    ResourceRef, id, parse,
+    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
+    LocalReadTool, NODE_FLATPAK_CONTEXT_TOOL, ResourceRef, id, parse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 #[derive(Deserialize, Serialize)]
 struct NameServer {
@@ -42,11 +42,50 @@ struct FlatpakPage {
     next_cursor: Option<DeviceInventoryCursor>,
 }
 
-fn check_scope(client: &Client, delegation: &str, tool: LocalReadTool) -> ApiResult<()> {
-    let response = client.call(
-        "Capability.CheckLocalReadTool",
-        json!({"delegation_id":delegation,"tool":tool}),
-    )?;
+#[derive(Deserialize, Serialize)]
+struct StaticPermissions {
+    context: BTreeMap<String, String>,
+    session_bus_policy: BTreeMap<String, String>,
+    system_bus_policy: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ContextObservation {
+    reference: String,
+    commit: String,
+    scope: FlatpakScope,
+    boot_id: String,
+    mount_namespace_inode: String,
+    observed_at: String,
+    permissions: StaticPermissions,
+}
+
+#[derive(Clone, Copy)]
+enum ObservationTool {
+    Standard(LocalReadTool),
+    FlatpakContext,
+}
+
+impl ObservationTool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard(tool) => tool.name(),
+            Self::FlatpakContext => NODE_FLATPAK_CONTEXT_TOOL,
+        }
+    }
+}
+
+fn check_scope(
+    client: &Client,
+    delegation: &str,
+    tool: ObservationTool,
+    input: &Value,
+) -> ApiResult<()> {
+    let mut params = json!({"delegation_id":delegation,"tool":tool.name()});
+    if matches!(tool, ObservationTool::FlatpakContext) {
+        params["input"] = input.clone();
+    }
+    let response = client.call("Capability.CheckLocalReadTool", params)?;
     match response["allowed"].as_bool() {
         Some(true) => Ok(()),
         Some(false) => Err(ApiError::new(
@@ -65,13 +104,13 @@ fn check_scope(client: &Client, delegation: &str, tool: LocalReadTool) -> ApiRes
 fn observe<T: DeserializeOwned>(
     client: &Client,
     delegation: &str,
-    tool: LocalReadTool,
+    tool: ObservationTool,
     input: Value,
     limits: (usize, Duration),
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<T> {
     let (max_bytes, wait) = limits;
-    check_scope(client, delegation, tool)?;
+    check_scope(client, delegation, tool, &input)?;
     check()?;
     let prepared = client.call(
         "Task.Prepare",
@@ -111,7 +150,7 @@ fn observe<T: DeserializeOwned>(
     let report = serde_json::from_value(parse(&bytes)?)
         .map_err(|_| ApiError::new("RecoveryRequired", "invalid local observation report"))?;
     check()?;
-    check_scope(client, delegation, tool)?;
+    check_scope(client, delegation, tool, &input)?;
     Ok(report)
 }
 
@@ -123,7 +162,7 @@ pub(super) fn resolver(
     let report: ResolverObservation = observe(
         client,
         delegation,
-        LocalReadTool::NodeResolver,
+        ObservationTool::Standard(LocalReadTool::NodeResolver),
         json!({}),
         (8 * 1024, Duration::from_secs(6)),
         check,
@@ -141,10 +180,34 @@ pub(super) fn flatpak(
     let report: FlatpakPage = observe(
         client,
         delegation,
-        LocalReadTool::NodeFlatpakApplications,
+        ObservationTool::Standard(LocalReadTool::NodeFlatpakApplications),
         json!(query),
         (16 * 1024, Duration::from_secs(10)),
         check,
     )?;
+    Ok(json!(report))
+}
+
+pub(super) fn flatpak_context(
+    client: &Client,
+    delegation: &str,
+    query: FlatpakContextQuery,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let report: ContextObservation = observe(
+        client,
+        delegation,
+        ObservationTool::FlatpakContext,
+        json!(query),
+        (32 * 1024, Duration::from_secs(8)),
+        check,
+    )?;
+    if report.reference != query.reference || report.commit != query.expected_commit {
+        return Err(ApiError::new(
+            "RecoveryRequired",
+            "the Flatpak permission report has a different deployment",
+        )
+        .into());
+    }
     Ok(json!(report))
 }

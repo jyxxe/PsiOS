@@ -122,7 +122,7 @@ pub enum Action {
     #[serde(rename = "node.flatpak_apps")]
     FlatpakApplications(DeviceInventoryQuery),
     #[serde(rename = "node.flatpak_context")]
-    FlatpakContext(node::flatpak::context::Query),
+    FlatpakContext(psios_api::FlatpakContextQuery),
     #[serde(rename = "node.routing_rules")]
     RoutingRules(node::network::RuleQuery),
     #[serde(rename = "node.network_probe")]
@@ -285,7 +285,7 @@ impl Action {
             Self::Pci(q) => node::pci::validate_inventory(q)?,
             Self::Usb(q) => node::usb::validate_inventory(q)?,
             Self::FlatpakApplications(q) => node::flatpak::validate(q)?,
-            Self::FlatpakContext(q) => q.validate()?,
+            Self::FlatpakContext(q) => node::flatpak::context::validate(q)?,
             Self::BlockLayout(q) => q.validate()?,
             Self::TrackBlockDevice(q) => q.validate()?,
             Self::ServiceLogs(q) => q.validate()?,

@@ -1,7 +1,8 @@
 //! Observe the static permissions Flatpak reports for an exact installed application.
 use super::{application_ref, commit_bytes, flatpak, full_commit};
 use crate::{Result, err, linux_clock, now, require};
-use serde::{Deserialize, Serialize};
+use psios_api::FlatpakContextQuery;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,27 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const TOOL: &str = "node.flatpak_context";
+pub(crate) const TOOL: &str = psios_api::NODE_FLATPAK_CONTEXT_TOOL;
 pub(crate) const FORMAT: u32 = super::FORMAT + 1;
 const MAX_METADATA: usize = 16 * 1024;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Query {
-    reference: String,
-    expected_commit: String,
-}
-
-impl Query {
-    pub(crate) fn validate(&self) -> Result<()> {
-        require(
-            application_ref(&self.reference).as_deref() == Some(self.reference.as_str())
-                && self.expected_commit.len() == 64
-                && commit_bytes(&self.expected_commit),
-            "InvalidArgument",
-            "Flatpak context requires an exact app reference and full commit",
-        )
-    }
+pub(crate) fn validate(query: &FlatpakContextQuery) -> Result<()> {
+    require(
+        application_ref(&query.reference).as_deref() == Some(query.reference.as_str())
+            && query.expected_commit.len() == 64
+            && commit_bytes(&query.expected_commit),
+        "InvalidArgument",
+        "Flatpak context requires an exact app reference and full commit",
+    )
 }
 
 #[derive(Default, PartialEq, Eq, Serialize)]
@@ -89,7 +81,7 @@ fn permissions(bytes: &[u8]) -> Result<Permissions> {
     Ok(result)
 }
 
-pub(crate) fn observe(query: &Query) -> Result<Value> {
+pub(crate) fn observe(query: &FlatpakContextQuery) -> Result<Value> {
     let boot_id = linux_clock::boot_id()?;
     let mount_namespace = fs::metadata("/proc/self/ns/mnt")?.ino();
     let deadline = Instant::now() + Duration::from_secs(6);

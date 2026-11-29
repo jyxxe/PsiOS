@@ -140,18 +140,35 @@ async function verifyNodeFlatpak() {
   await waitFor("Flatpak panel", '!document.getElementById("node-flatpak").hidden');
   await keyboardActivate("#node-flatpak-read");
   const text = 'document.getElementById("node-flatpak-view").textContent';
+  const context = 'document.getElementById("node-flatpak-context-view").textContent';
   const expected = input.nodeFlatpak.flatMap(app => [app.reference, app.origin, app.commit]);
-  await waitFor("real installed Flatpak apps", JSON.stringify(expected) + ".every(value => " + text + ".includes(value))");
+  const catalog = JSON.stringify(expected) + ".every(value => " + text + ".includes(value))";
+  await waitFor("real installed Flatpak apps", catalog);
+  const details = "#node-flatpak-view [data-flatpak-ref=" + JSON.stringify(input.nodeFlatpak[0].reference) + "]";
+  if (input.flatpakContext) {
+    await keyboardActivate(details);
+    const words = ["wayland;", "xdg-documents:ro;", "org.freedesktop.Notifications"];
+    await waitFor("real static permissions", JSON.stringify(words) + ".every(value => " + context + ".includes(value))");
+    assert.ok(await evaluate("!" + context + '.includes("hidden-sample")'));
+  }
   await keyboardActivate('#window-node [data-action="minimize"]');
   assert.ok(await evaluate(text + ' === ""'));
+  assert.ok(await evaluate(context + ' === ""'));
   writeSync(input.control_fd, Buffer.from("R"));
   const reply = Buffer.alloc(1);
   assert.equal(readSync(input.control_fd, reply), 1);
   assert.equal(reply.toString(), "K");
   await keyboardActivate("#nav-node");
   await keyboardActivate("#node-flatpak-read");
-  await waitFor("revoked Flatpak observation", 'document.getElementById("node-flatpak-status").classList.contains("error")');
-  assert.ok(await evaluate(text + ' === ""'));
+  if (input.flatpakContext) {
+    await waitFor("Flatpak catalog remains authorized", catalog);
+    await keyboardActivate(details);
+    await waitFor("revoked Flatpak context", 'document.getElementById("node-flatpak-context-status").classList.contains("error")');
+    assert.ok(await evaluate(context + ' === ""'));
+  } else {
+    await waitFor("revoked Flatpak observation", 'document.getElementById("node-flatpak-status").classList.contains("error")');
+    assert.ok(await evaluate(text + ' === ""'));
+  }
   await click("#logout");
   await waitFor("cleared Flatpak panel", 'document.getElementById("workspace").hidden && document.getElementById("node-flatpak").hidden');
   assert.deepEqual(exceptions, []);

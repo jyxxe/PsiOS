@@ -969,8 +969,7 @@ def read_root_file(work, fs, member, limit, modes):
     return read_partition_file(work, fs, member, limit)
 
 
-def source_snapshot(work, disk, source_fd, prior, layout, signing):
-    disk_size = layout.disk_bytes
+def copy_stopped_disk(disk, source_fd, disk_size):
     before = os.fstat(source_fd)
     flags = fcntl.fcntl(source_fd, fcntl.F_GETFL)
     if not stat.S_ISREG(before.st_mode) or flags & os.O_PATH or flags & os.O_ACCMODE != os.O_RDONLY:
@@ -986,7 +985,11 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
         raise ValueError("previous disk changed during capture")
     if disk.stat().st_size != disk_size:
         raise ValueError("incomplete previous disk capture")
-    digest = sha256(disk)
+    return sha256(disk)
+
+
+def source_snapshot(work, disk, source_fd, prior, layout, signing):
+    digest = copy_stopped_disk(disk, source_fd, layout.disk_bytes)
     table = validate_layout(work, disk, layout)
     if "boot_gpt" in prior and boot_gpt_evidence(disk, layout, table) != prior["boot_gpt"]:
         raise ValueError("previous disk GPT identity does not match the trusted build receipt")

@@ -120,7 +120,7 @@ def check_efi(work, image, expected):
             preexec_fn=create.file_limit(create.ESP[1] * MIB),
         )
     if create.sha256(loader) != expected:
-        raise ValueError("factory EFI application does not match the pinned receipt")
+        raise ValueError("EFI application does not match the pinned receipt")
     loader.unlink()
 
 
@@ -154,7 +154,7 @@ def directory_entries(work, partition, directory):
 
 def check_ext4(work, partition, expected_uuid, label):
     if uuid.UUID(expected_uuid).int == 0 or create.filesystem_state(partition, expected_uuid) != (1, False):
-        raise ValueError(f"factory {label} filesystem must be clean and match the pinned receipt")
+        raise ValueError(f"{label} filesystem must be clean and match the pinned receipt")
     create.boot_media.run(work, ["e2fsck", "-f", "-n", partition])
 
 

@@ -1,0 +1,98 @@
+"""Capture and restore a real stopped native disk with the original Core facts."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from native_disk import REPO, boot, call, check_clean_shutdown, password, sha
+
+
+def exercise(args, work):
+    for kind, name in (("CODE", "code.fd"), ("VARS", "vars.fd")):
+        shutil.copyfile(args.ovmf_dir / f"OVMF_{kind}_4M.fd", work / name)
+    operator, operator_hash = password(work, "operator.hash")
+    admin, root_hash = password(work, "root.hash")
+    disk, receipt, bundle, restored = (work / name for name in ("native.raw", "build.json", "backup", "restored.raw"))
+    with receipt.open("xb") as output:
+        subprocess.run([sys.executable, args.installer, disk, "--kernel-iso", args.kernel_iso,
+                        "--core-archive", args.archive, "--core-sha256", sha(args.archive),
+                        "--console-hash", operator_hash, "--root-console-hash", root_hash],
+                       stdout=output, check=True, timeout=150)
+    backup = [sys.executable, args.installer.with_name("backup.py")]
+    capture = [*backup, "capture", disk, bundle, "--receipt", receipt, "--receipt-sha256", sha(receipt)]
+    with boot(work, disk) as console:
+        console.login("psios", operator)
+        node = call(console, "Node.Get", {})["reference"]["resource_id"]
+        task = json.loads(console.run("printf '{}' | psiosctl submit system.status --key native-cold-backup"))["task_id"]
+        result = call(console, "Task.Wait", {"id": task, "timeout_ms": 5000})
+        assert result["lifecycle"] == "Succeeded", result
+        console.run("printf 'backup persistent home\n' > ~/backup-evidence; sync")
+        refused = subprocess.run(capture, capture_output=True, text=True, timeout=150)
+        assert refused.returncode == 1 and "lock" in refused.stderr.lower(), refused.stderr
+        assert not bundle.exists()
+        console.send("exit")
+        console.login("root", admin)
+        console.send("poweroff")
+        assert console.vm.wait(35) == 0
+
+    check_clean_shutdown(disk)
+    original = sha(disk)
+    captured = json.loads(subprocess.check_output(capture, timeout=210))
+    digest = captured["backup_sha256"]
+    assert captured["status"] == "Captured" and captured["image_sha256"] == original
+    assert digest == sha(bundle / "backup.json")
+    assert (bundle.stat().st_mode & 0o777) == 0o700
+    files = {p.name: sha(p) for p in bundle.iterdir()}
+    assert set(files) == {"disk.raw", "build-receipt.json", "backup.json"}
+    assert all((p.stat().st_mode & 0o777) == 0o600 for p in bundle.iterdir())
+
+    verify = [*backup, "verify", bundle, "--backup-sha256", digest]
+    recover = [*backup, "restore-copy", bundle, "--backup-sha256", digest, restored]
+    assert json.loads(subprocess.check_output(verify, timeout=210))["status"] == "Verified"
+    assert json.loads(subprocess.check_output(recover, timeout=210))["status"] == "Restored"
+    assert sha(restored) == sha(disk) == original
+    assert {p.name: sha(p) for p in bundle.iterdir()} == files
+    for command, message in ((capture, "output already exists"), (recover, "restore output already exists"),
+                             ([*verify[:-1], "f" * 64], "manifest SHA-256 mismatch")):
+        refused = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert refused.returncode == 1 and message in refused.stderr, refused.stderr
+
+    shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
+    with boot(work, restored) as console:
+        console.login("psios", operator)
+        assert call(console, "Node.Get", {})["reference"]["resource_id"] == node
+        assert call(console, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
+        assert console.run("cat ~/backup-evidence") == "backup persistent home"
+        console.send("exit")
+        console.login("root", admin)
+        console.send("poweroff")
+        assert console.vm.wait(35) == 0
+    check_clean_shutdown(restored)
+    assert sha(disk) == original and {p.name: sha(p) for p in bundle.iterdir()} == files
+
+    rejected = work / "rejected.raw"
+    contents = bundle / "disk.raw"
+    with contents.open("r+b") as raw:
+        raw.seek(-17, 2)
+        value = raw.read(1)
+        raw.seek(-1, 1)
+        raw.write(bytes((value[0] ^ 1,)))
+    changed = sha(contents)
+    for command in (verify, [*recover[:-1], rejected]):
+        refused = subprocess.run(command, capture_output=True, text=True, timeout=150)
+        assert refused.returncode == 1 and "backup image SHA-256 mismatch" in refused.stderr, refused.stderr
+    assert not rejected.exists() and sha(contents) == changed and sha(disk) == original
+    print("PASS native cold capture, live-writer refusal, pinned verification, and independently booted restore")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kernel-iso", type=Path, required=True)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--installer", type=Path, default=REPO / "images/native/create.py")
+    parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
+    with tempfile.TemporaryDirectory(prefix="psios-native-cold-backup-") as directory:
+        exercise(parser.parse_args(), Path(directory))

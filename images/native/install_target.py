@@ -347,7 +347,7 @@ def _loop_identity(fd, path, kernel_path):
             "offset_bytes": offset, "size_limit_bytes": limit, "flags": flags}
 
 
-def _writable_geometry(fd, directory, sysfs_device):
+def _geometry(fd, directory, sysfs_device):
     size, = _ioctl(fd, BLKGETSIZE64, U64)
     logical, = _ioctl(fd, BLKSSZGET, U32)
     physical, = _ioctl(fd, BLKPBSZGET, U32)
@@ -357,14 +357,13 @@ def _writable_geometry(fd, directory, sysfs_device):
                 or physical not in (512, 1024, 2048, 4096)
                 or _number(directory, "size") * 512 != size
                 or _number(queue, "logical_block_size") != logical
-                or _number(queue, "physical_block_size") != physical):
+                or _number(queue, "physical_block_size") != physical
+                or readonly not in (0, 1) or _number(directory, "ro") != readonly):
             raise ValueError("installation target geometry is unsupported or changed")
-    if readonly != 0 or _number(directory, "ro") != 0:
-        raise ValueError("installation target is read-only")
-    return size, logical, physical
+    return size, logical, physical, bool(readonly)
 
 
-def read_target(fd, path: Path, *, allow_loop: bool) -> dict:
+def read_target(fd, path: Path, *, allow_loop: bool, require_writable=True) -> dict:
     """Read and cross-check the identity of the block FD held by open_target."""
     kind = _kind(path)
     if kind == "TestLoop" and not allow_loop:
@@ -373,7 +372,10 @@ def read_target(fd, path: Path, *, allow_loop: bool) -> dict:
     if str(uuid.UUID(boot_id)) != boot_id:
         raise ValueError("invalid Linux boot identity")
     with _disk(fd, path) as (directory, kernel_path, device, sequence, sysfs_device):
-        size, logical, physical = _writable_geometry(fd, directory, sysfs_device)
+        geometry = _geometry(fd, directory, sysfs_device)
+        size, logical, physical, read_only = geometry
+        if require_writable and read_only:
+            raise ValueError("installation target is read-only")
         if kind == "VirtioBlock":
             transport = _virtio_identity(directory, kernel_path, sysfs_device)
         elif kind == "NVMeNamespace":
@@ -382,13 +384,13 @@ def read_target(fd, path: Path, *, allow_loop: bool) -> dict:
             transport = _ahci_identity(directory, kernel_path, sysfs_device)
         else:
             transport = _loop_identity(fd, path, kernel_path)
-        if ((size, logical, physical) != _writable_geometry(fd, directory, sysfs_device)
+        if (geometry != _geometry(fd, directory, sysfs_device)
                 or (kind == "TestLoop" and transport != _loop_identity(fd, path, kernel_path))):
             raise ValueError("installation target identity changed during inspection")
         return {"path": str(path), "major_minor": device, "sysfs_path": str(kernel_path),
                 "boot_id": boot_id, "disk_sequence": sequence, "size_bytes": size,
                 "logical_block_bytes": logical, "physical_block_bytes": physical,
-                "read_only": False, "transport": transport}
+                "read_only": read_only, "transport": transport}
 
 
 def require_unallocated(fd, path: Path):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnose the two GPT copies of a stopped native PsiOS raw image."""
+"""Diagnose the two GPT copies of a stopped native PsiOS disk."""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,7 @@ import uuid
 
 import create
 from install_source import RECEIPT_LIMIT, digest_field
+from install_target import open_target, read_target
 
 
 def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expected):
@@ -39,7 +40,21 @@ def revision(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect(image, receipt_path, expected_receipt):
+def inspect_gpt(disk, layout, expected):
+    final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
+    valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
+    primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
+    backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
+    matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
+    return {
+        "format": 1, "status": "Matched" if matched else "RecoveryRequired",
+        "size_bytes": layout.disk_bytes, "expected": expected,
+        "protective_mbr": "Valid" if valid_mbr else "Invalid",
+        "primary": primary, "backup": backup,
+    }
+
+
+def inspect(image, receipt_path, expected_receipt, *, block_device=False):
     digest_field(expected_receipt, "pinned receipt")
     with create.boot_media.regular_file(receipt_path) as receipt:
         raw = receipt.read(RECEIPT_LIMIT + 1)
@@ -50,33 +65,33 @@ def inspect(image, receipt_path, expected_receipt):
     if expected is None:
         raise ValueError("build receipt does not include native GPT evidence")
 
+    if block_device:
+        with open_target(image, write=False) as fd:
+            identity = read_target(fd, image, allow_loop=False, require_writable=False)
+            with os.fdopen(os.dup(fd), "rb") as disk:
+                report = inspect_gpt(disk, layout.for_source(identity["size_bytes"]), expected)
+            if read_target(fd, image, allow_loop=False, require_writable=False) != identity:
+                raise ValueError("block device changed during native GPT inspection")
+            return {**report, "target": identity}
+
     with create.boot_media.regular_file(image) as disk:
         opened = os.fstat(disk.fileno())
-        layout = layout.for_source(opened.st_size)
-        final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
-        valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
-        primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
-        backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
+        report = inspect_gpt(disk, layout.for_source(opened.st_size), expected)
         if (revision(os.fstat(disk.fileno())) != revision(opened)
                 or revision(image.lstat()) != revision(opened)):
             raise ValueError("raw image changed during native GPT inspection")
-    matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
-    return {
-        "format": 1, "status": "Matched" if matched else "RecoveryRequired",
-        "size_bytes": layout.disk_bytes, "expected": expected,
-        "protective_mbr": "Valid" if valid_mbr else "Invalid",
-        "primary": primary, "backup": backup,
-    }
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path, help="stopped raw image or cold copy")
+    parser.add_argument("image", type=Path, help="stopped raw image, cold copy or explicit whole-device path")
+    parser.add_argument("--block-device", action="store_true", help="hold a supported whole disk exclusively and read-only")
     parser.add_argument("--receipt", type=Path, required=True, help="trusted deployment build receipt")
     parser.add_argument("--receipt-sha256", required=True, help="SHA-256 from the trusted receipt record")
     args = parser.parse_args()
     try:
-        report = inspect(args.image, args.receipt, args.receipt_sha256)
+        report = inspect(args.image, args.receipt, args.receipt_sha256, block_device=args.block_device)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"native GPT inspection refused: {error}\n")
     print(json.dumps(report))

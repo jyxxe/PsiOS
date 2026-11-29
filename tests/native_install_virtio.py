@@ -33,7 +33,7 @@ INSTALLER = GUEST / "native/install.py"
 MIB = 1024 * 1024
 TOOLS = {
     "native/core-cgroup", "native/create.py", "native/dhcp", "native/dhcp-event",
-    "native/enroll", "native/init", "native/install.py", "native/install_source.py",
+    "native/enroll", "native/init", "native/inspect_gpt.py", "native/install.py", "native/install_source.py",
     "native/install_target.py", "native/ipv4", "native/ipv6", "native/shutdown",
     "native/static", "native/storage", "rescue/base.json", "rescue/boot_media.py",
 }
@@ -248,6 +248,37 @@ def replace_nvme(run, control, original):
     return observed
 
 
+def inspect_block_gpt(run, path, receipt, receipt_digest, **options):
+    return remote(run, "sudo", "-n", "python3", "-B", GUEST / "native/inspect_gpt.py", path, "--block-device",
+                  "--receipt", receipt, "--receipt-sha256", receipt_digest, timeout=30, **options)
+
+
+def check_installed_gpt(run, target, receipt, receipt_digest, expected):
+    device = target["path"]
+    for readonly in (False, True):
+        if readonly:
+            remote(run, "sudo", "-n", "blockdev", "--setro", device)
+        try:
+            report = json.loads(inspect_block_gpt(run, device, receipt, receipt_digest).stdout)
+            assert report["status"] == "Matched" and report["expected"] == expected, report
+            assert report["target"] == {**target, "read_only": readonly}, report
+            assert report["primary"]["status"] == report["backup"]["status"] == "Matched", report
+        finally:
+            if readonly:
+                remote(run, "sudo", "-n", "blockdev", "--setrw", device)
+    remote(run, "sudo", "-n", "blockdev", "--rereadpt", device)
+    partition = device + ("p2" if device.startswith("/dev/nvme") else "2")
+    remote(run, "sudo", "-n", "udevadm", "settle", "--timeout=15")
+    mount = GUEST / "mounted-state"
+    remote(run, "sudo", "-n", "mkdir", "-m", "0700", mount)
+    remote(run, "sudo", "-n", "mount", "-t", "ext4", "-o", "ro,noload", partition, mount)
+    try:
+        busy = inspect_block_gpt(run, device, receipt, receipt_digest, check=False)
+        assert busy.returncode == 1 and "Device or resource busy" in busy.stderr and not busy.stdout, busy.stderr
+    finally:
+        remote(run, "sudo", "-n", "umount", mount)
+
+
 def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None):
     remote(run, "sudo", "-n", "install", "-d", "-m", "0700",
            GUEST, GUEST / "native", GUEST / "rescue", OPERATION, BAD_OPERATION)
@@ -260,7 +291,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
         packages.append(path)
     if packages:
         remote(run, "sudo", "-n", "dpkg", "-i", *packages, timeout=120)
-    remote(run, "sudo", "-n", "sh", "-c", "for tool in python3 sfdisk mcopy e2fsck debugfs blkid; do "
+    remote(run, "sudo", "-n", "sh", "-c", "for tool in python3 sfdisk mcopy e2fsck debugfs blkid blockdev udevadm; do "
            "command -v \"$tool\" >/dev/null || { echo \"missing offline installer tool: $tool\" >&2; exit 1; }; done")
     for path in sorted(TOOLS):
         upload(run, work / path, GUEST / path)
@@ -279,6 +310,8 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert evidence["size_bytes"] == bad_evidence["size_bytes"] == target_size
     assert evidence["disk_sequence"] > 0 and evidence["disk_sequence"] != bad_evidence["disk_sequence"]
     assert evidence["logical_block_bytes"] == 512 and not evidence["read_only"]
+    no_gpt = inspect_block_gpt(run, evidence["path"], guest_receipt, receipt_digest, check=False)
+    assert no_gpt.returncode == 1 and json.loads(no_gpt.stdout)["status"] == "RecoveryRequired"
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
     bad = install(BAD_OPERATION, "plan", *plan_options, bad_evidence["path"], check=False)
@@ -343,6 +376,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert verified["image_readback_sha256"] == expected_image, verified
     assert json.loads(install(operation, "inspect").stdout) == verified
     assert json.loads(install(operation, "apply", "--plan-digest", planned["plan_digest"]).stdout) == verified
+    check_installed_gpt(run, evidence, guest_receipt, receipt_digest, json.loads(receipt.read_bytes())["boot_gpt"])
     return evidence, expected_image
 
 

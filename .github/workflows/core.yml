@@ -976,6 +976,13 @@ jobs:
           tools/build-compatibility-core "$RUNNER_TEMP/psios-format149" "$RUNNER_TEMP/psios-compatibility-target"
           PSIOS_TEST_PCI_PREVIOUS_BIN_DIR="$RUNNER_TEMP/psios-compatibility-target/debug" \
             python3 -B -m unittest discover -s tests -p test_pci_observation.py -k test_installing -v
+      - name: Preserve a real paginated PCI result when adding USB observation
+        run: |
+          mkdir "$RUNNER_TEMP/psios-format150"
+          git archive 0cdab14c00a5defc7530705b68586bba79319c70 Cargo.toml Cargo.lock rust-toolchain.toml crates docs/v1/schemas | tar -x -C "$RUNNER_TEMP/psios-format150"
+          tools/build-compatibility-core "$RUNNER_TEMP/psios-format150" "$RUNNER_TEMP/psios-compatibility-target"
+          PSIOS_TEST_USB_PREVIOUS_BIN_DIR="$RUNNER_TEMP/psios-compatibility-target/debug" \
+            python3 -B -m unittest discover -s tests -p test_pci_observation.py -k test_usb_catalog_upgrade -v
   oci-archive:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -783,6 +783,11 @@ async function test() {
     await waitFor("writable conversation", 'document.querySelector("#chat-rows button") !== null');
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("enabled composer", '!document.querySelector("#chat-composer").hidden');
+    if (input.chatThreadRoot) {
+      await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
+      await waitFor("thread composer", '!document.querySelector("#chat-thread-back").hidden && ' +
+        '!document.querySelector("#chat-composer").hidden');
+    }
     await evaluate('document.querySelector("#chat-draft").value = "唯一一条交接消息"');
     await click("#chat-send");
     await waitFor("lost send receipt", 'document.querySelector("#chat-send-status").textContent.includes("待核实")');
@@ -796,10 +801,11 @@ async function test() {
     assert.equal(count("/api/chat-send"), 1);
     await click("#chat-send");
     await waitFor("authoritative send after retry", 'document.querySelector("#chat-send-status").textContent === "已记录发送回执。" && ' +
-      'document.querySelector(".chat-entry p")?.textContent === "唯一一条交接消息"');
+      'Array.from(document.querySelectorAll(".chat-entry p")).at(-1)?.textContent === "唯一一条交接消息"');
     assert.equal(count("/api/chat-prepare"), 1);
     assert.equal(count("/api/chat-send"), 2);
-    assert.ok(await evaluate('document.querySelectorAll(".chat-entry").length === 1 && !document.querySelector("#chat-draft").value'));
+    assert.ok(await evaluate('document.querySelectorAll(".chat-entry").length === ' + (input.chatThreadRoot ? 2 : 1) +
+      ' && !document.querySelector("#chat-draft").value'));
     await click("#logout");
     await waitFor("closed Chat session", 'document.querySelector("#workspace").hidden');
     assert.deepEqual(exceptions, []);
@@ -818,11 +824,25 @@ async function test() {
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("first permitted message page", 'document.querySelectorAll(".chat-entry").length === 16');
     assert.ok(await evaluate('document.querySelector("#chat-composer").hidden'));
-    assert.ok(await evaluate('document.activeElement.id === "chat-detail" && ' +
-      'document.querySelector(".chat-entry p").textContent === "现场记录 1\\n<em>以文字显示</em>" && ' +
-      '!document.querySelector(".chat-entry em")'));
+    const firstMessage = await evaluate('(() => { const entry = document.querySelector(".chat-entry"); ' +
+      'return {focus: document.activeElement.id, text: entry.querySelector("p").textContent, ' +
+      'hasMarkup: !!entry.querySelector("em"), hasThreadButton: !!entry.querySelector("button")}; })()');
+    assert.deepEqual(firstMessage, {focus: "chat-detail", text: "现场记录 1\n<em>以文字显示</em>",
+      hasMarkup: false, hasThreadButton: false});
+    await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
+    await waitFor("visible thread only", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
+      'document.querySelector(".chat-entry p").textContent.startsWith("现场记录 2\\n") && ' +
+      'Array.from(document.querySelectorAll(".chat-entry p")).at(-1).textContent.startsWith("现场记录 18\\n")');
+    assert.ok(await evaluate('document.querySelector("#chat-composer").hidden && !document.querySelector("#chat-thread-back").hidden'));
+    await click("#chat-thread-back");
+    await waitFor("back to conversation history", 'document.querySelectorAll(".chat-entry").length === 16');
     await click("#chat-history-next");
     await waitFor("later messages", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
+      'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 17")');
+    await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
+    await waitFor("thread opened from the later page", 'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 2")');
+    await click("#chat-thread-back");
+    await waitFor("restored later conversation page", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
       'document.querySelector(".chat-entry p")?.textContent.startsWith("现场记录 17")');
     await send("Emulation.setDeviceMetricsOverride", {
       width: 360, height: 800, screenWidth: 360, screenHeight: 800, deviceScaleFactor: 1, mobile: true,

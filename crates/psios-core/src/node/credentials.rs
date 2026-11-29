@@ -7,8 +7,9 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use psios_api::{
     ClusterController, NODE_CLUSTER_PROTOCOL, NODE_JOIN_PROOF_DOMAIN, NodeClusterProfile,
-    NodeCredential, NodeJoinProof, ResourceRef, SignedClusterJoinOffer, SignedNodeClusterProfile,
-    SignedNodeJoinProof, canonical, valid_node_join_challenge,
+    NodeClusterWorkAvailability, NodeCredential, NodeJoinProof, ResourceRef,
+    SignedClusterJoinOffer, SignedNodeClusterProfile, SignedNodeJoinProof, canonical,
+    valid_node_join_challenge,
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -225,6 +226,22 @@ pub(crate) fn prove_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Res
 
 pub(crate) fn profile_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let (request, local) = verified_offer(db, actor, params)?;
+    let boot_id = crate::linux_clock::boot_id()?;
+    let node = db.of(&local.node_id, "Node")?;
+    require(
+        node.owner == policy::SYSTEM && node.body["boot_id"] == boot_id,
+        "RecoveryRequired",
+        "local Node state belongs to a different boot",
+    )?;
+    let (admission, mode) = super::work_admission::current(db)?;
+    let work_availability = NodeClusterWorkAvailability {
+        node_revision: decode(&node.reference())?,
+        admission_revision: decode(&admission.reference())?,
+        scheduling: decode(&node.body["scheduling"])
+            .map_err(|_| err("RecoveryRequired", "invalid local Node scheduling mode"))?,
+        admission: mode.mode,
+        ordinary_queue_has_capacity: crate::broker::admission::ordinary_queue_has_capacity(db)?,
+    };
     let profile = NodeClusterProfile {
         node_id: local.node_id,
         credential: local.reference,
@@ -233,7 +250,8 @@ pub(crate) fn profile_for_cluster(db: &Db<'_>, actor: &str, params: &Value) -> R
         cluster_protocol: NODE_CLUSTER_PROTOCOL,
         platform: std::env::consts::OS.to_owned(),
         architecture: std::env::consts::ARCH.to_owned(),
-        boot_id: crate::linux_clock::boot_id()?,
+        boot_id,
+        work_availability: Some(work_availability),
     };
     let nonce = profile.offer_nonce(&request.offer)?;
     let mut signing = request.offer.challenge.signing_request;

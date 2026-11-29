@@ -1,11 +1,27 @@
 use crate::{
     ApiError, ApiResult, Client, ClusterController, ClusterMember, NodeCredential, ResourceRef,
-    SignedClusterJoinOffer, SignedNodeJoinProof, canonical, invalid, sha256,
+    SignedClusterJoinOffer, SignedNodeJoinProof, WorkAdmissionMode, canonical, invalid, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub const NODE_CLUSTER_PROTOCOL: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NodeSchedulingMode {
+    Enabled,
+    Cordoned,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeClusterWorkAvailability {
+    pub node_revision: ResourceRef,
+    pub admission_revision: ResourceRef,
+    pub scheduling: NodeSchedulingMode,
+    pub admission: WorkAdmissionMode,
+    pub ordinary_queue_has_capacity: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +34,8 @@ pub struct NodeClusterProfile {
     pub platform: String,
     pub architecture: String,
     pub boot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_availability: Option<NodeClusterWorkAvailability>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -59,6 +77,10 @@ impl NodeClusterProfile {
             .is_some_and(|value| !value.is_nil() && value.to_string() == self.boot_id);
         if !boot_id
             || self.cluster_protocol == 0
+            || self
+                .work_availability
+                .as_ref()
+                .is_some_and(|work| work.node_revision.resource_id != self.node_id)
             || ![
                 &self.api_version,
                 &self.core_version,

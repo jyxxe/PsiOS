@@ -7,7 +7,7 @@ import platform
 import signal
 import unittest
 
-from support import Failure, Node
+from support import Failure, Node, target
 
 
 class ClusterNodeProfile(unittest.TestCase):
@@ -21,28 +21,28 @@ class ClusterNodeProfile(unittest.TestCase):
             node.call(method, params)
         self.assertEqual(error.exception.code, code)
 
+    def exchange(self, controller, peer, controller_key, peer_key, cluster):
+        pending = controller.call("Cluster.JoinChallenge.Prepare", dict(
+            credential=peer_key, controller=cluster["reference"], ttl_seconds=120))
+        challenge = {"challenge": pending["reference"]}
+        offer = controller.call("Cluster.JoinChallenge.Attest", challenge)
+        signed = peer.call("Node.Credential.ProveForCluster", dict(
+            offer=offer, cluster=cluster, controller=controller_key))
+        receipt = controller.call("Cluster.JoinChallenge.Confirm", dict(challenge, signed=signed, offer=offer))
+        return offer, receipt
+
     def test_profiles_are_signed_ordered_and_persisted_without_admitting_the_member(self):
         controller, controller_key = self.node()
         peer, peer_key = self.node()
         cluster = controller.call("Cluster.Controller.Initialize", {"credential": controller_key["reference"]})
         record = "Cluster.Member.RecordCompatibility"
 
-        def exchange():
-            pending = controller.call("Cluster.JoinChallenge.Prepare", dict(
-                credential=peer_key, controller=cluster["reference"], ttl_seconds=120))
-            challenge = {"challenge": pending["reference"]}
-            offer = controller.call("Cluster.JoinChallenge.Attest", challenge)
-            signed = peer.call("Node.Credential.ProveForCluster", dict(
-                offer=offer, cluster=cluster, controller=controller_key))
-            receipt = controller.call("Cluster.JoinChallenge.Confirm", dict(challenge, signed=signed, offer=offer))
-            return offer, receipt
-
         def write(node, name, value):
             path = node.base / name
             path.write_text(json.dumps(value))
             return str(path)
 
-        offer, accepted = exchange()
+        offer, accepted = self.exchange(controller, peer, controller_key, peer_key, cluster)
         controller_ref = cluster["reference"]
         member = controller.call("Cluster.Member.Enroll", dict(
             controller=controller_ref, confirmation=accepted["reference"]))
@@ -68,7 +68,7 @@ class ClusterNodeProfile(unittest.TestCase):
         self.assertEqual(positive["compatibility"]["profile"], signed["profile"])
         self.assertEqual(controller.call(record, request), positive)
 
-        next_offer, next_receipt = exchange()
+        next_offer, next_receipt = self.exchange(controller, peer, controller_key, peer_key, cluster)
         incompatible = dict(signed["profile"], api_version="7.0.0")
         statement = dict(domain="psios/cluster-node-profile/1", offer=next_offer, profile=incompatible)
         canonical = json.dumps(statement, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
@@ -84,6 +84,67 @@ class ClusterNodeProfile(unittest.TestCase):
         controller.stop(signal.SIGKILL)
         controller.start()
         self.assertEqual(controller.call("Cluster.Member.Get", {"id": member["reference"]["resource_id"]}), mismatch)
+
+
+    def test_actual_queue_cordon_and_drain_are_bound_to_the_signed_profile(self):
+        controller, controller_key = self.node()
+        peer, peer_key = self.node()
+        cluster = controller.call("Cluster.Controller.Initialize", {"credential": controller_key["reference"]})
+        volume = peer.perform("volume.create", {"name": "cluster-profile-work"})
+        peer.stop()
+        settings = json.loads(peer.config.read_text())
+        peer.config.write_text(json.dumps(dict(settings, queue_limit=1)))
+        peer.start()
+        method = "Cluster.Member.RecordCompatibility"
+        private_reason = "private maintenance reason"
+        member = None
+
+        def observe():
+            nonlocal member
+            offer, receipt = self.exchange(controller, peer, controller_key, peer_key, cluster)
+            signed = peer.call("Node.Credential.ProfileForCluster", dict(
+                offer=offer, cluster=cluster, controller=controller_key))
+            if member is None:
+                member = controller.call("Cluster.Member.Enroll", dict(
+                    controller=cluster["reference"], confirmation=receipt["reference"]))
+            request = dict(member=member["reference"], controller=cluster["reference"],
+                           confirmation=receipt["reference"], signed=signed)
+            work = signed["profile"]["work_availability"]
+            tampered = deepcopy(request)
+            wrong = tampered["signed"]["profile"]["work_availability"]
+            wrong["ordinary_queue_has_capacity"] = not work["ordinary_queue_has_capacity"]
+            self.denied(controller, method, tampered, "PreconditionFailed")
+            member = controller.call(method, request)
+            self.assertEqual(member["lifecycle"], "Joining")
+            self.assertEqual(member["compatibility"]["profile"], signed["profile"])
+            self.assertNotIn(private_reason, json.dumps(signed))
+            self.assertEqual(work["node_revision"], peer.call("Node.Get", {})["reference"])
+            self.assertEqual(work["admission_revision"], peer.call("Node.WorkAdmission.Get", {})["reference"])
+            return work
+
+        def expect(scheduling, admission, capacity):
+            work = observe()
+            self.assertEqual((work["scheduling"], work["admission"], work["ordinary_queue_has_capacity"]),
+                             (scheduling, admission, capacity))
+
+        expect("Enabled", "Open", True)
+        blocker = peer.submit("volume.write", {**target(volume), "name": "pending", "content": "held"})
+        waiting = peer.wait(blocker)
+        self.assertEqual(waiting["lifecycle"], "WaitingApproval")
+        expect("Enabled", "Open", False)
+
+        node = peer.call("Node.Get", {})["reference"]
+        peer.call("Node.Configure", {"expected_resource_version": node["version"], "scheduling": "Cordoned"})
+        admission = peer.call("Node.WorkAdmission.Get", {})["reference"]
+        peer.call("Node.WorkAdmission.Set", dict(expected_resource_version=admission["version"],
+                                                mode="Draining", reason=private_reason))
+        expect("Cordoned", "Draining", False)
+
+        peer.call("Task.Cancel", dict(id=blocker, expected_resource_version=waiting["task_revision"]))
+        expect("Cordoned", "Draining", True)
+        controller.stop(signal.SIGKILL)
+        controller.start()
+        self.assertEqual(controller.call("Cluster.Member.Get", {"id": member["reference"]["resource_id"]}), member)
 
 
 if __name__ == "__main__":

@@ -77,6 +77,8 @@ Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返�
 
 对端可运行 `psiosctl node-credential profile-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > profile.json`。报告覆盖实际 API 与 Core 版本、集群协议、平台、体系结构和 Linux 启动 ID。控制端以同一邀请完成双向签名确认后，可在原挑战期限内运行 `psiosctl cluster-member record-compatibility --member member.json --controller controller.json --confirmation confirmed.json --profile profile.json`。Core 核对双方签名、成员绑定和回执次序。当前检查要求同 API 版本、同集群协议、Linux 和同体系结构，记录 `Compatible` 或 `Incompatible`。成员继续处于 `Joining`，等待资源与健康准入。[签名兼容性验收](../tests/test_cluster_node_profile.py)
 
+较新的 Worker 报告同时签署本次启动对应的 Node 修订、工作准入修订、调度模式、排空状态和普通队列是否有空余。它复用现有 Node 调度与准入记录，排空原因继续保留在 Worker 本地。控制端仍可验证没有这项内容的早期签名报告。队列容量是签署时的观测，后续资源准入需由 Worker 依据当前授权和容量执行。[真实排空与队列验收](../tests/test_cluster_node_profile.py)
+
 ### 块设备代次与布局核对
 
 `node.devices` 从已核验的 sysfs 块设备索引读取列表。Core 用主次设备号核对同一内核目录，两次采样一致后才发布。列表带当前 Linux 启动 ID，设备提供 `diskseq` 时也报告该值。设备热插拔、同名替换或属性变化时，冲突会阻止发布不一致的快照。登记和写入继续使用独立的设备代次与授权规则。[真实块设备与挂载隔离验收](../tests/test_block_inventory.py)

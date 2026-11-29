@@ -66,7 +66,7 @@ fn validate(record: &Doc, authority: &str) -> Result<WorkAdmissionState> {
     Ok(state)
 }
 
-fn current(db: &Db<'_>) -> Result<(Doc, WorkAdmissionState)> {
+pub(super) fn current(db: &Db<'_>) -> Result<(Doc, WorkAdmissionState)> {
     let record = find(db.c, ID)?
         .ok_or_else(|| err("RecoveryRequired", "local work admission is missing"))?;
     let state = validate(&record, &db.meta("authority")?)?;

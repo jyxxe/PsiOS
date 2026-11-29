@@ -91,6 +91,14 @@ async function keyboardActivate(selector) {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
 }
 
+async function enterDuringComposition(selector, text) {
+  const input = "document.querySelector(" + JSON.stringify(selector) + ")";
+  await evaluate(input + ".focus()");
+  await send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  await waitFor("provisional input", input + ".value === " + JSON.stringify(text));
+  await keyboardActivate(selector);
+}
+
 async function selectTask(id) {
   const selector = '#task-rows button[data-task-id="' + id + '"]';
   const visible = 'document.querySelector(' + JSON.stringify(selector) + ') !== null';
@@ -135,9 +143,18 @@ async function verifyNodeResolver() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
-async function createWorkspace(name) {
+async function createWorkspace(name, checkComposition = false) {
   await keyboardActivate("#open-workspaces");
   await evaluate('document.getElementById("workspace-name").focus()');
+  if (checkComposition) {
+    const count = 'document.querySelectorAll("#workspace-list [data-workspace-id]").length';
+    const before = await evaluate(count);
+    await enterDuringComposition("#workspace-name", name);
+    assert.equal(await evaluate(count), before);
+    assert.ok(await evaluate('document.getElementById("workspaces").open && document.activeElement.id === "workspace-name"'));
+    await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await evaluate('document.getElementById("workspace-name").select()');
+  }
   await send("Input.insertText", { text: name });
   await keyboardActivate("#workspace-name");
 }
@@ -292,7 +309,7 @@ async function verifyNamedWorkspaces() {
   await keyboardActivate("#nav-tasks");
   await waitFor("first workspace task", 'document.querySelector("#task-rows button") !== null');
   await keyboardActivate('#window-tasks [data-tile-side="left"]');
-  await createWorkspace("运维");
+  await createWorkspace("运维", true);
   assert.ok(await evaluate(`document.querySelector("#window-tasks").hidden &&
     document.querySelector("#task-rows").children.length === 0 &&
     document.querySelector("#open-workspaces").textContent.includes("运维")`));
@@ -559,6 +576,11 @@ async function verifyApplicationLauncher() {
   await waitFor("narrow launcher viewport", "window.innerWidth === 360");
   await keyboardActivate("#open-launcher");
   assert.ok(await evaluate('document.getElementById("launcher").getBoundingClientRect().right <= 360'));
+  await enterDuringComposition("#launcher-query", "节点");
+  assert.ok(await evaluate('document.getElementById("launcher").open && document.getElementById("window-node").hidden'));
+  assert.ok(!requests.some(url => new URL(url).pathname === "/api/node"));
+  await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  await evaluate('document.getElementById("launcher-query").select()');
   await send("Input.insertText", { text: "ＮＯＤＥ" });
   assert.deepEqual(await evaluate(labels), ["节点管理"]);
   await keyboardActivate("#launcher-query");

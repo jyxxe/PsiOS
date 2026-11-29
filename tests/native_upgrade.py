@@ -157,7 +157,9 @@ def exercise_trial(work, prepare, previous, original_vars, node_id, config_diges
     extract_partition(disk, esp, 1, 64)
     replace_partition(transplanted, esp, 1)
     transplanted_digest = sha(transplanted)
-    boot_trial(work, transplanted, original_vars, {"status": "Failed", "stage": "trial-disk"}, disk_format="raw")
+    # New payloads bind both GPT copies before opening the trial's state.
+    stage = "deployment-gpt" if "boot_gpt" in receipt else "trial-disk"
+    boot_trial(work, transplanted, original_vars, {"status": "Failed", "stage": stage}, disk_format="raw")
     assert sha(transplanted) == transplanted_digest
     transplanted.unlink()
     esp.unlink()

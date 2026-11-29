@@ -22,6 +22,12 @@ def replace_with_unrelated_partition(work, image, name, start, size):
 
 
 def check_changed_gpt(args, work, installed, receipt_path):
+    sys.path.insert(0, str(args.installer.resolve().parent))
+    from activation_storage import BootStorage
+
+    storage = BootStorage.from_receipt(receipt_path, sha(receipt_path), installed.stat().st_size)
+    with installed.open("rb") as disk:
+        storage.verify_shutdown(work, disk.fileno())
     for change in ("disk-id", "part-uuid", "backup"):
         changed = work / f"{change}.raw"
         subprocess.run(["cp", "--sparse=always", installed, changed], check=True)
@@ -41,6 +47,13 @@ def check_changed_gpt(args, work, installed, receipt_path):
             subprocess.run(["sfdisk", "--verify", changed], check=True, stdout=subprocess.DEVNULL)
         before = sha(changed)
         shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
+        with changed.open("rb") as disk:
+            try:
+                storage.gpt(work, disk.fileno())
+            except ValueError as error:
+                assert "managed candidate GPT" in str(error), error
+            else:
+                raise AssertionError(f"managed boot accepted changed GPT: {change}")
         with boot(work, changed) as console:
             console.until(b"PsiOS boot stopped at deployment-gpt", reject=b" login: ")
             assert console.vm.wait(25) == 0

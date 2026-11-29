@@ -660,12 +660,12 @@ def append_deployment_payload(work, files, *, tools=None):
 
 
 def ramfs(work, args, instance, home_id, layout=Layout(), signing=None, network_profile=None, *, core_limits=None,
-          trial=None, wired_driver=None, ssh_enabled=False, tools=None, boot_gpt=None):
+          trial=None, wired_driver=None, ssh_enabled=False, tools=None):
     base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
                                network_profile=network_profile, tools=tools)
     assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile,
                    core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                   tools=tools, boot_gpt=boot_gpt)
+                   tools=tools)
 
 
 def seeded_ext4(work, name, label, identity, size_mib, seed, owners):
@@ -1230,9 +1230,12 @@ def build(args):
             layout = Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
                             MIN_HOME_MIB if args.home_mib is None else args.home_mib)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
+        base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+                                   network_profile=network_profile, tools=tools)
+        if not prior:
             boot_gpt = new_disk(work, disk, args, instance, home_id, layout)
-        ramfs(work, args, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
-              trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools, boot_gpt=boot_gpt)
+        assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
+                       trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools, boot_gpt=boot_gpt)
         disk.chmod(0o600)
         upgrade = None
         if prior:

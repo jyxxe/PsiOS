@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Diagnose the two GPT copies of a stopped native PsiOS raw image."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import uuid
+
+import create
+from install_source import RECEIPT_LIMIT, digest_field
+
+
+def observe_copy(disk, header_lba, alternate_lba, entries_lba, final_lba, expected):
+    sector_bytes = create.SECTOR_BYTES
+    disk.seek(header_lba * sector_bytes)
+    header = disk.read(sector_bytes)
+    if len(header) != sector_bytes:
+        return {"status": "Invalid", "reason": "incomplete GPT header"}
+    fields = create.GPT_HEADER.unpack_from(header)
+    first = fields[7]
+    if not 34 <= first <= create.ESP[0] * create.MIB // sector_bytes:
+        return {"status": "Invalid", "reason": "first usable GPT sector is outside the native layout"}
+    if fields[11:13] != (128, 128):
+        return {"status": "Invalid", "reason": "unsupported native GPT entry size"}
+    try:
+        identity, _, _, entries = create.read_gpt_copy(
+            disk, header_lba, alternate_lba, entries_lba, (first, final_lba - 33))
+    except ValueError as error:
+        return {"status": "Invalid", "reason": str(error)}
+    disk_id = uuid.UUID(bytes_le=identity)
+    if disk_id.int == 0:
+        return {"status": "Invalid", "reason": "missing GPT disk GUID"}
+    actual = {"disk_uuid": str(disk_id), "partition_table_sha256": hashlib.sha256(entries).hexdigest()}
+    return {"status": "Matched" if actual == expected else "Mismatch", **actual}
+
+
+def revision(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def inspect(image, receipt_path, expected_receipt):
+    digest_field(expected_receipt, "pinned receipt")
+    with create.boot_media.regular_file(receipt_path) as receipt:
+        raw = receipt.read(RECEIPT_LIMIT + 1)
+    if len(raw) > RECEIPT_LIMIT or hashlib.sha256(raw).hexdigest() != expected_receipt:
+        raise ValueError("build receipt SHA-256 does not match")
+    build, layout, _ = create.parse_receipt(raw)
+    expected = build.get("boot_gpt")
+    if expected is None:
+        raise ValueError("build receipt does not include native GPT evidence")
+
+    with create.boot_media.regular_file(image) as disk:
+        opened = os.fstat(disk.fileno())
+        layout = layout.for_source(opened.st_size)
+        final_lba = layout.disk_bytes // create.SECTOR_BYTES - 1
+        valid_mbr = create.valid_protective_mbr(disk.read(create.SECTOR_BYTES), final_lba)
+        primary = observe_copy(disk, 1, final_lba, 2, final_lba, expected)
+        backup = observe_copy(disk, final_lba, 1, final_lba - 32, final_lba, expected)
+        if (revision(os.fstat(disk.fileno())) != revision(opened)
+                or revision(image.lstat()) != revision(opened)):
+            raise ValueError("raw image changed during native GPT inspection")
+    matched = valid_mbr and primary["status"] == backup["status"] == "Matched"
+    return {
+        "format": 1, "status": "Matched" if matched else "RecoveryRequired",
+        "size_bytes": layout.disk_bytes, "expected": expected,
+        "protective_mbr": "Valid" if valid_mbr else "Invalid",
+        "primary": primary, "backup": backup,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path, help="stopped raw image or cold copy")
+    parser.add_argument("--receipt", type=Path, required=True, help="trusted deployment build receipt")
+    parser.add_argument("--receipt-sha256", required=True, help="SHA-256 from the trusted receipt record")
+    args = parser.parse_args()
+    try:
+        report = inspect(args.image, args.receipt, args.receipt_sha256)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(1, f"native GPT inspection refused: {error}\n")
+    print(json.dumps(report))
+    return int(report["status"] != "Matched")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -21,6 +21,18 @@ def replace_with_unrelated_partition(work, image, name, start, size):
     partition.unlink()
 
 
+def check_gpt_report(args, image, receipt, expected):
+    command = [sys.executable, args.installer.with_name("inspect_gpt.py"), image,
+               "--receipt", receipt, "--receipt-sha256", sha(receipt)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode == int(expected != ("Matched", "Matched")), result.stderr
+    report = json.loads(result.stdout)
+    assert (report["primary"]["status"], report["backup"]["status"]) == expected, report
+    assert report["size_bytes"] == image.stat().st_size
+    assert report["protective_mbr"] == "Valid"
+    return command
+
+
 def check_changed_gpt(args, work, installed, receipt_path):
     sys.path.insert(0, str(args.installer.resolve().parent))
     from activation_storage import BootStorage
@@ -28,6 +40,11 @@ def check_changed_gpt(args, work, installed, receipt_path):
     storage = BootStorage.from_receipt(receipt_path, sha(receipt_path), installed.stat().st_size)
     with installed.open("rb") as disk:
         storage.verify_shutdown(work, disk.fileno())
+    original = sha(installed)
+    command = check_gpt_report(args, installed, receipt_path, ("Matched", "Matched"))
+    rejected = subprocess.run([*command[:-1], "f" * 64], capture_output=True, text=True, timeout=20)
+    assert rejected.returncode == 1 and "receipt SHA-256 does not match" in rejected.stderr
+    assert sha(installed) == original
     for change in ("disk-id", "part-uuid", "backup"):
         changed = work / f"{change}.raw"
         subprocess.run(["cp", "--sparse=always", installed, changed], check=True)
@@ -46,6 +63,8 @@ def check_changed_gpt(args, work, installed, receipt_path):
             subprocess.run([*command, str(uuid.uuid4())], check=True, stdout=subprocess.DEVNULL)
             subprocess.run(["sfdisk", "--verify", changed], check=True, stdout=subprocess.DEVNULL)
         before = sha(changed)
+        expected = ("Matched", "Invalid") if change == "backup" else ("Mismatch", "Mismatch")
+        check_gpt_report(args, changed, receipt_path, expected)
         shutil.copyfile(args.ovmf_dir / "OVMF_VARS_4M.fd", work / "vars.fd")
         with changed.open("rb") as disk:
             try:

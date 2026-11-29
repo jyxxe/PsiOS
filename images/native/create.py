@@ -830,15 +830,15 @@ def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable):
     disk.seek(header_lba * SECTOR_BYTES)
     sector = disk.read(SECTOR_BYTES)
     if len(sector) != SECTOR_BYTES:
-        raise ValueError("relocated image has an incomplete GPT header")
+        raise ValueError("incomplete GPT header")
     (signature, revision, size, checksum, reserved, current, alternate, first, last, disk_id,
      entries, count, entry_size, entries_checksum) = GPT_HEADER.unpack_from(sector)
     if (signature != b"EFI PART" or revision != 0x10000 or not GPT_HEADER.size <= size <= SECTOR_BYTES
             or reserved != 0 or (current, alternate, entries) != (header_lba, alternate_lba, entries_lba)
             or (first, last) != usable or not 0 < count * entry_size <= MIB):
-        raise ValueError("relocated image has a missing or inconsistent GPT header")
+        raise ValueError("missing or inconsistent GPT header")
     if binascii.crc32(sector[:16] + bytes(4) + sector[20:size]) != checksum:
-        raise ValueError("relocated image has an invalid GPT header checksum")
+        raise ValueError("invalid GPT header checksum")
     table_bytes = count * entry_size
     offset = entries_lba * SECTOR_BYTES
     boundary = (first if header_lba == 1 else header_lba) * SECTOR_BYTES
@@ -847,8 +847,13 @@ def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable):
     disk.seek(offset)
     partitions = disk.read(table_bytes)
     if len(partitions) != table_bytes or binascii.crc32(partitions) != entries_checksum:
-        raise ValueError("relocated image has an invalid GPT table checksum")
+        raise ValueError("invalid GPT table checksum")
     return disk_id, count, entry_size, partitions
+
+
+def valid_protective_mbr(sector, final_lba):
+    return (len(sector) == SECTOR_BYTES and sector[510:] == b"\x55\xaa" and sector[450] == 0xEE
+            and struct.unpack_from("<II", sector, 454) == (1, final_lba))
 
 
 def verify_relocated_gpt(image, target_size, table):
@@ -856,9 +861,7 @@ def verify_relocated_gpt(image, target_size, table):
     last_sector = target_size // SECTOR_BYTES - 1
     usable = table["firstlba"], table["lastlba"]
     with open(image, "rb") as disk:
-        protective = disk.read(SECTOR_BYTES)
-        if (len(protective) != SECTOR_BYTES or protective[510:] != b"\x55\xaa" or protective[450] != 0xEE
-                or struct.unpack_from("<II", protective, 454) != (1, last_sector)):
+        if not valid_protective_mbr(disk.read(SECTOR_BYTES), last_sector):
             raise ValueError("relocated image has an invalid protective MBR")
         primary = read_gpt_copy(disk, 1, last_sector, 2, usable)
         backup = read_gpt_copy(disk, last_sector, 1, usable[1] + 1, usable)

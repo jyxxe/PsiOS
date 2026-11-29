@@ -391,6 +391,7 @@ pub(super) fn view(db: &Db<'_>, item: &Doc, actor: &str) -> Result<Option<Value>
                 }
                 let mut details = attached.evidence.body;
                 workflow_proof::redact(db, actor, &mut details)?;
+                details["criterion"] = super::criterion_view(db, item, actor)?;
                 Some(details)
             }
             Err(error) if error.0.code == "PermissionDenied" => None,
@@ -765,8 +766,292 @@ mod tests {
             let visible = view(db, &abandoned, reader)?.unwrap();
             assert_eq!(visible["task_ref"], task.reference());
             assert_eq!(visible["artifact_ref"], output.reference());
+            assert!(visible["criterion"].get("target_ref").is_none());
             assert!(view(db, &abandoned, policy::SYSTEM)?.is_none());
             verify(db.c)
         }).unwrap();
+    }
+
+    #[test]
+    fn evidence_view_redacts_criterion_target_ref_like_criterion_view() {
+        let (_directory, mut store, token, task_id) = successful_task();
+        let register = |store: &mut Store, name: &str| {
+            call(store, &token, "Agent.Register", json!({"name": name}))
+        };
+        let results_only = register(&mut store, "evidence-results-only");
+        let task_only = register(&mut store, "evidence-task-only");
+        let resource_only = register(&mut store, "evidence-resource-only");
+        let authorized = register(&mut store, "evidence-authorized");
+        for (actor, extra) in [
+            (&results_only, &[][..]),
+            (&task_only, &["task.read"][..]),
+            (&resource_only, &["resource.read"][..]),
+            (&authorized, &["resource.read", "task.read"][..]),
+        ] {
+            let principal = actor["principal_id"].as_str().unwrap();
+            call(
+                &mut store,
+                &token,
+                "Grant.Issue",
+                json!({
+                    "principal_id": principal,
+                    "actions": [result_access::ACTION],
+                    "tool_targets": [task_id],
+                    "ttl_seconds": 120,
+                    "units": 2,
+                }),
+            );
+            if !extra.is_empty() {
+                call(
+                    &mut store,
+                    &token,
+                    "Grant.Issue",
+                    json!({
+                        "principal_id": principal,
+                        "actions": extra,
+                        "ttl_seconds": 120,
+                        "units": 2,
+                    }),
+                );
+            }
+        }
+        store
+            .transaction("verify-task-evidence-criterion-redaction", |db| {
+                let task = db.of(&task_id, "Task")?;
+                let output = db.resolve(&task.body["result"]["artifact_refs"][0])?;
+                let target_ref = db.get(policy::PROFILE)?.reference();
+                let ready = db.create(
+                    "WorkItem",
+                    "evidence-redaction-task-item",
+                    policy::OWNER,
+                    json!({
+                        "project_id": "evidence-redaction-project",
+                        "assignee_principal_id": policy::OWNER,
+                        "criterion": {
+                            "kind": "TaskResult",
+                            "tool": "system.status",
+                            "target_ref": target_ref,
+                        },
+                    }),
+                    json!({"lifecycle": "Ready"}),
+                )?;
+                let evidence = attach(
+                    db,
+                    &ready,
+                    policy::OWNER,
+                    &task.reference(),
+                    &output.reference(),
+                )?;
+                let item = db.status(
+                    &ready,
+                    json!({"lifecycle": "InReview", "evidence_ref": evidence.reference()}),
+                )?;
+
+                for actor in [&results_only, &task_only, &resource_only] {
+                    let principal = actor["principal_id"].as_str().unwrap();
+                    let visible = view(db, &item, principal)?.unwrap();
+                    assert_eq!(
+                        visible["criterion"],
+                        super::super::criterion_view(db, &item, principal)?
+                    );
+                    assert!(visible["criterion"].get("target_ref").is_none());
+                    assert_eq!(visible["task_ref"], task.reference());
+                    assert_eq!(visible["artifact_ref"], output.reference());
+                }
+                for principal in [authorized["principal_id"].as_str().unwrap(), policy::OWNER] {
+                    let visible = view(db, &item, principal)?.unwrap();
+                    assert_eq!(
+                        visible["criterion"],
+                        super::super::criterion_view(db, &item, principal)?
+                    );
+                    assert_eq!(visible["criterion"]["target_ref"], target_ref);
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let contributor = register(&mut store, "workflow-evidence-no-resource-read");
+        let contributor_id = contributor["principal_id"].as_str().unwrap().to_owned();
+        let contributor_token = contributor["token"].as_str().unwrap().to_owned();
+        let reviewer = register(&mut store, "workflow-evidence-minimal-reviewer");
+        let reviewer_id = reviewer["principal_id"].as_str().unwrap().to_owned();
+        let authorized_reviewer = register(&mut store, "workflow-evidence-authorized-reviewer");
+        let authorized_reviewer_id = authorized_reviewer["principal_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let workflow_grant = call(
+            &mut store,
+            &token,
+            "Grant.Issue",
+            json!({
+                "principal_id": contributor_id,
+                "actions": ["workflow.manage", "task.submit", "task.read", "system.status"],
+                "tool_targets": [policy::PROFILE],
+                "ttl_seconds": 120,
+                "units": 2,
+            }),
+        );
+        let definition = call(
+            &mut store,
+            &contributor_token,
+            "Workflow.Define",
+            json!({
+                "key": "evidence-redaction-workflow-definition",
+                "steps": [{"id": "observe", "tool": "system.status", "input": {}, "after": []}],
+            }),
+        );
+        let run = call(
+            &mut store,
+            &contributor_token,
+            "Workflow.Start",
+            json!({
+                "key": "evidence-redaction-workflow-run",
+                "definition_ref": definition["reference"],
+                "delegation_id": workflow_grant["delegation_ref"]["resource_id"],
+                "deadline_at": crate::after(60),
+            }),
+        );
+        let run_id = run["reference"]["resource_id"].as_str().unwrap();
+        crate::workflow::tick(&mut store).unwrap();
+        let active = call(
+            &mut store,
+            &contributor_token,
+            "Workflow.Get",
+            json!({"id": run_id}),
+        );
+        let workflow_task_id = active["state"]["steps"][0]["task_receipt"]["task_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        settle_task(&mut store, &workflow_task_id);
+        crate::workflow::tick(&mut store).unwrap();
+
+        for principal in [&reviewer_id, &authorized_reviewer_id] {
+            call(
+                &mut store,
+                &token,
+                "Grant.Issue",
+                json!({
+                    "principal_id": principal,
+                    "actions": [result_access::ACTION],
+                    "tool_targets": [workflow_task_id],
+                    "ttl_seconds": 120,
+                    "units": 2,
+                }),
+            );
+        }
+        call(
+            &mut store,
+            &token,
+            "Grant.Issue",
+            json!({
+                "principal_id": authorized_reviewer_id,
+                "actions": ["resource.read", "task.read"],
+                "ttl_seconds": 120,
+                "units": 2,
+            }),
+        );
+
+        let workflow_item = store
+            .transaction("verify-workflow-evidence-criterion-redaction", |db| {
+                let task = db.of(&workflow_task_id, "Task")?;
+                let output = db.resolve(&task.body["result"]["artifact_refs"][0])?;
+                let target_ref = db.get(policy::PROFILE)?.reference();
+                let ready = db.create(
+                    "WorkItem",
+                    "evidence-redaction-workflow-item",
+                    policy::OWNER,
+                    json!({
+                        "project_id": "evidence-redaction-project",
+                        "assignee_principal_id": contributor_id,
+                        "criterion": {
+                            "kind": "WorkflowTaskResult",
+                            "definition_ref": definition["reference"],
+                            "step_id": "observe",
+                            "tool": "system.status",
+                            "target_ref": target_ref,
+                        },
+                    }),
+                    json!({"lifecycle": "Ready"}),
+                )?;
+                let evidence = attach(
+                    db,
+                    &ready,
+                    &contributor_id,
+                    &task.reference(),
+                    &output.reference(),
+                )?;
+                let item = db.status(
+                    &ready,
+                    json!({"lifecycle": "InReview", "evidence_ref": evidence.reference()}),
+                )?;
+
+                let contributor_view = view(db, &item, &contributor_id)?.unwrap();
+                assert_eq!(
+                    contributor_view["criterion"],
+                    super::super::criterion_view(db, &item, &contributor_id)?
+                );
+                assert!(contributor_view["criterion"].get("target_ref").is_none());
+                assert_eq!(
+                    contributor_view["criterion"]["definition_ref"],
+                    definition["reference"]
+                );
+                assert_eq!(contributor_view["criterion"]["step_id"], "observe");
+                assert!(contributor_view.get("workflow_witness").is_some());
+
+                let reviewer_view = view(db, &item, &reviewer_id)?.unwrap();
+                assert_eq!(
+                    reviewer_view["criterion"],
+                    super::super::criterion_view(db, &item, &reviewer_id)?
+                );
+                assert!(reviewer_view["criterion"].get("target_ref").is_none());
+                assert!(reviewer_view["criterion"].get("definition_ref").is_none());
+                assert!(reviewer_view["criterion"].get("step_id").is_none());
+                assert!(reviewer_view.get("workflow_witness").is_none());
+
+                let authorized_view = view(db, &item, &authorized_reviewer_id)?.unwrap();
+                assert_eq!(
+                    authorized_view["criterion"],
+                    super::super::criterion_view(db, &item, &authorized_reviewer_id)?
+                );
+                assert_eq!(authorized_view["criterion"]["target_ref"], target_ref);
+                assert!(authorized_view["criterion"].get("definition_ref").is_none());
+                assert!(authorized_view["criterion"].get("step_id").is_none());
+                assert!(authorized_view.get("workflow_witness").is_none());
+                Ok(item)
+            })
+            .unwrap();
+
+        call(
+            &mut store,
+            &token,
+            "Grant.Issue",
+            json!({
+                "principal_id": contributor_id,
+                "actions": ["resource.read"],
+                "ttl_seconds": 120,
+                "units": 2,
+            }),
+        );
+        store
+            .transaction("verify-workflow-evidence-after-resource-read", |db| {
+                let target_ref = db.get(policy::PROFILE)?.reference();
+                let contributor_view = view(db, &workflow_item, &contributor_id)?.unwrap();
+                assert_eq!(
+                    contributor_view["criterion"],
+                    super::super::criterion_view(db, &workflow_item, &contributor_id)?
+                );
+                assert_eq!(contributor_view["criterion"]["target_ref"], target_ref);
+                assert_eq!(
+                    contributor_view["criterion"]["definition_ref"],
+                    definition["reference"]
+                );
+                assert_eq!(contributor_view["criterion"]["step_id"], "observe");
+                assert!(contributor_view.get("workflow_witness").is_some());
+                Ok(())
+            })
+            .unwrap();
     }
 }

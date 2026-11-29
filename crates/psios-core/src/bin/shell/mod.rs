@@ -193,6 +193,7 @@ struct ReviewWorkItem {
 struct ConversationMessages {
     id: String,
     cursor: Option<String>,
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +201,7 @@ struct ConversationMessages {
 struct ChatDraft {
     id: String,
     text: String,
+    thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -546,10 +548,11 @@ impl CoreRequest {
                 ))
             }
             Self::ConversationMessages(request) => {
-                let page = client.call(
-                    "Message.List",
-                    json!({"id":request.id,"cursor":request.cursor,"limit":16}),
-                )?;
+                let mut query = json!({"id":request.id,"cursor":request.cursor,"limit":16});
+                if let Some(thread) = request.thread_id {
+                    query["thread_id"] = json!(thread);
+                }
+                let page = client.call("Message.List", query)?;
                 let messages = page["items"].as_array().ok_or_else(|| {
                     ApiError::new("RecoveryRequired", "conversation history is malformed")
                 })?;
@@ -568,6 +571,11 @@ impl CoreRequest {
                             "from":message["sender_principal_id"],
                             "accepted_at":message["accepted_at"],
                             "text":text,
+                            "thread_id":if entry["thread_anchor"].as_bool() == Some(true) {
+                                &message["message_id"]
+                            } else {
+                                &message["thread_id"]
+                            },
                         })
                     })
                     .collect::<Vec<_>>();
@@ -718,10 +726,12 @@ impl CoreRequest {
                 })?;
                 check()?;
                 let key = format!("{namespace}:{}", uuid::Uuid::new_v4().simple());
-                let prepared = client.call(
-                    "Message.Prepare",
-                    json!({"conversation_id":draft.id,"client_send_id":key,"text":draft.text}),
-                )?;
+                let mut request =
+                    json!({"conversation_id":draft.id,"client_send_id":key,"text":draft.text});
+                if let Some(thread) = draft.thread_id {
+                    request["thread_id"] = json!(thread);
+                }
+                let prepared = client.call("Message.Prepare", request)?;
                 Ok(json_response(StatusCode::OK, json!({"prepared":prepared})))
             }
             Self::SendChatMessage(request) => {

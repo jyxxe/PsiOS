@@ -25,6 +25,8 @@ psiosctl --token-file ./provider.token model-step "$SESSION" --key "$TURN" \
 
 每次调用处理一个轮次。传输在发送上下文前核对内核提供的服务 UID 及绑定的 Model 修订；模型输出必须是本次 Skill 允许的结构化决策。模型返回尚未完成的输出、错误别名或超时会造成该次推理失败。重试同一键时使用 Core 回执或已持久化的决策；已经开始推理但缺少决策时，SDK 返回 `OutcomeUnknown`。Core 签发租约时扣减一轮调用额度。支持用量回执时，适配器从推理响应读取提示和生成的 Token 数，随原决策持久交付。通过回执的 `usage_ref` 可读取绑定预算、报告者和计数的 ModelUsage 修订。缺少报告时保留未知值；兼容旧 Core 时仅交付决策。Token 上限及总请求期限可配置，供应商账单和运行时权重证明仍待实现。此适配器不会选择其他端点或发起 TCP 请求。[真实推理与故障测试](../tests/local_inference.py)
 
+终结决策须包含至少一个字符的摘要或失败原因。严格结算模式下，收到空文本响应后会持久记录结果未知。重启后重试原键可读回同一回执。[传输故障与重启验收](../tests/test_model_provider_outcome.py)
+
 打开会话时也可请求 `"provider_queue":true`。把 `Model.Register` 的完整回执保存为 `model-ref.json` 后，使用专用暂存目录运行独立工作进程。该进程会等待所选 Model 的会话并复用同一个推理端点。
 
 ```sh
@@ -32,3 +34,31 @@ install -d -m 0700 ./worker-decisions
 psiosctl --token-file ./provider.token model-worker ./model-ref.json \
   --local-model ./local-model.json --decision-dir ./worker-decisions
 ```
+
+## 在原生 amd64 磁盘中运行 CPU 推理
+
+原生盘可选用独立的静态 llama.cpp 引擎。引擎、权重与 Core 分开保管，首次启动仍按原生盘流程进行。生成新盘时可用 `--home-mib 192` 为以下模型预留空间。已经部署的磁盘应核对实际可用空间。[原生磁盘容量](native-disk.md#生成新盘)
+
+在可信的 amd64 Linux musl 构建环境中准备 GCC、G++、Linux 内核头文件、CMake、Ninja、GNU tar 及 binutils。提前取得锁定源码后，构建器可完全离线运行。它核对源归档，构建通用 amd64 CPU 引擎，检查 ELF 没有动态加载器和动态依赖，并输出校验清单和实际工具链版本。可用 `CMAKE_BUILD_PARALLEL_LEVEL` 控制并行编译数。
+
+```sh
+curl -fL -o llama-source.tar.gz \
+  https://codeload.github.com/ggml-org/llama.cpp/tar.gz/f5e6915c28f10330885fcb9243a93ae98d3115ab
+tools/build-local-inference llama-source.tar.gz psios-llama-server-amd64.tar.gz
+mkdir engine
+tar -xzf psios-llama-server-amd64.tar.gz -C engine
+(cd engine && sha256sum -c SHA256SUMS)
+```
+
+从固定来源获取 SmolLM2 权重，在转入 PsiOS 前按 SHA-256 核验。把引擎和权重复制到普通操作账户拥有的私有目录。以该账户执行下面的命令，将打印的路径和账户 UID 用于 `--local-model` 配置。前台进程提供模型推理，普通 Core 管理命令可在另一会话执行。[模型修订、许可证和摘要](../tests/fixtures/local-inference.json)
+
+```sh
+umask 077
+endpoint_dir=$(mktemp -d /tmp/psios-inference.XXXXXX)
+printf 'socket=%s/inference.sock\nserver_uid=%s\n' "$endpoint_dir" "$(id -u)"
+./llama-server -m ./SmolLM2-135M-Instruct-Q4_K_M.gguf \
+  --host "$endpoint_dir/inference.sock" --alias psios-small \
+  -t 2 -c 2048 -np 1 -ngl 0 --no-webui
+```
+
+当前原生验证覆盖 CPU、本机 Unix socket 及手动启停。自动服务部署、GPU 后端和远端模型分发仍待实现。验收脚本使用独立 OVMF 来宾和原生 Core 制品，两项输入通过只读磁盘转入，随后检查直接调用、队列调用和重启后的持久化结果。[原生推理验收](../tests/native_local_inference.py)

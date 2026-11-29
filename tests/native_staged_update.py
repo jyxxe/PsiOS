@@ -152,6 +152,8 @@ def validate_bundle(args, output, stdout, old, frozen, source, receipt, code, va
         assembly_tools.update(("openssl", "sbsign", "sbverify", "ukify"))
     if build.get("wired_driver") == "e1000e":
         assembly_tools.add("unsquashfs")
+    if getattr(args, "expand_home", False):
+        assembly_tools.add("resize2fs")
     executable_hashes = {name: sha(Path(shutil.which(name))) for name in assembly_tools}
     assert build["boot_assembly_tools"] == {"format": 1, "executable_sha256": executable_hashes}, build
     assert selected["image_sha256"] == frozen[source], selected

@@ -35,6 +35,10 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 正常部署挂载并核验状态卷以后，如早期启动检查失败，会在 `/var/lib/.psios-boot-failure` 保存最近一次失败的启动 ID 和阶段。文件为 root 专用，修复后成功启动仍保留记录。停机时，持有可信磁盘副本的操作者也可只读查看状态分区根目录下的 `/.psios-boot-failure`。状态卷核验前的故障和隔离试启动故障由串口报告。
 
+生成新盘时可用 `--timezone Asia/Shanghai` 选择本地显示时区，默认 UTC。普通账户可用 `psios-timezone show` 查询，或用 `psios-timezone list` 查看随盘提供的 IANA 名称。在本机 root 控制台执行 `psios-timezone set Europe/Berlin` 会原子更新 `/etc/localtime`，重启和停机升级保留该设置。系统 UTC 时钟由原有内核与固件管理。需要 UTC 输出时可用 `date -u`。
+
+当前镜像从固定 Linux 输入取用公有领域的 IANA tzdata 2026f。启动清单记录数据包摘要，启动时校验随盘的时区文件及管理命令。停机升级以新部署内置数据解释已保留的 IANA 名称。[断网与停机升级验收](../tests/native_timezone.py)
+
 生产模式在 `/dev/pts` 挂载独立的 Linux devpts 实例。普通账户可通过 `/dev/ptmx` 为本机终端程序分配伪终端，每个从设备仅向创建者开放读写（0600）。同一挂载最多同时分配 64 对。耗尽时已有终端仍可用，关闭一对后可继续分配。重新开机后分配从空实例开始。[真实终端验收](../tests/native_pty.c)
 
 生产模式为 POSIX 共享内存在 `/dev/shm` 单独挂载 tmpfs。程序可以用 `shm_open` 打开命名对象，通过 `mmap(MAP_SHARED)` 交换数据。`shm_unlink` 移除名称后，已取得的映射仍可用。此挂载上限为 16 MiB 和 1024 个 inode，与 `/tmp` 各自计量。根目录为 1777，启用 `nodev,nosuid,noexec`。需要私有数据的程序应创建 0600 对象。对象在重启后消失。[跨进程与容量验收](../tests/native_shm.c)
@@ -187,7 +191,7 @@ python3 native/create.py next.raw --upgrade-from node.raw --previous-receipt nod
 
 给上述 `native/create.py --upgrade-from` 命令加 `--expand-home-mib 192`，可将最后一个 ext4 分区扩展到 192 MiB。所选容量必须大于当前主目录分区，且满足原生几何上限。构建机需要 e2fsprogs 的 `resize2fs`。候选沿用原状态分区和主目录起点、文件系统 UUID、磁盘 GUID 与分区 GUID。如果原 raw 盘存在足够的未分配空间，候选沿用原盘总容量。否则会生成更大的 raw 候选盘。
 
-确认将分配的源区域为空后，安装器在私有副本重放日志、扩容并检查 ext4，重新核对双 GPT 与新容量，再使用同一套启动和权威核验流程生成候选。失败时没有候选输出。`upgrade.home_expansion` 保存原容量和目标容量。原盘可继续单独启动。[原分区核验及两份磁盘启动](../tests/native_expand_home.py)
+安装器在复制原盘前解析并校验 `resize2fs`，构建回执记录实际使用的工具摘要。确认将分配的源区域为空后，安装器在私有副本重放日志、扩容并检查 ext4，重新核对双 GPT 与新容量，再使用同一套启动和权威核验流程生成候选。失败时没有候选输出。`upgrade.home_expansion` 保存原容量和目标容量。原盘可继续单独启动。[原分区核验及两份磁盘启动](../tests/native_expand_home.py)
 
 `native/stage_update.py` 也可指定 `--expand-home-mib 192`。扩容完成后才克隆试启动盘，试启动与正式候选的状态和主目录从相同的扩容副本开始。暂存记录固定所请求的容量，激活前将其与候选回执和来宾布局核对。受管激活和选择按原盘容量锁定前代，同时按批准的候选容量核对新版磁盘。[实际试启动、激活和选择](../tests/native_activation.py)
 

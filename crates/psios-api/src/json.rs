@@ -28,6 +28,36 @@ fn counter_formats(schema: &mut Value) {
         _ => {}
     }
 }
+
+const COUNTERS: &[&str] = &[
+    "spec_generation",
+    "observed_generation",
+    "attempt_generation",
+    "conversation_seq",
+    "writer_epoch",
+];
+
+fn counter_overflow(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if COUNTERS.contains(&k.as_str())
+                    && let Some(s) = v.as_str()
+                    && s.chars().all(|c| c.is_ascii_digit())
+                    && s.parse::<u128>().unwrap_or(0) > u64::MAX as u128
+                {
+                    return true;
+                }
+                if counter_overflow(v) {
+                    return true;
+                }
+            }
+            false
+        }
+        Value::Array(arr) => arr.iter().any(counter_overflow),
+        _ => false,
+    }
+}
 static CONTRACTS: LazyLock<HashMap<&str, JSONSchema>> = LazyLock::new(|| {
     let mut docs: Vec<_> = RAW
         .iter()
@@ -62,6 +92,9 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             "invalid {name} at /{}",
             path.trim_start_matches('/')
         )));
+    }
+    if counter_overflow(value) {
+        return Err(invalid("counter exceeds u64 limit"));
     }
     let digest_field = match name {
         "task-submit" => Some("request_digest"),
@@ -112,6 +145,55 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             {
                 return Err(invalid("revocation assertion lacks enforcement evidence"));
             }
+        }
+    }
+    if name == "dataset-record" {
+        if let (Some(vector), Some(dims)) = (
+            value.pointer("/record/vector").and_then(Value::as_array),
+            value
+                .pointer("/metadata/embedding_profile/dimensions")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                }),
+        ) && dims as usize != vector.len()
+        {
+            return Err(invalid("vector dimension differs from profile"));
+        }
+        if value.pointer("/record/vector").is_some()
+            && value
+                .pointer("/metadata/embedding_profile/source_content_version")
+                .is_some()
+            && value.pointer("/metadata/content_version").is_some()
+            && value
+                .pointer("/metadata/embedding_profile/source_content_version")
+                .unwrap()
+                != value.pointer("/metadata/content_version").unwrap()
+        {
+            return Err(invalid("vector is stale for current content"));
+        }
+        if value.pointer("/record/score").is_some()
+            && !value.pointer("/record/score").unwrap().is_null()
+            && value
+                .pointer("/metadata/score_source_content_version")
+                .is_some()
+            && value.pointer("/metadata/content_version").is_some()
+            && value
+                .pointer("/metadata/score_source_content_version")
+                .unwrap()
+                != value.pointer("/metadata/content_version").unwrap()
+        {
+            return Err(invalid("score is stale for current content"));
+        }
+    }
+    if name == "application-manifest" {
+        let claims: Vec<&str> = value["compatibility_claims"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|c| c["capability"].as_str()).collect())
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
+        if claims.iter().any(|c| !seen.insert(*c)) {
+            return Err(invalid("duplicate compatibility capability evidence"));
         }
     }
     if name == "execution-permit" {

@@ -1,9 +1,11 @@
 //! Observe the installed runtime of one exact system Flatpak deployment.
 use super::{deployment_ref, flatpak, full_commit};
 use crate::{Result, err, linux_clock, now, require};
-use psios_api::{FlatpakContextQuery, NODE_FLATPAK_RUNTIME_TOOL};
-use serde::Serialize;
-use serde_json::{Value, json};
+use psios_api::{
+    FlatpakContextQuery, FlatpakDeploymentRevision, FlatpakRuntimeObservation, FlatpakScope,
+    NODE_FLATPAK_RUNTIME_TOOL,
+};
+use serde_json::Value;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
@@ -13,13 +15,7 @@ use std::{
 pub(crate) const TOOL: &str = NODE_FLATPAK_RUNTIME_TOOL;
 pub(crate) const FORMAT: u32 = crate::mcp_tasks::FLATPAK_BINDING_FORMAT + 1;
 
-#[derive(Eq, PartialEq, Serialize)]
-struct Runtime {
-    reference: String,
-    commit: String,
-}
-
-fn installed_runtime(application: &str, deadline: Instant) -> Result<Runtime> {
+fn installed_runtime(application: &str, deadline: Instant) -> Result<FlatpakDeploymentRevision> {
     let bytes = flatpak(
         &["info", "--system", "--show-runtime", "--", application],
         deadline,
@@ -34,7 +30,7 @@ fn installed_runtime(application: &str, deadline: Instant) -> Result<Runtime> {
     let reported = reported.strip_suffix('\n').unwrap_or(reported);
     let reference = deployment_ref(reported, "runtime/").ok_or_else(invalid)?;
     let commit = full_commit(&reference, deadline)?;
-    Ok(Runtime { reference, commit })
+    Ok(FlatpakDeploymentRevision { reference, commit })
 }
 
 pub(crate) fn observe(query: &FlatpakContextQuery) -> Result<Value> {
@@ -56,8 +52,15 @@ pub(crate) fn observe(query: &FlatpakContextQuery) -> Result<Value> {
         "Conflict",
         "Flatpak application or runtime changed during observation",
     )?;
-    Ok(
-        json!({"scope":"System","application":{"reference":application,"commit":commit},
-        "runtime":runtime,"boot_id":boot_id,"mount_namespace_inode":mount_namespace.to_string(),"observed_at":now()}),
-    )
+    Ok(serde_json::to_value(FlatpakRuntimeObservation {
+        scope: FlatpakScope::System,
+        application: FlatpakDeploymentRevision {
+            reference: application.clone(),
+            commit,
+        },
+        runtime,
+        boot_id,
+        mount_namespace_inode: mount_namespace.to_string(),
+        observed_at: now(),
+    })?)
 }

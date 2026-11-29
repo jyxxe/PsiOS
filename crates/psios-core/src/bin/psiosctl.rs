@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use psios_api::{
-    Client, LocalInventoryModel, MAX_SECRET_BYTES, OciImageCaptureRequest, OciPublisherSignature,
-    ResourceRef, SessionModel, StatusProvider, TaskOutputRequirement, WorkAdmissionMode,
-    WorkItemPriority, parse,
+    Client, FlatpakContextQuery, LocalInventoryModel, MAX_SECRET_BYTES, OciImageCaptureRequest,
+    OciPublisherSignature, ResourceRef, SessionModel, StatusProvider, TaskOutputRequirement,
+    WorkAdmissionMode, WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -84,6 +84,18 @@ enum Cmd {
     Status {
         #[arg(long, default_value = "owner-delegation")]
         delegation: String,
+    },
+    /// Observe the installed runtime of a pinned system Flatpak application.
+    FlatpakRuntime {
+        #[arg(value_name = "APP_REF")]
+        reference: String,
+        #[arg(value_name = "COMMIT")]
+        expected_commit: String,
+        #[arg(long, value_name = "DELEGATION_ID")]
+        delegation: String,
+        /// Reuse this key to retrieve the result of the same accepted Task.
+        #[arg(long)]
+        key: Option<String>,
     },
     /// JSON from a file or stdin (-). Credentials and secrets need not enter shell history.
     Call {
@@ -1025,6 +1037,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "Tool.Call",
             json!({"tool": "system.status", "input": {}, "delegation_id": delegation}),
         )?,
+        Cmd::FlatpakRuntime {
+            reference,
+            expected_commit,
+            delegation,
+            key,
+        } => serde_json::to_value(c.observe_flatpak_runtime(
+            &FlatpakContextQuery {
+                reference,
+                expected_commit,
+            },
+            &key.unwrap_or_else(|| psios_api::id("flatpak-runtime")),
+            &delegation,
+        )?)?,
         Cmd::Call { method, file } => c.call(&method, input(&file)?)?,
         Cmd::Secret {
             idempotency_key,

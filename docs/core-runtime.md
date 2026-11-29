@@ -55,6 +55,8 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 `node.flatpak_runtime` 为固定系统应用部署读取已安装的主运行时。给当前 Node 单独授予 `node.flatpak_runtime`、`task.submit` 和 `task.read`，传入应用完整 `reference` 及 `expected_commit`。结果含应用和运行时的完整部署引用与提交。Core 在同一挂载命名空间内复核两个提交。若运行时缺失，则任务以 `DependencyUnavailable` 结束。应用权限检查可另行调用。[真实部署与运行时缺失验收](../tests/test_flatpak_inventory.py)
 
+传统命令行可运行 `psiosctl flatpak-runtime APP_REF COMMIT --delegation DELEGATION_ID`。输出含原生 Task ID、不可变制品引用及已核对的运行时报告。需要恢复同一查询时，可再次提供同一个 `--key`。Rust SDK 提供 `Client::observe_flatpak_runtime` 和同一类型的报告，交付结果前复核当前 Node 委托。[实际命令和恢复验收](../tests/test_flatpak_inventory.py)
+
 Shell 启动时可同时配置 `--flatpak-delegation` 和 `--flatpak-runtime-delegation`。在节点的已安装应用列表中选择「查看已安装运行时」，即可读取所列应用提交对应的运行时引用与提交。Shell 在交付制品前复核当前委托。关闭、最小化或切换列表页会清除详情。静态权限使用独立委托。[真实部署与 Chromium 验收](../tests/test_shell.py)
 
 ### 块设备代次与布局核对

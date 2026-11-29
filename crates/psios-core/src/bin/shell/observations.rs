@@ -1,6 +1,7 @@
 use psios_api::{
     ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
-    LocalReadTool, NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, ResourceRef, id, parse,
+    FlatpakRuntimeObservation, FlatpakScope, LocalReadTool, MAX_FLATPAK_RUNTIME_RESULT_BYTES,
+    NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, ResourceRef, id, parse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -24,11 +25,6 @@ struct FlatpakApplication {
     reference: String,
     origin: Option<String>,
     commit: String,
-}
-
-#[derive(Deserialize, Serialize)]
-enum FlatpakScope {
-    System,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -58,22 +54,6 @@ struct ContextObservation {
     mount_namespace_inode: String,
     observed_at: String,
     permissions: StaticPermissions,
-}
-
-#[derive(Deserialize, Serialize)]
-struct FlatpakDeployment {
-    reference: String,
-    commit: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct RuntimeObservation {
-    scope: FlatpakScope,
-    application: FlatpakDeployment,
-    runtime: FlatpakDeployment,
-    boot_id: String,
-    mount_namespace_inode: String,
-    observed_at: String,
 }
 
 #[derive(Clone, Copy)]
@@ -234,22 +214,14 @@ pub(super) fn flatpak_runtime(
     query: FlatpakContextQuery,
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
-    let report: RuntimeObservation = observe(
+    let report: FlatpakRuntimeObservation = observe(
         client,
         delegation,
         ObservationTool::ExactFlatpak(NODE_FLATPAK_RUNTIME_TOOL),
         json!(query),
-        (4 * 1024, Duration::from_secs(8)),
+        (MAX_FLATPAK_RUNTIME_RESULT_BYTES, Duration::from_secs(8)),
         check,
     )?;
-    if report.application.reference != query.reference
-        || report.application.commit != query.expected_commit
-    {
-        return Err(ApiError::new(
-            "RecoveryRequired",
-            "the Flatpak runtime report has a different application deployment",
-        )
-        .into());
-    }
+    report.check_application(&query)?;
     Ok(json!(report))
 }

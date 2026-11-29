@@ -207,6 +207,48 @@ class FlatpakInventory(unittest.TestCase):
         self.assertEqual(denied.exception.code, "PermissionDenied")
 
 
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_cli_runtime_returns_a_verified_task_and_recovers_the_same_key(self):
+        node, scope = self.open_node()
+        runtime_grant = self.issue(node, scope, RUNTIME_TOOL)
+        context_grant = self.issue(node, scope, CONTEXT_TOOL)
+        app = installed_apps()[0]
+        reported = subprocess.check_output(
+            [FLATPAK, "info", "--system", "--show-runtime", app["reference"]], text=True, timeout=12).strip()
+        reference = reported if reported.startswith("runtime/") else "runtime/" + reported
+        commit = subprocess.check_output(
+            [FLATPAK, "info", "--system", "--show-commit", reference], text=True, timeout=12).strip()
+        options = [node.binaries / "psiosctl", "--socket", node.socket,
+                   "--token-file", node.witness / "owner.token", "flatpak-runtime", app["reference"]]
+
+        def delegation(grant):
+            return grant["delegation_ref"]["resource_id"]
+
+        def denied(code, expected, grant, key=None):
+            command = [*options, expected, "--delegation", delegation(grant)]
+            if key is not None:
+                command.extend(["--key", key])
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(code, result.stderr)
+
+        denied("PermissionDenied", app["commit"], context_grant)
+        denied("PreconditionFailed", "0" * 64, runtime_grant)
+        command = [*options, app["commit"], "--delegation", delegation(runtime_grant), "--key", "flatpak-cli-runtime"]
+        receipt = json.loads(subprocess.check_output(command, timeout=15))
+        self.assertEqual(receipt["observation"]["runtime"], dict(reference=reference, commit=commit))
+        self.assertEqual(receipt["observation"]["application"], dict(reference=app["reference"], commit=app["commit"]))
+        self.assertEqual(receipt["observation"], node.call("Artifact.Read", {"reference": receipt["artifact"]}))
+        task = node.call("Task.Get", {"id": receipt["task_id"]})
+        self.assertEqual(task["result"]["artifact_refs"], [receipt["artifact"]])
+        node.stop(signal.SIGKILL)
+        node.start()
+        self.assertEqual(json.loads(subprocess.check_output(command, timeout=15)), receipt)
+        node.call("Grant.Revoke", target(runtime_grant["grant_ref"]))
+        denied("PermissionDenied", app["commit"], runtime_grant, key="flatpak-cli-runtime")
+
+
 @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
 class FlatpakMcp(McpTaskFixture, unittest.TestCase):
     def assert_protocol(self, protocol, expected):

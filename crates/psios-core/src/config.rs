@@ -459,10 +459,19 @@ pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub(crate) fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
+    replace_checked(p, bytes, || Ok(()))
+}
+
+pub(crate) fn replace_checked(
+    p: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let dir = p.parent().unwrap();
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     f.write_all(bytes)?;
     f.as_file().sync_all()?;
+    check()?;
     f.persist(p).map_err(|e| e.error)?;
     File::open(dir)?.sync_all()?;
     Ok(())

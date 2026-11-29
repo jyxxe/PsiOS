@@ -51,6 +51,7 @@ pub struct FileWrite {
     pub id: String,
     pub expected_resource_version: String,
     pub name: String,
+    pub expected_file_revision: Option<String>,
     pub content: String,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -80,6 +81,7 @@ pub struct Install {
     pub memory_max_bytes: u64,
     pub pids_max: u32,
     pub ephemeral_max_bytes: u64,
+    pub run_max_bytes: Option<u64>,
     pub volume: Option<Target>,
     pub(crate) volume_access: Option<VolumeAccess>,
     pub(crate) health_check: Option<apps::health::Probe>,
@@ -121,6 +123,8 @@ pub enum Action {
     Usb(DeviceInventoryQuery),
     #[serde(rename = "node.kernel_modules")]
     KernelModules(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_apps")]
+    FlatpakApplications(DeviceInventoryQuery),
     #[serde(rename = "node.routing_rules")]
     RoutingRules(node::network::RuleQuery),
     #[serde(rename = "node.network_probe")]
@@ -283,6 +287,7 @@ impl Action {
             Self::Pci(q) => node::pci::validate_inventory(q)?,
             Self::Usb(q) => node::usb::validate_inventory(q)?,
             Self::KernelModules(q) => node::modules::validate_inventory(q)?,
+            Self::FlatpakApplications(q) => node::flatpak::validate(q)?,
             Self::BlockLayout(q) => q.validate()?,
             Self::TrackBlockDevice(q) => q.validate()?,
             Self::ServiceLogs(q) => q.validate()?,
@@ -296,6 +301,19 @@ impl Action {
             Self::VolumeUsage(query) => query.validate()?,
             Self::Write(f) => {
                 storage::filename(&f.name)?;
+                require(
+                    f.expected_file_revision
+                        .as_deref()
+                        .is_none_or(psios_api::VolumeFileChunkQuery::valid_file_revision),
+                    "InvalidArgument",
+                    "invalid volume file revision",
+                )?;
+                require(
+                    f.expected_file_revision.is_none()
+                        || psios_api::valid_volume_edit_text(&f.content),
+                    "InvalidArgument",
+                    "conditional volume writes require bounded UTF-8 text",
+                )?;
                 require(
                     f.content.len() <= 64 * 1024,
                     "QuotaExceeded",
@@ -488,6 +506,7 @@ impl Action {
             | Self::Pci(_)
             | Self::Usb(_)
             | Self::KernelModules(_)
+            | Self::FlatpakApplications(_)
             | Self::RoutingRules(_)
             | Self::Inventory {}
             | Self::Pressure {}
@@ -1008,6 +1027,7 @@ impl Work {
             | Action::Pci(_)
             | Action::Usb(_)
             | Action::KernelModules(_)
+            | Action::FlatpakApplications(_)
             | Action::RoutingRules(_)
             | Action::Mounts {}
             | Action::BlockLayout(_)

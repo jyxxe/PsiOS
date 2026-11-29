@@ -3,6 +3,8 @@ use super::*;
 use crate::host::Target;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{Seek, SeekFrom};
+// Older writers cannot interpret the conditional input in durable Write Tasks.
+pub(crate) const CONDITIONAL_WRITE_FORMAT: u32 = crate::apps::RUN_TMPFS_FORMAT + 1;
 const CHUNK: usize = 96 * 1024;
 const FILE_MAX: u64 = 256 * 1024 * 1024;
 const MIN_PAGE_BYTES: usize = 4 * 1024;
@@ -110,7 +112,7 @@ pub fn validate(a: &Action) -> Result<()> {
         Action::Chunk(p) => {
             path(&p.path, false)?;
             require(
-                (1..=CHUNK).contains(&p.limit),
+                (1..=psios_api::MAX_VOLUME_FILE_READ_CHUNK_BYTES).contains(&p.limit),
                 "InvalidArgument",
                 "invalid read chunk size",
             )?;
@@ -241,13 +243,10 @@ fn list(root: &File, p: &Page) -> Result<Value> {
     }
     Ok(page)
 }
-fn read(root: &File, p: &ReadChunk) -> Result<Value> {
-    let mut f = child(root, &p.path, OFlags::RDONLY)?;
-    let m = f.metadata()?;
-    regular(&m)?;
-    let revision = sha256(&canonical(&json!([
+fn revision(path: &str, m: &fs::Metadata) -> String {
+    sha256(&canonical(&json!([
         "psios/volume-file-revision/1",
-        p.path,
+        path,
         m.dev(),
         m.ino(),
         m.mode(),
@@ -259,7 +258,52 @@ fn read(root: &File, p: &ReadChunk) -> Result<Value> {
         m.mtime_nsec(),
         m.ctime(),
         m.ctime_nsec()
-    ])));
+    ])))
+}
+
+pub(super) fn require_revision(
+    root: &File,
+    path: &str,
+    expected: &str,
+) -> Result<(File, fs::Metadata)> {
+    let unavailable = || err("Conflict", "previewed volume file is no longer accessible");
+    let entry = child(root, path, OFlags::PATH).map_err(|_| unavailable())?;
+    let metadata = entry.metadata().map_err(|_| unavailable())?;
+    require(
+        regular(&metadata).is_ok() && revision(path, &metadata) == expected,
+        "Conflict",
+        "volume file revision changed",
+    )?;
+    Ok((entry, metadata))
+}
+
+pub(super) fn require_editable_revision(root: &File, path: &str, expected: &str) -> Result<()> {
+    let (entry, before) = require_revision(root, path, expected)?;
+    let limit = psios_api::MAX_VOLUME_FILE_CHUNK as u64;
+    let invalid = "existing volume file is outside the editable text profile";
+    require(before.len() <= limit, "UnsupportedCapability", invalid)?;
+    let revision = file_integrity::Revision::from(&before);
+    let file = file_integrity::open_pinned_entry(&entry, &revision)
+        .map_err(|_| err("Conflict", "volume file changed before text verification"))?;
+    let mut contents = Vec::new();
+    (&file).take(limit + 1).read_to_end(&mut contents)?;
+    require(
+        same_source(&before, &file.metadata()?),
+        "Conflict",
+        "volume file changed during text verification",
+    )?;
+    require(
+        std::str::from_utf8(&contents).is_ok_and(psios_api::valid_volume_edit_text),
+        "UnsupportedCapability",
+        invalid,
+    )
+}
+
+fn read(root: &File, p: &ReadChunk) -> Result<Value> {
+    let mut f = child(root, &p.path, OFlags::RDONLY)?;
+    let m = f.metadata()?;
+    regular(&m)?;
+    let revision = revision(&p.path, &m);
     require(
         p.expected_file_revision
             .as_ref()

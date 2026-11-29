@@ -132,6 +132,16 @@ class PciObservation(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_USB_PREVIOUS_BIN_DIR"), "requires exact format 150 executables")
     def test_usb_catalog_upgrade_preserves_a_pci_page_and_cursor(self):
+        devices = linux_devices()
+        limits = [1]
+        if 1 < len(devices) <= 32:
+            # Exercise an old page without a cursor even on a multi-device runner.
+            limits.append(len(devices))
+        for limit in limits:
+            with self.subTest(limit=limit):
+                self.check_usb_catalog_upgrade(devices, limit)
+
+    def check_usb_catalog_upgrade(self, devices, limit):
         node = Node(Path(os.environ["PSIOS_TEST_USB_PREVIOUS_BIN_DIR"]))
         self.addCleanup(node.close)
         node_id = node.call("Node.Get", {})["reference"]["resource_id"]
@@ -146,16 +156,25 @@ class PciObservation(unittest.TestCase):
             reference, = outcome["result"]["artifact_refs"]
             return reference, node.call("Artifact.Read", {"reference": reference})
 
-        reference, first = page({"limit": 1})
-        self.assertIsNotNone(first["next_cursor"])
+        parameters = {"limit": limit}
+        reference, first = page(parameters)
+        self.assertEqual(first["devices"], devices[:limit])
+        cursor = first["next_cursor"]
+        self.assertEqual(cursor is not None, len(devices) > limit)
         node.stop()
         self.assertEqual(verified_database(node)["database_format"], 150)
         node.binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         node.daemon[0] = str(node.binaries / "psiosd")
         node.start()
         self.assertEqual(node.call("Artifact.Read", {"reference": reference}), first)
-        _, second = page({"limit": 1, "cursor": first["next_cursor"]})
-        self.assertEqual(second["snapshot_digest"], first["snapshot_digest"])
+        remaining = devices
+        if cursor is not None:
+            parameters["cursor"] = cursor
+            remaining = devices[limit:]
+        _, observed = page(parameters)
+        self.assertEqual(observed["devices"], remaining[:limit])
+        self.assertEqual(observed["next_cursor"] is not None, len(remaining) > limit)
+        self.assertEqual(observed["snapshot_digest"], first["snapshot_digest"])
         self.assertEqual(node.get("tool-node.usb")["resource"]["spec"]["effect_class"], "ReadOnly")
         self.denied("PermissionDenied", lambda: node.prepare("node.usb", {}))
         node.stop()

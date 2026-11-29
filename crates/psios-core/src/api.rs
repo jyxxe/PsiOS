@@ -269,6 +269,7 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Conversation.OpenRoom" => chat::open_room(db, actor, p),
         "Conversation.List" => chat::list(db, actor, p),
         "Conversation.Get" => chat::get(db, actor, p),
+        "Conversation.Export" => chat::export(db, actor, p),
         "Conversation.Respond" => chat::respond(db, actor, p),
         "Conversation.Archive" => chat::archive(db, actor, p),
         "Conversation.Reopen" => chat::reopen(db, actor, p),

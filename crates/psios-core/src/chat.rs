@@ -9,11 +9,12 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub use message::{ack, get_message, list_messages, open_window, prepare, send};
+pub use message::{ack, export, get_message, list_messages, open_window, prepare, send};
 pub use room::{invite, leave, open as open_room, remove, reopen, transfer_owner};
 pub const INVITE: &str = "chat.invite";
 pub const READ: &str = "chat.read";
 pub const SEND: &str = "chat.send";
+pub const EXPORT: &str = "chat.export";
 pub(crate) const CAPACITY_FORMAT: u32 = crate::apps::catalog::FORMAT + 1;
 pub(crate) const CAPACITY_SCHEMA: &str = include_str!("chat/capacity.sql");
 pub(crate) const THREADS_FORMAT: u32 = crate::node::usb::FORMAT + 1;
@@ -153,6 +154,15 @@ fn access(db: &Db<'_>, actor: &str, id: &str) -> Result<Access> {
         membership: String::new(),
         read_after: 0,
     })
+}
+
+pub(crate) fn export_target(db: &Db<'_>, id: &str) -> Result<()> {
+    let exists: bool = db.c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_logs WHERE id=?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    require(exists, "NotFound", "conversation unavailable")
 }
 
 fn conversation_capacity(db: &Db<'_>, stamp: i64) -> Result<()> {

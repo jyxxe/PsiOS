@@ -788,6 +788,10 @@ Core 在真正派发时重查项目成员、授权和工作项修订。在同一
 
 `Message.List` 支持 `contains` 字面子串查询，最长 256 个 UTF-8 字节，区分大小写。可和 `thread_id` 一起使用，结果按原会话顺序返回。搜索游标还绑定原有查询词，只能用于继续相同范围的搜索。搜索不会推进已读位置。[搜索权限与分页验收](../tests/test_chat_rooms.py)
 
+本机会话导出要求同一主体持有当前会话的 `chat.read` 和显式 `chat.export` 授权。用 `Grant.Issue` 为 `chat.export` 设置会话 ID 作为 `tool_targets`，再执行 `psiosctl conversation-export CONVERSATION_ID --delegation DELEGATION_ID --output PATH`。CLI 完成全部分页后，将正文和消息元数据以权限为 0600 的 JSON 文件发布至新路径。
+
+`Conversation.Export` 和 Rust SDK 的 `Client::conversation_export_page` 使用 `id`、`delegation_id` 和可选 `limit`。每次读取最多 32 条。首个请求固定该成员可见历史的上限，继续时原样传递 `next_cursor`。Core 在每页核对成员、授权和范围，因此撤权会阻止后续分页。首个请求之后的新消息留待重新导出。导出游标与会话已读位置各自管理。当前范围是单节点持久日志中的纯文本消息。[授权、重启和文件发布验收](../tests/test_chat_rooms.py)
+
 房间席位计入活跃成员和未到期的待接受邀请。重开归档房间时在同一事务内为节点和现有成员重新核对名额。保留正文仍受会话和节点配额约束，新增记录受权威存储余量约束。群聊当前提供本机持久文本、明确邀请和拉取，后续接入线程、订阅投递、附件与 Agent 唤醒。[群聊权限、并发与恢复](../tests/test_chat_rooms.py) · [格式 19 原地升级](../tests/rooms_upgrade.py)
 
 ## 通过 MCP STDIO 调用本机只读工具

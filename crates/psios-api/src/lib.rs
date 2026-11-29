@@ -2,6 +2,7 @@
 mod artifact;
 mod backup;
 mod client;
+mod conversation;
 mod device_inventory;
 mod mcp;
 mod model;
@@ -15,6 +16,10 @@ pub use artifact::{
     ArtifactUploadUsage, PreparedArtifactStage,
 };
 pub use backup::{BackupChunk, BackupMember, BackupMemberReceipt};
+pub use conversation::{
+    ConversationExportCursor, ConversationExportPage, ConversationExportRequest,
+    MAX_LOCAL_CONVERSATION_MESSAGES,
+};
 pub use device_inventory::{
     BlockInventoryCursor, BlockInventoryQuery, DeviceInventoryCursor, DeviceInventoryQuery,
     MAX_BLOCK_INVENTORY_PAGE, MAX_DEVICE_INVENTORY_PAGE, MAX_PCI_INVENTORY_ROWS,

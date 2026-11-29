@@ -63,6 +63,86 @@ class RoomTests(unittest.TestCase):
     def send(self, room, token, text, reply=None):
         return self.node.call("Message.Send", self.prepare(room, token, text, reply_to_message_id=reply), token)
 
+    def test_export_is_scoped_snapshot_and_cli_publishes_only_complete_history(self):
+        n = self.node
+        room = self.create()
+        hidden = self.send(room, self.a, "message preceding the member")
+        room = self.join(room, self.bob)
+        another_room = self.create()
+
+        def grant(principal, target_id):
+            return n.call("Grant.Issue", dict(principal_id=principal, actions=["chat.export"],
+                          tool_targets=[target_id], units=1, ttl_seconds=180))
+
+        def delegation(issued):
+            return issued["delegation_ref"]["resource_id"]
+
+        self.rejected("InvalidArgument", "Grant.Issue", dict(principal_id=self.bob["principal_id"],
+                      actions=["chat.export"], units=1, ttl_seconds=180), None)
+        self.rejected("NotFound", "Grant.Issue", dict(principal_id=self.bob["principal_id"],
+                      actions=["chat.export"], tool_targets=["profile-local"], units=1, ttl_seconds=180), None)
+        issued = grant(self.bob["principal_id"], room["id"])
+        request = dict(id=room["id"], delegation_id=delegation(issued), limit=1)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(
+            request, delegation_id=delegation(self.bob_grant)), self.b)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, id=another_room["id"]), self.b)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, delegation_id=delegation(
+            grant(self.carol["principal_id"], room["id"]))), self.c)
+        self.assertEqual(n.call("Conversation.Export", request, self.b),
+                         dict(id=room["id"], message_count=0, items=[], next_cursor=None))
+
+        first = self.send(room, self.a, "visible reply", hidden["message_id"])
+        second = self.send(room, self.b, "visible Unicode 诊断")
+        exported = n.call("Conversation.Export", request, self.b)
+        self.assertEqual(exported["message_count"], 2)
+        message = exported["items"][0]["message"]
+        self.assertEqual(message["message_id"], first["message_id"])
+        self.assertNotIn("reply_to_message_id", message)
+        continuation = exported["next_cursor"]
+        self.rejected("CursorExpired", "Message.AckRead", dict(id=room["id"],
+                      cursor=continuation["position"]), self.b)
+        self.send(room, self.a, "arrived after the snapshot")
+        n.stop(signal.SIGKILL)
+        n.start()
+        self.rejected("CursorExpired", "Conversation.Export", dict(request, cursor=dict(continuation, through="3")),
+                      self.b)
+        replacement = grant(self.bob["principal_id"], room["id"])
+        self.rejected("CursorExpired", "Conversation.Export", dict(
+            request, cursor=continuation, delegation_id=delegation(replacement)), self.b)
+        end = n.call("Conversation.Export", dict(request, cursor=continuation), self.b)
+        self.assertEqual((end["message_count"], end["next_cursor"]), (2, None))
+        self.assertEqual([item["message"]["message_id"] for item in end["items"]], [second["message_id"]])
+        self.assertEqual(self.page(room, self.b)["read_sequence"], "0")
+        for index in range(15):
+            self.send(room, self.a, f"additional export item {index}")
+
+        token_file = n.base / "export-token"
+        with os.fdopen(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as token:
+            token.write(self.b)
+        output = n.base / "conversation.json"
+
+        def cli(path, grant_ref=issued):
+            return n.cli(token_file, "conversation-export", room["id"],
+                         "--delegation", delegation(grant_ref), "--output", path)
+
+        self.assertEqual(cli(output)["message_count"], 18)
+        content = output.read_bytes()
+        document = json.loads(content)
+        self.assertEqual(document["format"], "psios/conversation-export/1")
+        self.assertEqual(document["messages"], self.page(room, self.b, limit=32)["items"])
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(subprocess.CalledProcessError):
+            cli(output)
+        self.assertEqual(output.read_bytes(), content)
+        n.call("Grant.Revoke", target(issued["grant_ref"]))
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, cursor=continuation), self.b)
+        n.call("Grant.Revoke", target(self.bob_grant["grant_ref"]))
+        blocked = n.base / "denied.json"
+        with self.assertRaises(subprocess.CalledProcessError):
+            cli(blocked, replacement)
+        self.assertFalse(blocked.exists())
+        self.assertEqual(list(n.base.glob(".psios-conversation-export-*")), [])
+
     def test_room_consent_capacity_and_fixed_direct_membership(self):
         n = self.node
         spec = dict(key=key(), name="pair-and-group", capacity=3, ttl_seconds=120)

@@ -20,6 +20,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[path = "psiosctl/conversation.rs"]
+mod conversation;
 #[path = "shell/mod.rs"]
 mod shell;
 
@@ -97,6 +99,14 @@ enum Cmd {
     },
     Get {
         id: String,
+    },
+    /// Export the visible history of one conversation into a new private JSON file.
+    ConversationExport {
+        id: String,
+        #[arg(long)]
+        delegation: String,
+        #[arg(long)]
+        output: PathBuf,
     },
     List {
         kind: Option<String>,
@@ -1036,6 +1046,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })?,
         Cmd::ScheduleRenew { file } => c.renew_schedule(&serde_json::from_value(input(&file)?)?)?,
         Cmd::Get { id } => c.call("Resource.Get", json!({"id": id}))?,
+        Cmd::ConversationExport {
+            id,
+            delegation,
+            output,
+        } => conversation::export(&c, id, delegation, &output)?,
         Cmd::List { kind, id } => {
             c.resource_snapshot(kind.as_deref(), id.as_deref(), None, None)?
         }

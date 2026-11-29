@@ -111,6 +111,7 @@ pub const COMMON: &[&str] = &[
     chat::INVITE,
     chat::READ,
     chat::SEND,
+    chat::EXPORT,
     PROJECT_READ,
     PROJECT_MANAGE,
     PROJECT_CONTRIBUTE,
@@ -219,7 +220,8 @@ fn bootstrap_actions() -> Vec<String> {
         .filter(|a| {
             !matches!(
                 **a,
-                "node.interfaces"
+                chat::EXPORT
+                    | "node.interfaces"
                     | "node.routes"
                     | "node.route_lookup"
                     | node::network::resolver::TOOL
@@ -645,6 +647,16 @@ pub fn grant(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         .actions
         .iter()
         .any(|action| action == broker::result_access::ACTION);
+    let exports_conversation = p.actions.iter().any(|action| action == chat::EXPORT);
+    require(
+        !exports_conversation
+            || (p.tool_targets.is_some()
+                && p.actions
+                    .iter()
+                    .all(|action| matches!(action.as_str(), chat::EXPORT | chat::READ))),
+        "InvalidArgument",
+        "chat export requires conversation targets and chat-only read or export actions",
+    )?;
     let has_project_action = p.actions.iter().any(|action| {
         matches!(
             action.as_str(),
@@ -743,7 +755,9 @@ pub fn grant(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         let mut includes_block = false;
         let mut includes_service = false;
         for id in ids {
-            if reads_results {
+            if exports_conversation {
+                chat::export_target(db, id)?;
+            } else if reads_results {
                 db.of(id, "Task")?;
             } else if has_project_action {
                 db.of(id, "Project")?;

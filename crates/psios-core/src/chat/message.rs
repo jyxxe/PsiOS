@@ -1,7 +1,10 @@
-use super::{Access, READ, SEND, access, chat_id, timestamp};
+use super::{Access, EXPORT, READ, SEND, access, chat_id, timestamp};
 use crate::{Result, db::Db, decode, err, events, label, now, policy, require};
 use chrono::Utc;
-use psios_api::{VERSION, canonical, contract, digest, id, sha256};
+use psios_api::{
+    ConversationExportCursor, ConversationExportPage, ConversationExportRequest,
+    MAX_LOCAL_CONVERSATION_MESSAGES, VERSION, canonical, contract, digest, id, sha256,
+};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -278,7 +281,7 @@ pub fn send(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     let total: u32 =
         db.c.query_row("SELECT count(*) FROM chat_messages", [], |row| row.get(0))?;
     require(
-        chat.last_seq < 1024 && total < 16384,
+        chat.last_seq < MAX_LOCAL_CONVERSATION_MESSAGES as i64 && total < 16384,
         "QueueFull",
         "message retention capacity reached",
     )?;
@@ -514,6 +517,97 @@ pub fn list_messages(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value>
     Ok(json!({"items": items, "has_more": has_more,
               "cursor": events::sign_position(db, actor, &scope, after - chat.read_after)?,
               "read_sequence": read_sequence(db, &chat, actor)?.to_string()}))
+}
+
+pub fn export(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value> {
+    let p: ConversationExportRequest = decode(request)?;
+    let limit = p.limit.unwrap_or(16);
+    require(
+        (1..=32).contains(&limit),
+        "InvalidArgument",
+        "conversation export page limit must be 1 to 32",
+    )?;
+    let delegation = policy::delegation(db, actor, &p.delegation_id, EXPORT)?;
+    let delegation = delegation.reference();
+    policy::tool_scope(db, &delegation, &p.id)?;
+    let chat = access(db, actor, &p.id)?;
+    let available = chat.last_seq - chat.read_after;
+    let through = match p.cursor.as_ref() {
+        Some(cursor) => cursor
+            .through
+            .parse::<i64>()
+            .ok()
+            .filter(|through| {
+                (1..=available).contains(through) && through.to_string() == cursor.through
+            })
+            .ok_or_else(|| err("CursorExpired", "invalid conversation export boundary"))?,
+        None => available,
+    };
+    let scope = format!(
+        "chat-export:{}",
+        sha256(&canonical(&json!([
+            cursor_scope(&chat),
+            delegation,
+            chat.read_after,
+            through
+        ])))
+    );
+    let first = p
+        .cursor
+        .as_ref()
+        .map(|cursor| cursor_position(db, &chat, actor, &scope, &cursor.position))
+        .transpose()?
+        .unwrap_or(chat.read_after);
+    let last = chat.read_after + through;
+    require(
+        first <= last,
+        "CursorExpired",
+        "export position is past its boundary",
+    )?;
+    let count = (last - first).min(i64::from(limit));
+    let mut stmt = db.c.prepare(&format!(
+        "{MESSAGE_SELECT} WHERE m.conversation=?1 AND m.seq>?3 AND m.seq<=?4
+         ORDER BY m.seq LIMIT ?5"
+    ))?;
+    let rows = stmt.query_map(
+        params![chat.id, chat.read_after, first, last, count],
+        Stored::from_row,
+    )?;
+    let mut items = Vec::with_capacity(count as usize);
+    let mut position = first;
+    for row in rows {
+        let row = row?;
+        position += 1;
+        require(
+            row.seq == position
+                && row.receipt["conversation_seq"]
+                    .as_str()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    == Some(position),
+            "RecoveryRequired",
+            "invalid sequence in conversation export",
+        )?;
+        items.push(row.view()?);
+    }
+    require(
+        position == first + count,
+        "RecoveryRequired",
+        "conversation export has a missing message",
+    )?;
+    let next_cursor = if position < last {
+        Some(ConversationExportCursor {
+            through: through.to_string(),
+            position: events::sign_position(db, actor, &scope, position - chat.read_after)?,
+        })
+    } else {
+        None
+    };
+    Ok(serde_json::to_value(ConversationExportPage {
+        id: chat.id,
+        message_count: through as u64,
+        items,
+        next_cursor,
+    })?)
 }
 
 #[derive(Deserialize)]

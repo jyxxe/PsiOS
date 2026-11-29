@@ -32,7 +32,7 @@ struct List {
     limit: Option<u32>,
 }
 
-fn valid_receipt_digest(value: &Value) -> bool {
+pub(super) fn valid_receipt_digest(value: &Value) -> bool {
     value
         .as_str()
         .and_then(|value| value.strip_prefix("sha256:"))

@@ -1,6 +1,7 @@
 //! Local controller-side verification of a prospective Node's pinned credential.
 pub(crate) mod controller;
 pub(crate) mod member;
+pub(crate) mod verify;
 
 use crate::{
     Result, after,

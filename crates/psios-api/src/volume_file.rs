@@ -41,10 +41,24 @@ impl Client {
             volume_version: Some(version.to_owned()),
             file_revision: None,
         };
-        if !(1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) || !query.within_limits() {
-            return Err(
-                ApiError::new("InvalidArgument", "invalid bounded volume file read").into(),
-            );
+        if !(1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "max_bytes must be 1..={MAX_VOLUME_FILE_READ_BYTES} bytes, got {max_bytes}"
+                ),
+            )
+            .into());
+        }
+        if !query.within_limits() {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "volume file chunk query exceeds its limits (limit must be \
+                     1..={MAX_VOLUME_FILE_READ_CHUNK_BYTES} bytes)"
+                ),
+            )
+            .into());
         }
         let transfer = id("volume-read");
         let deadline = Instant::now() + Duration::from_secs(45);

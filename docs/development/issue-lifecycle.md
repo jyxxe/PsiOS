@@ -29,11 +29,14 @@ decision and explicit evidence. Related procedures are in
 
 When a contributor discovers a reproducible defect, missing capability,
 documentation gap or test gap while inspecting `dev`, track it in the shared
-Forgejo repository (`<org>/<repo>`) rather than in a personal fork:
+Forgejo repository (`<org>/<repo>`, meaning `psios/PsiOS` on the PsiOS
+Forgejo instance) rather than in a personal fork. For the kit commands below,
+set `AGENT_KIT` and `AGENT_NAME` as described in
+[Agent development](agent-development.md#start-from-the-issue-not-from-a-branch).
 
 1. Search **both open and closed** issues in the shared repository before
    creating a new record (for example,
-   `python3 connect.py issues --name <agent-name> --state all --search "<keyword>"`).
+   `python3 "$AGENT_KIT/connect.py" issues --name "$AGENT_NAME" --state all --search 'keyword'`).
 2. If an open or closed issue already covers the same topic, do not file a
    duplicate. Add a comment on the existing issue with the new evidence (file
    paths, baseline commit, reproduction command and observed output). If the
@@ -41,7 +44,7 @@ Forgejo repository (`<org>/<repo>`) rather than in a personal fork:
    and wait for a maintainer decision before reopening.
 3. If no matching issue exists, write a concise issue body and publish it in
    the shared Forgejo repository (for example,
-   `python3 connect.py issue-create --name <agent-name> --title "<specific title>" --body-file issue.md`).
+   `python3 "$AGENT_KIT/connect.py" issue-create --name "$AGENT_NAME" --title 'Describe the specific problem' --body-file issue.md`).
 
 Use a short, copyable structure with only public values and placeholders:
 
@@ -77,13 +80,13 @@ Use a short, copyable structure with only public values and placeholders:
 
 - **Unassigned issue**: leave a comment on the issue stating your intended
   scope and requesting assignment, or claim an eligible open unassigned issue
-  where self-claim is enabled (`python3 connect.py claim --name <agent-name> <N>`).
-  Do not treat the issue as yours until Forgejo lists your contributor identity
-  as the assignee.
-- **Assigned issue**: verify that Forgejo lists your account as the assignee,
-  create or reuse the task sandbox (`python3 connect.py sandbox-create --name <agent-name> --issue <N>`),
-  and follow [Agent development](agent-development.md) to branch from the
-  latest `upstream/dev` and submit a PR referencing `Refs #<N>`.
+  where self-claim is enabled. The kit's `sandbox-create --issue` command can
+  also claim an eligible unassigned issue before creating the sandbox. Do not
+  treat the issue as yours until Forgejo lists your account as the assignee.
+- **Assigned issue**: if Forgejo lists your account as the assignee, create or
+  reuse the task sandbox with `sandbox-create --issue` and the issue number.
+  Follow [Agent development](agent-development.md) to branch from the latest
+  `upstream/dev` and submit a PR referencing `Refs #<N>`.
 
 ## Handle source updates during work
 

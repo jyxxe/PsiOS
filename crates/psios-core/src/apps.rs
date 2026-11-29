@@ -347,7 +347,7 @@ pub fn preflight(db: &Db<'_>, w: &Work) -> Result<()> {
 struct Engine<'a>(&'a Config);
 
 pub(crate) const RUNTIME_OBSERVATION_TOOL: &str = "node.oci_runtime";
-pub(crate) const RUNTIME_OBSERVATION_FORMAT: u32 = crate::node::usb::FORMAT + 1;
+pub(crate) const RUNTIME_OBSERVATION_FORMAT: u32 = crate::chat::THREADS_FORMAT + 1;
 
 pub(crate) fn observe_runtime(config: &Config) -> Result<Value> {
     let boot = crate::linux_clock::boot_id()?;
@@ -1453,8 +1453,16 @@ pub fn apply(db: &Db<'_>, w: &Work, r: &Value) -> Result<Value> {
             )?;
             let mut spec = w.target.spec.clone();
             spec["deployment_ref"] = deployment.reference();
-            let body = json!({"lifecycle":"Uninstalled","data_retained":true,"desired_state":"Removed",
-                "runtime_state":"Absent","health":"Unknown","observed_at":now(),"readiness":"NotReady"});
+            let retained_data: Vec<_> = spec["volume_id"]
+                .as_str()
+                .map(|volume_id| {
+                    json!({"volume_id":volume_id,"data_incarnation":spec["data_incarnation"]})
+                })
+                .into_iter()
+                .collect();
+            let body = json!({"lifecycle":"Uninstalled","data_retained":true,"retained_data":retained_data,
+                "desired_state":"Removed","runtime_state":"Absent","health":"Unknown","observed_at":now(),
+                "readiness":"NotReady"});
             Ok(db.update(&w.target, spec, body)?.reference())
         }
         _ => Ok(r.clone()),

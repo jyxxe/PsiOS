@@ -26,6 +26,11 @@ def linux_devices():
             for entry in paths]
 
 
+def verified_database(node):
+    return json.loads(subprocess.check_output(
+        [*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
+
+
 class PciObservation(unittest.TestCase):
     def denied(self, code, callback):
         with self.assertRaises(Failure) as failure:
@@ -35,6 +40,18 @@ class PciObservation(unittest.TestCase):
     def scoped(self, node, principal, scope, tool=TOOL):
         return node.call("Grant.Issue", dict(principal_id=principal, tool_targets=[scope],
                          actions=[tool, "task.submit", "task.read"], units=3, ttl_seconds=180))
+
+    def assert_current_database(self, node):
+        fresh = Node(node.binaries)
+        try:
+            fresh.stop()
+            expected = verified_database(fresh)
+        finally:
+            fresh.close()
+        actual = verified_database(node)
+        self.assertGreaterEqual(expected["database_format"], 151)
+        self.assertEqual((actual["database_format"], actual["witness"], actual["migration_required"]),
+                         (expected["database_format"], "Confirmed", False))
 
     @unittest.skipUnless(DEVICES.is_dir(), "requires Linux PCI sysfs")
     def test_scoped_observation_matches_real_devices_and_preserves_an_exact_result(self):
@@ -99,10 +116,7 @@ class PciObservation(unittest.TestCase):
         self.denied("NotFound", lambda: node.get("tool-" + TOOL))
         node.stop()
 
-        def verify():
-            return json.loads(subprocess.check_output([*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
-
-        self.assertEqual(verify()["database_format"], 149)
+        self.assertEqual(verified_database(node)["database_format"], 149)
         node.binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         node.daemon[0] = str(node.binaries / "psiosd")
         node.start()
@@ -114,9 +128,7 @@ class PciObservation(unittest.TestCase):
         self.assertEqual(node.get("tool-" + TOOL)["resource"]["spec"]["effect_class"], "ReadOnly")
         self.denied("PermissionDenied", lambda: node.prepare(TOOL, {}))
         node.stop()
-        status = verify()
-        self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual(status["witness"], "Confirmed")
+        self.assert_current_database(node)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_USB_PREVIOUS_BIN_DIR"), "requires exact format 150 executables")
     def test_usb_catalog_upgrade_preserves_a_pci_page_and_cursor(self):
@@ -134,13 +146,10 @@ class PciObservation(unittest.TestCase):
             reference, = outcome["result"]["artifact_refs"]
             return reference, node.call("Artifact.Read", {"reference": reference})
 
-        def verify():
-            return json.loads(subprocess.check_output([*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
-
         reference, first = page({"limit": 1})
         self.assertIsNotNone(first["next_cursor"])
         node.stop()
-        self.assertEqual(verify()["database_format"], 150)
+        self.assertEqual(verified_database(node)["database_format"], 150)
         node.binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         node.daemon[0] = str(node.binaries / "psiosd")
         node.start()
@@ -150,6 +159,4 @@ class PciObservation(unittest.TestCase):
         self.assertEqual(node.get("tool-node.usb")["resource"]["spec"]["effect_class"], "ReadOnly")
         self.denied("PermissionDenied", lambda: node.prepare("node.usb", {}))
         node.stop()
-        status = verify()
-        self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual(status["witness"], "Confirmed")
+        self.assert_current_database(node)

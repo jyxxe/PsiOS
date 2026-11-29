@@ -35,6 +35,47 @@ record_boot_failure() (
     sync -f /var/lib && mv -T "$pending" "$record" && sync -f /var/lib
 )
 
+record_boot_log() (
+    logs=/var/lib/.psios-boot-logs
+    current="$logs/current"
+    previous="$logs/previous"
+    pending="$logs/.current.pending"
+    rotation="$logs/.previous.pending"
+    umask 077
+    if [ ! -e "$logs" ] && [ ! -L "$logs" ]; then
+        mkdir -m 0700 "$logs" || return 1
+    fi
+    [ -d "$logs" ] && [ ! -L "$logs" ] || return 1
+    [ "$(stat -c '%u:%g:%a' "$logs")" = 0:0:700 ] || return 1
+    for path in "$current" "$previous" "$pending" "$rotation"; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            [ -f "$path" ] && [ ! -L "$path" ] || return 1
+            [ "$(stat -c '%u:%g:%a:%h' "$path")" = 0:0:600:1 ] || return 1
+            [ "$(stat -c '%s' "$path")" -le 65700 ] || return 1
+        fi
+    done
+    boot_id=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    printf '%s\n' "$boot_id" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    rm -f "$pending" "$rotation" || return 1
+    header="PSIOS-BOOT-LOG/1 $boot_id $1"
+    (
+        set -C
+        set -o pipefail
+        {
+            printf '%s\n' "$header"
+            dmesg | LC_ALL=C tr -cd '\11\12\40-\176' | tail -c 65536
+        } > "$pending"
+    ) || return 1
+    [ "$(stat -c '%s' "$pending")" -gt "$((${#header} + 1))" ] || return 1
+    # Copy the old current record before replacing it. A cut between the
+    # two renames can leave duplicates, but the last complete log is intact.
+    if [ -f "$current" ]; then
+        (set -C; cat "$current" > "$rotation") || return 1
+        sync -f "$logs" && mv -T "$rotation" "$previous" || return 1
+    fi
+    sync -f "$logs" && mv -T "$pending" "$current" && sync -f "$logs"
+)
+
 abort_boot() {
     trap - EXIT
     if [ "$trial_boot" = yes ]; then
@@ -43,6 +84,9 @@ abort_boot() {
     echo "PsiOS boot stopped at $stage; use external rescue media" >/dev/console || :
     if [ "$state_verified" = yes ] && ! record_boot_failure; then
         echo "PsiOS could not persist the boot failure on the verified state volume" >/dev/console || :
+    fi
+    if [ "$state_verified" = yes ] && ! record_boot_log "$stage"; then
+        echo "PsiOS could not persist the local boot log" >/dev/console || :
     fi
     if [ "$payload_verified" = yes ]; then
         "$bb" sh /psios-shutdown --mounts-only || :
@@ -348,5 +392,8 @@ mount -o bind /mnt/psios-homes/root /root
 stage=authority
 . /psios-enroll
 enroll_authority
+if ! record_boot_log bootstrapped; then
+    echo "PsiOS could not persist the local boot log" >/dev/console || :
+fi
 trap - EXIT
 exec /bin/busybox init

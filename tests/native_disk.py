@@ -622,9 +622,14 @@ def check_machine_id_clone(work, image, operator, admin):
         observed = check_machine_identity(c)
         node = call(c, "Principal.WhoAmI", {})["authority_id"]
         initial_boot = c.run("cat /proc/sys/kernel/random/boot_id")
+        c.run("test ! -r /var/lib/.psios-boot-logs/current")
         c.send("exit")
         c.login("root", admin)
         c.run("test ! -e /var/lib/.psios-boot-failure")
+        logs = "/var/lib/.psios-boot-logs"
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {initial_boot} bootstrapped"
+        assert c.run(f"stat -c '%u:%g:%a' {logs}") == "0:0:700"
+        assert c.run(f"stat -c '%u:%g:%a:%h' {logs}/current") == "0:0:600:1"
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(clone)
@@ -641,24 +646,56 @@ def check_machine_id_clone(work, image, operator, admin):
     extract_partition(clone, state, 65, 192)
     raw = subprocess.run(["debugfs", "-R", "cat /.psios-boot-failure", state],
                          capture_output=True, text=True, check=True, timeout=15).stdout
-    state.unlink()
     failure = json.loads(raw)
     assert set(failure) == {"format", "boot_id", "stage"}, failure
     assert failure["format"] == 1 and failure["stage"] == "machine-identity", failure
     assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", failure["boot_id"])
     assert failure["boot_id"] != initial_boot
+    snapshots = {
+        name: subprocess.run(["debugfs", "-R", f"cat /.psios-boot-logs/{name}", state],
+                             capture_output=True, check=True, timeout=15).stdout
+        for name in ("current", "previous")
+    }
+    state.unlink()
+    assert snapshots["current"].splitlines()[0] == f"PSIOS-BOOT-LOG/1 {failure['boot_id']} machine-identity".encode()
+    assert snapshots["previous"].splitlines()[0] == f"PSIOS-BOOT-LOG/1 {initial_boot} bootstrapped".encode()
+    for log in snapshots.values():
+        header, body = log.split(b"\n", 1)
+        assert b"Linux version" in body and 0 < len(body) <= 65536, (header, len(body))
+        assert all(byte in (9, 10) or 32 <= byte <= 126 for byte in body)
 
     set_machine_id_fixture(work, clone, "/etc/machine-id", observed + "\n", "0100444", replace=True)
     with boot(work, clone, vars_file="machine-identity-vars.fd", pace_commands=True) as c:
         c.login("psios", operator)
         assert call(c, "Principal.WhoAmI", {})["authority_id"] == node
-        assert c.run("cat /proc/sys/kernel/random/boot_id") != failure["boot_id"]
+        restored_boot = c.run("cat /proc/sys/kernel/random/boot_id")
+        assert restored_boot != failure["boot_id"]
         c.run("test ! -r /var/lib/.psios-boot-failure")
+        c.run("test ! -r /var/lib/.psios-boot-logs/previous")
         c.send("exit")
         c.login("root", admin)
         assert c.run("stat -c '%u:%g:%a:%h' /var/lib/.psios-boot-failure") == "0:0:600:1"
         assert c.run("cat /var/lib/.psios-boot-failure") + "\n" == raw
         c.run("test ! -e /var/lib/.psios-boot-failure.pending")
+        c.run("kill -STOP $(pidof psiosd)")
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
+        assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
+        c.run("kill -CONT $(pidof psiosd)")
+        c.run(f"ln -s /var/lib/etc/machine-id {logs}/.current.pending")
+        c.send("poweroff")
+        assert c.vm.wait(35) == 0
+    check_clean_shutdown(clone)
+
+    with boot(work, clone, vars_file="machine-identity-vars.fd", pace_commands=True) as c:
+        c.until(b"PsiOS could not persist the local boot log")
+        c.login("psios", operator)
+        assert check_machine_identity(c) == observed
+        assert call(c, "Principal.WhoAmI", {})["authority_id"] == node
+        c.send("exit")
+        c.login("root", admin)
+        assert c.run(f"readlink {logs}/.current.pending") == "/var/lib/etc/machine-id"
+        assert c.run(f"head -n 1 {logs}/current") == f"PSIOS-BOOT-LOG/1 {restored_boot} bootstrapped"
+        assert c.run(f"sha256sum {logs}/previous").split()[0] == hashlib.sha256(snapshots["current"]).hexdigest()
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(clone)

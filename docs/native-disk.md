@@ -322,6 +322,14 @@ python3 -B native/select_update.py reconcile-boot --state-dir "$selection_dir" \
 
 采用复制开始前登记一份精确计划对应的暂存目录。复制中断且新代目录尚未发布时，可用 `discard-staging --state-dir "$selection_dir" --plan-digest "$plan_digest"` 清理该计划的暂存文件。指向不明文件或目录的记录交由操作者核查。已发布的代次继续使用原批准的 `adopt` 恢复指针。
 
+人工恢复前可只读核对已保留的旧代。选择控制器沿当前选择记录追溯到指定代次，核对原接管回执、构建回执、磁盘及 EFI 材料的完整摘要。
+
+```sh
+python3 -B native/select_update.py inspect-retained --state-dir "$selection_dir" --generation 1
+```
+
+`Retained` 回执包含此次核对锚定的当前代次和摘要，以及旧代当时的完整选择记录。该记录用于人工恢复判断。启动仍受当前选择记录及其批准摘要约束。[两代验收](../tests/native_selection_successor.py)
+
 当前交付针对单节点受管 OVMF 的有限时引导和干净关机。操作者负责保持本节点的其他副本停机，外部 QEMU 须启用文件锁。物理固件切换、持续运行及自动回退属于后续开发范围。[普通验收](../tests/native_activation.py) · [Secure Boot 验收](../tests/native_signed_activation.py)
 
 ### 启动正式候选盘

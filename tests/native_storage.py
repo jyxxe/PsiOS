@@ -10,6 +10,25 @@ import tempfile
 from native_disk import REPO, boot, call, check_clean_shutdown, password, replace_partition, sha
 
 
+def check_backing_disk(console, disk, state, home):
+    report = json.loads(console.run("psiosctl --token-file /run/missing-native-token native-status"))
+    storage = report["storage"]
+    sysfs = f"/sys/class/block/{disk}"
+    assert storage["backing_disk"] == {
+        "status": "Observed",
+        "kernel_name": disk,
+        "device": console.run(f"cat {sysfs}/dev"),
+        "disk_sequence": console.run(f"cat {sysfs}/diskseq"),
+        "size_bytes": int(console.run(f"cat {sysfs}/size")) * 512,
+        "logical_block_bytes": int(console.run(f"cat {sysfs}/queue/logical_block_size")),
+        "read_only": int(console.run(f"cat {sysfs}/ro")) != 0,
+        "state_partition": console.run(f"cat /sys/class/block/{state}/dev"),
+        "home_partition": console.run(f"cat /sys/class/block/{home}/dev"),
+    }, storage
+    assert storage["backing_disk"]["state_partition"] == storage["state"]["device"]
+    assert storage["backing_disk"]["home_partition"] == storage["home"]["device"]
+
+
 def replace_with_unrelated_partition(work, image, name, start, size):
     partition = work / name
     with partition.open("xb") as handle:
@@ -49,8 +68,13 @@ def exercise(args, work):
         state = c.run("awk '$2 == \"/var/lib\" { print $1 }' /proc/mounts")
         homes = c.run("awk '$2 == \"/mnt/psios-homes\" { print $1 }' /proc/mounts")
         assert state.endswith("2") and homes == state[:-1] + "3", (state, homes)
+        check_backing_disk(c, Path(state).name[:-1], Path(state).name, Path(homes).name)
         c.send("exit")
         c.login("root", admin)
+        absent_sysfs = json.loads(c.run(
+            "unshare -m sh -ec 'mount --make-rprivate /; mount -t tmpfs -o size=64k tmpfs /sys; "
+            "psiosctl --token-file /run/missing-native-token native-status'"))
+        assert absent_sysfs["storage"]["backing_disk"] == {"status": "Unavailable"}
         c.send("poweroff")
         assert c.vm.wait(35) == 0
     check_clean_shutdown(installed)
@@ -62,6 +86,7 @@ def exercise(args, work):
             assert json.loads(c.run("psiosctl whoami"))["principal_id"] == "local-owner"
             assert c.run("awk '$2 == \"/var/lib\" { print $1 }' /proc/mounts") == disk + "2"
             assert c.run("awk '$2 == \"/mnt/psios-homes\" { print $1 }' /proc/mounts") == disk + "3"
+            check_backing_disk(c, Path(disk).name.removesuffix("p"), Path(disk).name + "2", Path(disk).name + "3")
             assert call(c, "Node.Get", {})["reference"]["resource_id"] == node
             assert call(c, "Task.Wait", {"id": task, "timeout_ms": 5000})["result"] == result["result"]
             assert c.run("cat ~/layout-evidence") == "native storage round trip"

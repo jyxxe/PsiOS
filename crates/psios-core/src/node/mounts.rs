@@ -371,6 +371,42 @@ fn native_capacity(directory: &rustix::fd::OwnedFd) -> Option<NativeCapacity> {
     })
 }
 
+fn native_backing_disk(storage: &serde_json::Map<String, Value>) -> Value {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+
+    let volume = |key: &str| {
+        let field = storage.get(key)?;
+        if field["filesystem"] != "ext4" {
+            return None;
+        }
+        Some((field["device"].as_str()?, field["mount_id"].as_u64()?))
+    };
+    let (Some((state, state_mount)), Some((home, home_mount))) = (volume("state"), volume("home"))
+    else {
+        return json!({"status": "Unavailable"});
+    };
+    let result = super::block::native_backing_disk(state, home);
+    let current = |path, id| {
+        statx(
+            CWD,
+            path,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::MNT_ID,
+        )
+        .is_ok_and(|mount| {
+            mount.stx_mask & StatxFlags::MNT_ID.bits() != 0 && mount.stx_mnt_id == id
+        })
+    };
+    if !current("/var/lib", state_mount) || !current("/mnt/psios-homes", home_mount) {
+        return json!({"status": "Unavailable"});
+    }
+    match result {
+        Ok(value) => value,
+        Err(error) if error.0.code == "PreconditionFailed" => json!({"status": "Mismatch"}),
+        Err(_) => json!({"status": "Unavailable"}),
+    }
+}
+
 pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
     use rustix::fs::{AtFlags, CWD, Mode, OFlags, Statx, StatxFlags, open, statx};
 
@@ -444,6 +480,7 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
             }),
         );
     }
+    storage.insert("backing_disk".into(), native_backing_disk(&storage));
     Ok(Value::Object(storage))
 }
 

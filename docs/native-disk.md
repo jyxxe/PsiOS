@@ -37,6 +37,8 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 `storage.system_root` 报告 `/` 的实际挂载 ID、设备号、文件系统类型和挂载标志。使用有界 tmpfs 的系统根时，`capacity` 还报告总量、可用字节和 inode。旧盘的 initramfs 根仍报告实际挂载身份，容量为 `null`。
 
+`storage.backing_disk` 从当前 Linux 挂载和 sysfs 核对状态分区与主目录是否属于同一整盘。可观测时报告整盘设备号、内核名称、设备代次、容量和逻辑扇区大小。两处挂载与预期的分区关系不符时报告 `Mismatch`。挂载或 sysfs 不可用，或设备在读取期间变化时报告 `Unavailable`。这些读数可在 Core 离线时查看。[三种控制器的实际挂载验收](../tests/native_storage.py)
+
 状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
 
 制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。

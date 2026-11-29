@@ -479,6 +479,85 @@ fn same_directory(first: &OwnedFd, second: &OwnedFd) -> Result<bool> {
     Ok(old.st_dev == new.st_dev && old.st_ino == new.st_ino)
 }
 
+fn native_partition(tree: &BlockTree, identity: &str, expected: u64) -> Result<(PathBuf, OwnedFd)> {
+    require(
+        device_number(identity).is_some(),
+        "PreconditionFailed",
+        "invalid mounted partition device number",
+    )?;
+    let (path, directory) = tree
+        .lookup(identity)?
+        .ok_or_else(|| err("Conflict", "mounted partition disappeared from sysfs"))?;
+    require(
+        device(&directory)? == identity,
+        "Conflict",
+        "mounted partition device number changed",
+    )?;
+    require(
+        number(&directory, "partition")? == expected,
+        "PreconditionFailed",
+        "unexpected native partition number",
+    )?;
+    Ok((path, directory))
+}
+
+pub(super) fn native_backing_disk(state: &str, home: &str) -> Result<Value> {
+    let sample = |tree: &BlockTree| -> Result<(Value, [OwnedFd; 3])> {
+        let (state_path, state_directory) = native_partition(tree, state, 2)?;
+        let (home_path, home_directory) = native_partition(tree, home, 3)?;
+        let parent = state_path
+            .parent()
+            .filter(|parent| Some(*parent) == home_path.parent())
+            .ok_or_else(|| {
+                err(
+                    "PreconditionFailed",
+                    "native mounts belong to different disks",
+                )
+            })?;
+        let relative = parent
+            .strip_prefix(SYSFS)
+            .map_err(|_| err("HostFailure", "native disk is outside sysfs"))?;
+        let disk = openat2(&tree.root, relative, DIRECTORY, Mode::empty(), BELOW)
+            .map_err(io::Error::from)?;
+        let name = parent
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| err("HostFailure", "invalid native disk kernel name"))?;
+        let capacity = number(&disk, "size")?
+            .checked_mul(512)
+            .ok_or_else(|| err("HostFailure", "invalid native disk capacity"))?;
+        let observed = json!({
+            "status": "Observed",
+            "kernel_name": name,
+            "device": device(&disk)?,
+            "disk_sequence": disk_sequence(&disk)?,
+            "size_bytes": capacity,
+            "logical_block_bytes": number(&disk, "queue/logical_block_size")?,
+            "read_only": flag(&disk, "ro")?,
+            "state_partition": state,
+            "home_partition": home,
+        });
+        Ok((observed, [disk, state_directory, home_directory]))
+    };
+    let original = BlockTree::open()?;
+    let (first, descriptors) = sample(&original)?;
+    let current = BlockTree::open()?;
+    let (second, current_descriptors) = sample(&current)?;
+    require(
+        first == second && same_directory(&original.entries, &current.entries)?,
+        "Conflict",
+        "native backing disk changed during observation",
+    )?;
+    for (old, new) in descriptors.iter().zip(&current_descriptors) {
+        require(
+            same_directory(old, new)?,
+            "Conflict",
+            "native backing disk or partition was replaced",
+        )?;
+    }
+    Ok(first)
+}
+
 pub(super) struct Sample {
     pub(super) fence: Fence,
     pub(super) layout: Value,

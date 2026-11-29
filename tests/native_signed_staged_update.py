@@ -41,7 +41,7 @@ def verify_uki(work, disk, build, cert, other_cert):
         image.close()
 
 
-def boot_operator(console, operator, admin, build):
+def boot_operator(console, operator, admin, build, *, check_native_status=True):
     console.login("root", admin)
     entries = None
     if build.get("uefi_boot_entries"):
@@ -59,12 +59,13 @@ def boot_operator(console, operator, admin, build):
     assert console.run("cat /psios-source") == build["source_commit"]
     assert console.run("sha256sum /psios-deployment.json").split()[0] == build["deployment_manifest_sha256"]
     if build.get("secure_boot_enforcement_required"):
-        status = json.loads(console.run("psiosctl native-status"))
-        assert status["secure_boot_required"] is True and status["secure_boot_observation"] == "Enforced", status
-        if entries is not None:
-            assert status["uefi_boot_entries"] == entries, status
-        assert status["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id")
-        assert status["deployment_manifest_sha256"] == "sha256:" + build["deployment_manifest_sha256"]
+        if check_native_status:
+            status = json.loads(console.run("psiosctl native-status"))
+            assert status["secure_boot_required"] is True and status["secure_boot_observation"] == "Enforced", status
+            if entries is not None:
+                assert status["uefi_boot_entries"] == entries, status
+            assert status["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id")
+            assert status["deployment_manifest_sha256"] == "sha256:" + build["deployment_manifest_sha256"]
         assert console.run("stat -c '%u:%g:%a:%h' /run/psios-boot.json") == "0:0:444:1"
         console.run("test ! -w /run/psios-boot.json")
     return durable_fact(console)
@@ -125,7 +126,8 @@ def exercise(args, work):
     assert sha(old) == original_build["initial_image_sha256"], original_build
     token = secrets.token_hex(12)
     with secure_vm(work, old, vars_file=original_vars.name) as console:
-        baseline = boot_operator(console, operator, admin, original_build)
+        baseline = boot_operator(console, operator, admin, original_build,
+                                 check_native_status=not args.previous_without_native_status)
         console.run(f"printf '%s\\n' {shlex.quote(token)} > $HOME/signed-staged-update-fact; sync")
         shutdown(console, admin)
 
@@ -183,6 +185,8 @@ def main():
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
     parser.add_argument("--uefi-boot-entries", action="store_true",
                         help="verify the UEFI boot entry profile using a previous installer that supports it")
+    parser.add_argument("--previous-without-native-status", action="store_true",
+                        help="use firmware evidence for an original Core predating native-status")
     parser.add_argument("--expected-source-format", type=int)
     parser.add_argument("--expected-target-format", type=int)
     args = parser.parse_args()

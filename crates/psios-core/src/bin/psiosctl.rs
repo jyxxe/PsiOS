@@ -683,6 +683,13 @@ enum ClusterMemberCommand {
     Get {
         id: String,
     },
+    /// List visible membership records with an optional page position.
+    List {
+        #[arg(long)]
+        after_id: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
+        limit: Option<u32>,
+    },
     /// Withdraw the exact joining Member revision.
     Withdraw {
         #[arg(default_value = "-")]
@@ -1151,7 +1158,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 c.rebind_cluster_controller(&controller, &credential.reference)?
             }
         })?,
-        Cmd::ClusterMember { command } => serde_json::to_value(match command {
+        Cmd::ClusterMember { command } => match command {
             ClusterMemberCommand::Enroll {
                 controller,
                 confirmation,
@@ -1165,15 +1172,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     serde_json::from_value(input(&controller)?["reference"].clone())?;
                 let confirmation: ResourceRef =
                     serde_json::from_value(input(&confirmation)?["reference"].clone())?;
-                c.enroll_cluster_member(&controller, &confirmation)?
+                serde_json::to_value(c.enroll_cluster_member(&controller, &confirmation)?)?
             }
-            ClusterMemberCommand::Get { id } => c.cluster_member(&id)?,
+            ClusterMemberCommand::Get { id } => serde_json::to_value(c.cluster_member(&id)?)?,
+            ClusterMemberCommand::List { after_id, limit } => {
+                serde_json::to_value(c.cluster_members(after_id.as_deref(), limit)?)?
+            }
             ClusterMemberCommand::Withdraw { file } => {
                 let member: ResourceRef =
                     serde_json::from_value(input(&file)?["reference"].clone())?;
-                c.withdraw_cluster_member(&member)?
+                serde_json::to_value(c.withdraw_cluster_member(&member)?)?
             }
-        })?,
+        },
         Cmd::ClusterJoinChallenge { command } => match command {
             JoinChallengeCommand::Prepare {
                 file,

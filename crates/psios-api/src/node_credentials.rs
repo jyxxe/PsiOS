@@ -127,6 +127,12 @@ pub struct ClusterMember {
     pub left_at: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClusterMemberPage {
+    pub items: Vec<ClusterMember>,
+    pub next_after_id: Option<String>,
+}
+
 /// A cluster-scoped challenge signed by the local controller's bound Node credential.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +234,18 @@ impl Client {
     pub fn cluster_member(&self, id: &str) -> ApiResult<ClusterMember> {
         serde_json::from_value(self.call("Cluster.Member.Get", json!({"id":id}))?)
             .map_err(|_| invalid("invalid Cluster Member response"))
+    }
+
+    pub fn cluster_members(
+        &self,
+        after_id: Option<&str>,
+        limit: Option<u32>,
+    ) -> ApiResult<ClusterMemberPage> {
+        serde_json::from_value(self.call(
+            "Cluster.Member.List",
+            json!({"after_id":after_id,"limit":limit}),
+        )?)
+        .map_err(|_| invalid("invalid Cluster Member page"))
     }
 
     pub fn withdraw_cluster_member(&self, member: &ResourceRef) -> ApiResult<ClusterMember> {

@@ -83,6 +83,12 @@ class ClusterMemberEnrollment(unittest.TestCase):
         ctl.start()
         self.assertEqual(left, ctl.call(enroll, params))
         self.assertEqual(rejoined, ctl.cli(token, "cluster-member", "get", rejoined["reference"]["resource_id"]))
+        first = ctl.cli(token, "cluster-member", "list", "--limit", "1")
+        second = ctl.cli(token, "cluster-member", "list", "--limit", "1", "--after-id", first["next_after_id"])
+        self.assertIsNone(second["next_after_id"])
+        self.assertEqual([item["reference"]["resource_id"] for item in first["items"] + second["items"]],
+                         sorted([left["reference"]["resource_id"], rejoined["reference"]["resource_id"]]))
+        self.denied("Cluster.Member.List", {}, "PermissionDenied", agent["token"])
 
     def test_expired_and_previous_controller_receipts_cannot_create_members(self):
         ctl = self.controller

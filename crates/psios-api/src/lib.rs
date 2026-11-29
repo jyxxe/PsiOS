@@ -28,10 +28,11 @@ pub use mcp::{
 };
 pub use model::*;
 pub use node_credentials::{
-    ClusterController, ClusterControllerState, ClusterMember, ClusterMemberState,
-    NODE_JOIN_PROOF_DOMAIN, NodeCredential, NodeCredentialState, NodeJoinCancellation,
-    NodeJoinChallenge, NodeJoinChallengeInput, NodeJoinChallengeState, NodeJoinConfirmation,
-    NodeJoinProof, SignedClusterJoinOffer, SignedNodeJoinProof, valid_node_join_challenge,
+    ClusterController, ClusterControllerState, ClusterMember, ClusterMemberPage,
+    ClusterMemberState, NODE_JOIN_PROOF_DOMAIN, NodeCredential, NodeCredentialState,
+    NodeJoinCancellation, NodeJoinChallenge, NodeJoinChallengeInput, NodeJoinChallengeState,
+    NodeJoinConfirmation, NodeJoinProof, SignedClusterJoinOffer, SignedNodeJoinProof,
+    valid_node_join_challenge,
 };
 pub use project::*;
 pub use retention::*;

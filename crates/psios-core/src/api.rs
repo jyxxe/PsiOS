@@ -54,6 +54,7 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Cluster.Controller.RebindCredential" => crate::cluster::controller::rebind(db, actor, p),
         "Cluster.Member.Enroll" => crate::cluster::member::enroll(db, actor, p),
         "Cluster.Member.Get" => crate::cluster::member::get(db, actor, p),
+        "Cluster.Member.List" => crate::cluster::member::list(db, actor, p),
         "Cluster.Member.Withdraw" => crate::cluster::member::withdraw(db, actor, p),
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),

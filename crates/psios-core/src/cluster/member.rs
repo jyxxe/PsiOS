@@ -25,6 +25,13 @@ struct Withdraw {
     member: ResourceRef,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    after_id: Option<String>,
+    limit: Option<u32>,
+}
+
 fn valid_receipt_digest(value: &Value) -> bool {
     value
         .as_str()
@@ -125,6 +132,51 @@ pub(crate) fn get(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     policy::admin(actor)?;
     let request: crate::ById = decode(params)?;
     Ok(public(&member(db, &request.id)?))
+}
+
+pub(crate) fn list(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
+    policy::admin(actor)?;
+    let request: List = decode(params)?;
+    let limit = request.limit.unwrap_or(16);
+    require(
+        (1..=32).contains(&limit),
+        "InvalidArgument",
+        "Member page size must be 1–32",
+    )?;
+    if let Some(id) = &request.after_id {
+        crate::label(id)?;
+        require(
+            id.starts_with("cluster-member-"),
+            "InvalidArgument",
+            "invalid Member page position",
+        )?;
+    }
+    let cluster = controller::get(db, actor, &json!({}))?;
+    let cluster_id = cluster["cluster_id"]
+        .as_str()
+        .ok_or_else(|| crate::err("RecoveryRequired", "stored Cluster has no identifier"))?;
+    let mut statement = db.c.prepare(
+        "SELECT id FROM current WHERE kind=?1 AND body->>'cluster_id'=?2 AND id>?3 ORDER BY id LIMIT ?4",
+    )?;
+    let ids = statement
+        .query_map(
+            params![
+                KIND,
+                cluster_id,
+                request.after_id.as_deref().unwrap_or_default(),
+                limit + 1
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let page_len = limit as usize;
+    let items = ids
+        .iter()
+        .take(page_len)
+        .map(|id| member(db, id).map(|record| public(&record)))
+        .collect::<Result<Vec<_>>>()?;
+    let next = (ids.len() > page_len).then(|| &ids[page_len - 1]);
+    Ok(json!({"items":items,"next_after_id":next}))
 }
 
 pub(crate) fn withdraw(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {

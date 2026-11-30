@@ -1233,8 +1233,7 @@ def build(args):
             if args.trial_boot:
                 trial = prepare_trial_disk(work, disk, layout, core_config, boot_gpt)
         else:
-            layout = Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
-                            MIN_HOME_MIB if args.home_mib is None else args.home_mib)
+            layout = requested_layout(args)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
         base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
                                    network_profile=network_profile, tools=tools)
@@ -1263,13 +1262,35 @@ def build(args):
     print(json.dumps(receipt))
 
 
+def requested_layout(args):
+    return Layout(MIN_STATE_MIB if args.state_mib is None else args.state_mib,
+                  MIN_HOME_MIB if args.home_mib is None else args.home_mib)
+
+
+def layout_preview(state_mib=MIN_STATE_MIB, home_mib=MIN_HOME_MIB):
+    layout = Layout(state_mib, home_mib)
+    partitions = layout.partitions
+    names = ("efi", "state", "home")
+    return {
+        "total_mib": layout.image_mib,
+        "total_bytes": layout.disk_bytes,
+        "partitions": {
+            name: {"start_mib": start, "start_bytes": start * MIB,
+                   "size_mib": size, "size_bytes": size * MIB, "type": kind}
+            for name, (start, size, kind) in zip(names, partitions)
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--kernel-iso", required=True, type=Path)
-    parser.add_argument("--core-archive", required=True, type=Path)
-    parser.add_argument("--core-sha256", required=True, help="complete archive digest obtained after provenance verification")
-    mode = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("output", nargs="?", type=Path)
+    parser.add_argument("--preview-layout", action="store_true",
+                        help="print the new disk layout and exit without building anything")
+    parser.add_argument("--kernel-iso", type=Path)
+    parser.add_argument("--core-archive", type=Path)
+    parser.add_argument("--core-sha256", help="complete archive digest obtained after provenance verification")
+    mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--console-hash", type=Path, help="private file containing an operator SHA-512 crypt hash")
     mode.add_argument("--upgrade-from", type=Path, help="stopped native development disk to copy without changes")
     parser.add_argument("--previous-receipt", type=Path, help="trusted build receipt for the stopped disk")
@@ -1305,6 +1326,22 @@ def main():
     core_options.add_argument("--core-memory-mib", type=int, help="hard memory limit in MiB with swap disabled for Core")
     core_options.add_argument("--core-pids-max", type=int, help="hard task count limit for Core and its descendants")
     args = parser.parse_args()
+    if args.preview_layout:
+        if args.upgrade_from or args.previous_receipt or args.source_size_bytes:
+            parser.error("--preview-layout describes a new disk and cannot be combined with upgrade options")
+        layout = requested_layout(args)
+        print(json.dumps(layout_preview(layout.state_mib, layout.home_mib), indent=2))
+        return
+    if args.output is None:
+        parser.error("output is required unless --preview-layout is given")
+    if args.kernel_iso is None:
+        parser.error("--kernel-iso is required unless --preview-layout is given")
+    if args.core_archive is None:
+        parser.error("--core-archive is required unless --preview-layout is given")
+    if args.core_sha256 is None:
+        parser.error("--core-sha256 is required unless --preview-layout is given")
+    if args.console_hash is None and args.upgrade_from is None:
+        parser.error("one of --console-hash or --upgrade-from is required unless --preview-layout is given")
     if not re.fullmatch(r"[0-9a-f]{64}", args.core_sha256):
         parser.error("invalid Core archive SHA-256")
     if args.source_size_bytes is not None and not args.upgrade_from:

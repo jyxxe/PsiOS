@@ -27,6 +27,8 @@ WAIVED = {
         "needs pinned format-137 binaries that are not archived here",
     "PSIOS_ENTRY_RETIREMENT_PRIOR_BIN_DIR":
         "needs genuine format-112 binaries that are not archived here",
+    "PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR":
+        "needs pinned format-151 binaries that are not archived here",
 }
 
 

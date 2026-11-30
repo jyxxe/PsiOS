@@ -454,7 +454,7 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 ### 队列饱和时的结果对账
 
-`queue_limit` 计入仍占用资源的未知操作。普通准入占满时，`recovery_queue_limit` 为既有未知操作的核验任务预留位置，默认 2，可设为 0 至 16。`Node.Get.admission` 返回两类占用和上限。预留准入一次只接受同一未知 Operation 的一项核验任务，并固定原 Operation 修订。可用的核验包括备份、恢复卷、OCI 启停与重启以及受管 systemd 服务。核验沿用原有工具授权、根预算和调度状态。带输出依赖的任务使用普通准入。
+`queue_limit` 取 1 至 4096，并计入仍占用资源的未知操作。普通准入占满时，`recovery_queue_limit` 为既有未知操作的核验任务预留位置，默认 2，可设为 0 至 16。`Node.Get.admission` 返回两类占用和上限。预留准入一次只接受同一未知 Operation 的一项核验任务，并固定原 Operation 修订。可用的核验包括备份、恢复卷、OCI 启停与重启以及受管 systemd 服务。核验沿用原有工具授权、根预算和调度状态。带输出依赖的任务使用普通准入。
 
 核验任务结算或取消时释放预留。重启保留尚未结算的准入。如果目标已对账，待派发的核验任务会在领取前结束。最终对账继续使用 `Operation.Reconcile` 和核验证据。[满队列与恢复验收](../tests/test_recovery_admission.py)
 

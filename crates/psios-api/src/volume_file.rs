@@ -87,10 +87,15 @@ impl Client {
             let task_id = receipt["task_id"].as_str().ok_or_else(invalid)?;
             let task = self.wait(task_id, deadline.saturating_duration_since(Instant::now()))?;
             if task["lifecycle"] != "Succeeded" {
-                let code = task["conditions"][0]["type"]
+                let condition = &task["conditions"][0];
+                let code = condition["type"]
                     .as_str()
                     .unwrap_or("DependencyUnavailable");
-                return Err(ApiError::new(code, "volume file chunk did not complete").into());
+                let message = match condition["message"].as_str() {
+                    Some(detail) => format!("volume file read of {path:?} failed: {detail}"),
+                    None => "volume file chunk did not complete".to_owned(),
+                };
+                return Err(ApiError::new(code, message).into());
             }
             let [reference] = task["result"]["artifact_refs"]
                 .as_array()
@@ -106,7 +111,10 @@ impl Client {
             if chunk.total_bytes > max_bytes as u64 {
                 return Err(ApiError::new(
                     "QuotaExceeded",
-                    "volume file exceeds client byte limit",
+                    format!(
+                        "volume file {path:?} is {} bytes, over the requested {max_bytes}-byte limit",
+                        chunk.total_bytes
+                    ),
                 )
                 .into());
             }

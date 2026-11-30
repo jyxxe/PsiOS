@@ -81,23 +81,8 @@ def fit_image(work, image, source, target_size):
         raise ValueError("larger targets require whole 512-byte sectors and at most 2 TiB")
     layout = create.Layout(source["geometry_mib"]["state_mib"], source["geometry_mib"]["home_mib"])
     old = create.validate_layout(work, image, layout)
-    old_backup = (old["lastlba"] + 1) * SECTOR_BYTES
-    tail_bytes = original_size - old_backup
-    if not 2 * SECTOR_BYTES <= tail_bytes <= MIB:
-        raise ValueError("unsupported GPT backup area on the factory image")
     image.chmod(0o600)
-    with image.open("r+b") as disk:
-        disk.truncate(target_size)
-    relocate = ["sfdisk", "--quiet", "--no-reread", "--no-tell-kernel", "--relocate", "gpt-bak-std", image]
-    try:
-        create.boot_media.run(work, relocate)
-    except subprocess.SubprocessError as error:
-        raise ValueError("sfdisk could not relocate the verified GPT to the target capacity") from error
-    new_backup = target_size - tail_bytes
-    # libfdisk retains its old backup bytes. Clear only those outside the new table.
-    with image.open("r+b") as disk:
-        disk.seek(old_backup)
-        disk.write(bytes(min(original_size, new_backup) - old_backup))
+    new_backup = create.relocate_backup_gpt(work, image, old, original_size, target_size)
     ready = create.validate_layout(work, image, layout)
     if ((ready["lastlba"] + 1) * SECTOR_BYTES != new_backup or ready["firstlba"] != old["firstlba"]
             or gpt_identity(ready) != {field: source[field] for field in ("disk_uuid", "partitions")}):
@@ -120,7 +105,7 @@ def check_efi(work, image, expected):
             preexec_fn=create.file_limit(create.ESP[1] * MIB),
         )
     if create.sha256(loader) != expected:
-        raise ValueError("factory EFI application does not match the pinned receipt")
+        raise ValueError("EFI application does not match the pinned receipt")
     loader.unlink()
 
 
@@ -154,7 +139,7 @@ def directory_entries(work, partition, directory):
 
 def check_ext4(work, partition, expected_uuid, label):
     if uuid.UUID(expected_uuid).int == 0 or create.filesystem_state(partition, expected_uuid) != (1, False):
-        raise ValueError(f"factory {label} filesystem must be clean and match the pinned receipt")
+        raise ValueError(f"{label} filesystem must be clean and match the pinned receipt")
     create.boot_media.run(work, ["e2fsck", "-f", "-n", partition])
 
 
@@ -179,13 +164,12 @@ def check_state(work, state, receipt):
     create.validate_persisted_network(work, state, receipt)
     if "ssh_console" in receipt:
         create.validate_persisted_ssh(work, state)
+    if receipt.get("local_vt"):
+        create.validate_persisted_vt(work, state)
         ssh_state = directory_entries(work, state, "/etc/psios")
         if {"ssh_host_ed25519_key", ".ssh-host-key.pending"} & ssh_state.keys():
             raise ValueError("factory SSH console already has host key state")
-    if "core_limits" in receipt:
-        inittab = create.read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
-        if inittab.splitlines().count(create.LIMITED_SERVICE.encode()) != 1:
-            raise ValueError("factory Core service launcher does not apply the recorded resource limits")
+    create.validate_core_service(work, state, receipt, config)
     return create.sha256(work / "core.json")
 
 
@@ -253,7 +237,8 @@ def stage_image(work: Path, image: Path, receipt: Path, receipt_sha256: str,
             "core_configuration_sha256": config_sha256,
             "state_initialization": "Fresh",
         }
-        for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console"):
+        for name in ("secure_boot", "secure_boot_enforcement_required", "network_profile", "wired_driver",
+                     "core_limits", "ssh_console", "core_service_identity", "uefi_boot_entries", "usb_profile", "local_vt"):
             if name in manifest:
                 facts[name] = manifest[name]
         staged_image.chmod(0o400)

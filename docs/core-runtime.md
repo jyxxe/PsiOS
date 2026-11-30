@@ -12,6 +12,7 @@
 
 - `psiosctl node` 返回本机权威分配的 Node 身份、Linux boot ID、工作线程数、各阶段队列数量和调度模式。`node.inventory`、`node.processes` 和 `node.devices` 是独立授权的 Task 工具。进程列表支持 `after_pid` 和 `limit`。块设备来自 sysfs，结果和进程页都是调用时的观测。
 - `node.processes` 每项返回由 Node、boot ID、procfs 视图、PID 和 start ticks 组成的 `process_ref`。将这份引用原样用于 `node.process_inspect` 可取得该实例的状态、线程数、CPU ticks、虚拟内存和驻留页。需要单独授予 `node.process_inspect`，并将 `tool_targets` 限定到 Node。退出或不可见的进程返回 `NotFound`，身份或视图变化返回 `PreconditionFailed`。[本机进程验收](../tests/test_process_observation.py) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+- `node.kernel_modules` 需要独立授权，可分页查看当前 Linux 已加载模块的名称、内存大小、使用计数及关联模块。工件包含本次启动 ID 和内核版本。页游标绑定 Node、启动世代、当前授权及已观测列表。内核省略的使用信息返回 `null`，模块地址不进入结果。验收在原生 NVMe 来宾对照内核实际记录。[模块盘点验收](../tests/native_module_inventory.py)
 - 配置中的 `workers` 取 1 至 16，默认 4。工作线程共享事务权威，在数据库锁外等待宿主调用。调度器在有积压的主体之间轮转。同一卷、应用或服务上的冲突写入继续受持久占用保护。所有者用 `Node.Configure` 提交 Node 的 `expected_resource_version` 和 `scheduling`，取值为 `Cordoned` 或 `Enabled`。暂停领取期间可接受任务，在途工作可结算，超时及撤权仍会释放预留。
 - 状态和见证均提交后，守护进程会唤醒一个空闲 Task worker。领取成功也触发同一通知，让其他 worker 继续领取。`tick_ms` 保留为没有提交通知时处理时限的后备间隔。关闭时唤醒全部空闲线程。[派发与重启验收](../tests/test_task_wait.py)
 - `Task.History` 使用 `id` 和可选 `limit`。下一页带回 `through_version` 和服务器返回的 `next_after_version`（请求字段为 `after_version`），读取同一历史区间。每个修订包含当时的 `result_availability`。`Task.Archive` 使用任务 ID 和修订，将已结算的终态移出调度表，保留幂等回执、历史、Run 和结果。当前仍需为结果及审计历史预留磁盘空间。
@@ -35,11 +36,84 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 提交 `{"limit":16}` 可读取一页，范围为 1 至 32 行，条目编码总量最多 12 KiB。使用返回的 `next_cursor` 继续读取，最后一页返回 `null`。继续时重新核对设备、驱动、启动与挂载命名空间，以及 Node 和委托范围。任一条件变化时返回 `ResyncRequired`，可重新读取第一页。空参数仍返回完整的有界观测。[分页与持久结果验收](../tests/test_mcp_tasks.py)
 
+在 Task 或 MCP 请求中显式传入 `{"limit":16,"include_driver_module":true}`，可读取当前 PCI 驱动关联的 Linux 模块名。Core 核对 sysfs 中实际存在的驱动与模块对象。内核没有提供模块链接的条目省略 `driver_module`。模块名反映当前绑定关系，签名和 ABI 兼容性由宿主扩展的发布检查验证。分页时保留 `include_driver_module` 的取值，模块或驱动对象发生变化时重新读取第一页。普通 PCI 请求保留原有结果与游标契约。[原生 NVMe 模块关联验收](../tests/native_storage.py)
+
 ### USB 总线与端口观测
 
 `node.usb` 读取当前 Linux 节点的 USB 根集线器和物理设备。主体需要指定 Node 的 `node.usb`、`task.submit` 和 `task.read` 授权。结果给出总线、内核分配的设备地址、包含父级的端口位置、厂商和产品 ID、协议类别、协商速率以及内核授权状态。报告省略设备序列号和接口程序。
 
 空输入返回首个有界页面。每页最多 32 行和 12 KiB，整次观测最多 256 个设备。`next_cursor` 绑定具体启动、挂载命名空间、Node、主体及委托。Core 比较两次 sysfs 观测和内核对象身份。同端口换设备或其他观测变化后，旧游标返回 `ResyncRequired`，已结算的原制品仍可按原权限读取。Linux 设备控制和租用适用独立能力。[原生 USB 热插拔验收](../tests/native_usb_inventory.py)
+
+### 本机 OCI 运行条件
+
+向当前 Node 显式授予 `node.oci_runtime`、`task.submit` 和 `task.read`，使用空输入 `{}` 提交只读 Task。成功的观测制品记录本次 Linux 启动和采样时间。引擎可以提供本机适配器要求的 CPU、内存、swap、PID 和内置 seccomp 时，状态为 `Available`，并报告 cgroup 版本。连接或读取失败时返回 `Unavailable`。必需控制或 Core 的非 root 执行条件缺失时返回 `Unsupported`。制品省略引擎 ID、套接字路径和引擎的原始输出。应用实际启动时仍需按所选 Release 独立检查权限、限额与进程状态。
+
+本地清单模型支持通过 Skill 调用此工具，调用主体继续使用当前 Node 的显式授权。当前数据库格式登记此观测工具，升级后的现有委托继续使用原授权范围。[无引擎与权限验收](../tests/test_oci_runtime_observation.py) · [实际引擎验收](../tests/oci.py)
+### 节点签名凭据
+
+本机所有者可用 `Node.Credential.Rotate` 为同一 Node 生成独立 Ed25519 签名密钥。首次请求的 `expected_version` 为空。后续轮换或撤销使用 `Node.Credential.Get` 返回的精确资源版本。私钥在现有加密密钥库中保存，公钥和代次可交给预期验证方。
+
+`Node.Credential.Prove` 接收当前凭据完整引用、验证方标识及 32 字节十六进制挑战。签名覆盖返回的 `proof` 对象的规范 JSON，其中包含当前 Node ID 和固定签名域 `psios/node-join-proof/1`。验证方需固定当前公钥并比对自己签发的挑战、标识和节点。节点凭据用于本机签发，集群成员登记和远端挑战消费需要独立的入群协议。[真实签名与轮换验收](../tests/test_node_credentials.py)
+
+Rust SDK 可将响应解为 `NodeCredential` 和 `SignedNodeJoinProof`。验证时传入独立信任的当前凭据及本次签发的标识和挑战。SDK 核对凭据状态、精确资源引用和 Ed25519 签名。验证方管理挑战的单次消费。[SDK 验签](../crates/psios-api/src/node_credentials.rs)
+
+### 本地确认入群签名
+
+控制端的本机所有者通过受信渠道取得对方的完整 `NodeCredential` 后，可调用 `Cluster.JoinChallenge.Prepare`，传入 `credential` 和 1 至 120 秒的 `ttl_seconds`。响应包含要签名的 `credential` 引用、`audience`、`challenge` 和挑战自身的 `reference`。同一对端同时可有一项有效挑战，控制端最多保留 32 项有效挑战。挑战在同一 Linux 启动和 Core 状态实例内可跨进程重启恢复，过期后可重新签发。
+
+对端本机所有者用响应中的三个签名字段调用 `Node.Credential.Prove`。控制端通过 `Cluster.JoinChallenge.Confirm` 提交 `challenge` 引用及完整的 `signed` 响应。Core 核对固定凭据、验证方和挑战后原子记录确认凭据，重试同一请求可取回原结果。所有者可通过 `Cluster.JoinChallenge.Get` 查询待处理、过期或已消费状态。此流程记录指定公钥的持有证明。成员登记、共享资源授权和跨节点传输仍需独立实现。[两台独立节点的签名、重启及单次确认验收](../tests/test_cluster_join_challenges.py)
+
+本机 CLI 支持直接交换 JSON。对端用 `psiosctl node-credential rotate` 首次签发凭据，用 `psiosctl node-credential get` 检查现有凭据。控制端通过受信渠道取得 `peer.json` 后，运行 `psiosctl cluster-join-challenge prepare peer.json > challenge.json`。对端运行 `psiosctl node-credential prove challenge.json > proof.json`。控制端运行 `psiosctl cluster-join-challenge confirm --challenge challenge.json --proof proof.json` 保存确认结果。准备命令默认签发 60 秒的挑战，可用 `--ttl-seconds` 调整。
+
+控制端可用原挑战引用调用 `Cluster.JoinChallenge.Cancel`，或运行 `psiosctl cluster-join-challenge cancel challenge.json`。确认和取消在同一个权威事务中裁决。取消后已生成的签名也会被拒绝，所有者可为该节点签发新挑战。原引用的取消重试返回已保存的取消回执。[取消及并发裁决验收](../tests/test_cluster_join_challenges.py)
+
+停机执行 `psiosd verify --scratch-dir PATH` 可检查节点签名凭据的身份绑定及密钥库状态。对于有效凭据，离线检查会从解封后的密钥材料核对现有公钥。发现记录、身份或密钥材料不一致时返回 `RecoveryRequired`。[密钥库故障注入验收](../tests/test_node_credentials.py)
+
+Rust SDK 的 `Client` 提供相同的凭据与挑战操作。对端可使用返回的 `NodeJoinChallenge::signing_request` 生成签名。控制端通过明确的 `NodeJoinChallengeState` 和原挑战引用判断确认或取消结果。[SDK 接口](../crates/psios-api/src/node_credentials.rs)
+
+本机所有者可调用 `Cluster.Controller.Initialize`，以当前有效节点凭据的完整 `credential` 引用登记单控制器。每个本机权威只有一个控制器。 `Cluster.Controller.Get` 返回稳定的 `cluster_id` 和当前绑定。使用 `Cluster.JoinChallenge.Prepare` 时附上控制器的完整 `controller` 引用，Core 将此集群 ID 用作验证方标识，并在确认前重新核对凭据和控制器修订。
+
+轮换或撤销本机签名凭据后，控制器报告 `RebindRequired`。用 `Cluster.Controller.RebindCredential` 提交原控制器引用与新凭据引用，可恢复签发并保留集群 ID。旧绑定下的待处理挑战可取消。控制器状态用于本机挑战验证，成员登记、对端控制器认证和网络传输待开发。[控制器轮换与旧挑战验收](../tests/test_cluster_controller.py)
+
+用 `psiosctl cluster-controller initialize local-key.json > controller.json` 登记控制器，再用 `psiosctl cluster-join-challenge prepare peer.json --controller controller.json` 签发集群范围的挑战。轮换后用 `psiosctl cluster-controller rebind --controller controller.json --credential local-key.json` 获得新绑定，后续挑战使用其响应。
+
+控制端所有者可把待处理挑战的完整引用交给 `Cluster.JoinChallenge.Attest`，取得含 `challenge` 和 `controller_proof` 的签名邀请。对端通过受信渠道取得集群绑定和控制器公钥后，调用 `Node.Credential.ProveForCluster`，传入 `offer`、`cluster` 和 `controller`。Core 先验证控制器签名覆盖的集群、挑战、期限和对端凭据，再用本机当前密钥签名。控制端继续核对实际期限并对确认裁决。[双向签名验收](../tests/test_cluster_join_offers.py)
+
+在本机 CLI 中，控制端运行 `psiosctl cluster-join-challenge attest challenge.json > offer.json`。对端使用独立取得的控制器绑定与公钥，运行 `psiosctl node-credential prove-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > proof.json`。控制端用 `psiosctl cluster-join-challenge confirm-offer --offer offer.json --proof proof.json` 验证双方签名并记录回执。对端签名绑定完整邀请和控制器原签名。回执包含 `offer_digest`，重试需提供相同邀请和证明。
+
+支持完整记录的确认可由所有者运行 `psiosctl cluster-join-challenge evidence confirmed.json` 导出。Core 核对记录中的双方签名和回执摘要。导出包含原集群绑定、双方公钥、邀请及签名，轮换后仍可读取。Rust SDK 可与独立取得的历史绑定和公钥进行核对。早期仅保存摘要的回执仍能按原引用读取。
+
+`psiosd verify --scratch-dir PATH` 也检查保留的签名邀请和成员链接。验证会从权威账本读回原控制器和密钥修订，核对双方签名，并确认成员仍指向原确认结果。控制器密钥轮换后仍可检查历史记录。历史链接或签名损坏时返回 `RecoveryRequired`。
+
+控制端可在原挑战期限内运行 `psiosctl cluster-member enroll --controller controller.json --confirmation confirmed.json`，为包含 `offer_digest` 的确认回执登记 `Joining` 成员。每份回执只能登记一次，同一节点只能有一项待加入的成员记录，控制器最多有 128 项待加入记录。可用 `psiosctl cluster-member get ID` 查询，或用 `psiosctl cluster-member withdraw member.json` 将精确修订转为 `Left`。退出后重新加入需要新回执。所有者可用 `psiosctl cluster-member list --limit 16` 按 ID 分页读取当前记录，并用 `--after-id` 传回 `next_after_id`。能力协商、`Ready` 准入、租约和共享资源授权仍待实现。[成员登记与重启验收](../tests/test_cluster_member_enrollment.py)
+
+对端可运行 `psiosctl node-credential profile-from-cluster offer.json --cluster controller.json --controller-key controller-key.json > profile.json`。报告覆盖实际 API 与 Core 版本、集群协议、平台、体系结构和 Linux 启动 ID。控制端以同一邀请完成双向签名确认后，可在原挑战期限内运行 `psiosctl cluster-member record-compatibility --member member.json --controller controller.json --confirmation confirmed.json --profile profile.json`。Core 核对双方签名、成员绑定和回执次序。当前检查要求同 API 版本、同集群协议、Linux 和同体系结构，记录 `Compatible` 或 `Incompatible`。成员继续处于 `Joining`，等待资源与健康准入。[签名兼容性验收](../tests/test_cluster_node_profile.py)
+
+较新的 Worker 报告同时签署本次启动对应的 Node 修订、工作准入修订、调度模式、排空状态和普通队列是否有空余。它复用现有 Node 调度与准入记录，排空原因继续保留在 Worker 本地。新控制端仍可验证没有这项内容的早期签名报告。滚动升级时先更新控制端，再更新需要提交该观测的 Worker。队列容量是签署时的观测，后续资源准入需由 Worker 依据当前授权和容量执行。[真实排空与队列验收](../tests/test_cluster_node_profile.py)
+
+所有者可用 `psiosctl cluster-member compatibility-evidence member.json` 导出当前成员修订所记录的 Worker 签名和关联入群证据。Core 在导出前核对签名和摘要。两个节点轮换凭据或成员退出后，保存的观测仍可核验。Rust SDK 支持用独立取得的成员记录、集群绑定和历史公钥核对证据。早期观测保留原摘要，请求导出缺失的签名时返回 `UnsupportedCapability`。[签名保留与恢复验收](../tests/test_cluster_node_profile.py)
+
+离线 `psiosd verify` 可核对已保留的兼容性签名。它读取原始控制端与公钥版本、成员接受报告前的修订和已确认回执的账本序号。旧记录只有摘要时，原有成员与入群证据检查仍继续执行。离线核验沿用格式 161。[历史签名和回执故障验收](../tests/test_cluster_node_profile.py)
+
+### 已安装的系统 Flatpak 应用
+
+`node.flatpak_apps` 使用本机 Flatpak 后端读取已部署的系统应用。向当前 Node 显式授予 `node.flatpak_apps`、`task.submit` 和 `task.read` 后，可用 `{}` 提交任务。条目包含完整应用引用、活动提交摘要及可用的来源名称。Core 以固定参数运行系统 Flatpak，比较两次有界观测。后端缺失或返回无效观测时，任务报告 `DependencyUnavailable`。
+
+每页最多 32 条且条目总量不超过 12 KiB，整次观测最多 256 个应用。设置 `limit` 控制页长，续页原样传入 `next_cursor`。安装内容、启动、挂载命名空间或委托范围发生变化时，旧游标返回 `ResyncRequired`。历史页继续按原任务的制品权限读取。当前范围是默认系统安装的只读应用诊断。[真实部署验收](../tests/test_flatpak_inventory.py)
+
+读取指定部署的权限配置需为当前 Node 显式授予 `node.flatpak_context`、`task.submit` 和 `task.read`。使用清单的完整 `reference` 和 `commit` 作为输入的 `reference` 和 `expected_commit`。结果投影 Flatpak 报告的 `Context`、`Session Bus Policy` 和 `System Bus Policy`，字段值保留 GKeyFile 表示。Core 核对部署提交，并比较两次权限读取。系统覆盖变更可在同一部署提交下形成新的观测。桌面 Portal 租用由实际桌面后端管理。[真实系统覆盖验收](../tests/test_flatpak_inventory.py)
+
+本机 `psios-mcp --tool node.flatpak_apps` 可在两版 STDIO 协议中使用同一 Node 委托访问应用清单。调用返回原生 Task ID 和已结算的页面，分页与撤销行为沿用 System API。配置该工具的 Agent 仍需获得上述 Node 授权。[MCP 真实部署验收](../tests/test_flatpak_inventory.py)
+
+通过 `psios-mcp --flatpak-context "$APP_REF@$COMMIT"` 可为 Agent 配置一项固定的部署权限观测。工具调用无参数，部署更新后需重新配置完整提交。现代 MCP 的持久句柄绑定同一应用和提交，也核对当前 Node 委托。[固定部署与恢复验收](../tests/test_flatpak_inventory.py)
+
+`node.flatpak_runtime` 为固定系统应用部署读取已安装的主运行时。给当前 Node 单独授予 `node.flatpak_runtime`、`task.submit` 和 `task.read`，传入应用完整 `reference` 及 `expected_commit`。结果含应用和运行时的完整部署引用与提交。Core 在同一挂载命名空间内复核两个提交。若运行时缺失，则任务以 `DependencyUnavailable` 结束。应用权限检查可另行调用。[真实部署与运行时缺失验收](../tests/test_flatpak_inventory.py)
+
+MCP 可用 `psios-mcp --flatpak-runtime "$APP_REF@$COMMIT"` 为 Agent 固定这项观测。两个 STDIO 版本都使用同一个 Node 授权，工具参数为空。现代 Tasks 的持久句柄绑定应用版本和当前委托，换用另一个应用或提交时拒绝访问旧结果。[MCP 绑定与回执恢复验收](../tests/test_flatpak_inventory.py)
+
+传统命令行可运行 `psiosctl flatpak-runtime APP_REF COMMIT --delegation DELEGATION_ID`。输出含原生 Task ID、不可变制品引用及已核对的运行时报告。需要恢复同一查询时，可再次提供同一个 `--key`。Rust SDK 提供 `Client::observe_flatpak_runtime` 和同一类型的报告，交付结果前复核当前 Node 委托。[实际命令和恢复验收](../tests/test_flatpak_inventory.py)
+
+Shell 启动时可同时配置 `--flatpak-delegation` 和 `--flatpak-runtime-delegation`。在节点的已安装应用列表中选择「查看已安装运行时」，即可读取所列应用提交对应的运行时引用与提交。Shell 在交付制品前复核当前委托。关闭、最小化或切换列表页会清除详情。静态权限使用独立委托。[真实部署与 Chromium 验收](../tests/test_shell.py)
 
 ### 块设备代次与布局核对
 
@@ -53,7 +127,7 @@ Core 核对本机 sysfs，并比较两次采样中的内核设备目录、设备
 
 格式 103 按 Linux 启动和原附件登记设备。支持不可移除的非堆叠直连整盘，以及可通过只读设备描述符核验文件身份的只读 loop。对登记设备显式授予 `device.block_layout` 后，可用 `BlockDevice.Get` 读取最近观测及 `on_current_boot`，也可提交带设备 ID 和当前修订的 `device.block_layout` 获取新的观测。几何变化推进原设备修订。确认缺席、设备替换或原启动结束时，结果保留原身份以及对应状态。替换附件经所有者重新登记并取得独立授权后可观测。设备状态变化随资源版本发布。[loop 复用与恢复验收](../tests/test_block_layout.py)
 
-在本机 Core 配置中设置 `"block_device_reconcile_ms": 1000` 可开启已登记设备的后台复查。省略或设为 `null` 时关闭。取值 250 至 60000 毫秒，格式 111 起每批从活动索引按首次登记顺序选取最多八台 `Present` 或 `Absent` 的设备。每轮固定扫描终点，轮内新增登记在下一轮检查。只有已核实的生命周期或布局摘要变化才产生新修订，所有者可在 `Event.Poll` 或 `Resource.Watch` 中观察。sysfs 被遮蔽、读取失败或采样中遇到身份变化时，保留上次状态并等待下一轮复查。事件记录实际提交的采样变化，采样间的短暂状态可能未被观察到。[后台复查、重启和 sysfs 遮蔽验收](../tests/test_block_layout.py)
+在本机 Core 配置中设置 `"block_device_reconcile_ms": 1000` 可开启已登记设备的后台复查。省略或设为 `null` 时关闭。取值 250 至 60000 毫秒，格式 111 起每批从活动索引按首次登记顺序选取最多八台 `Present` 或 `Absent` 的设备。能接收 Linux 块设备事件时，Core 可提前开始实际 sysfs 复查，每批至少间隔 250 毫秒。内核提示不可用时按配置间隔复查。每轮固定扫描终点，轮内新增登记在下一轮检查。只有已核实的生命周期或布局摘要变化才产生新修订，所有者可在 `Event.Poll` 或 `Resource.Watch` 中观察。sysfs 被遮蔽、读取失败或采样中遇到身份变化时，保留上次状态并等待下一轮复查。事件记录实际提交的采样变化，采样间的短暂状态可能未被观察到。[后台复查、重启和 sysfs 遮蔽验收](../tests/test_block_layout.py) · [原生热拔插唤醒验收](../tests/native_block_hotplug_wake.py)
 
 本机所有者可用 `psiosctl block-device-retire DEVICE --revision REVISION` 或 `BlockDevice.Retire` 退役一条精确的活动登记。Core 保存终态 `Retired`、原设备身份和上次观测修订，既有读取权限可继续查询保留状态。退役只更新 Core 权威，设备本身仍由 Linux 管理。同一附件的登记 ID 永久保留，重新插入且通过独立身份核验的附件需要重新登记和授权。[退役、事件和附件复用验收](../tests/test_block_layout.py)
 
@@ -109,7 +183,7 @@ ctl wait "$task" | jq '{reference:.result.artifact_refs[0]}' | ctl call Artifact
 
 `node.resolver` 通过只读 Task 观测 Core 挂载命名空间中可见的 `/etc/resolv.conf`。向目标 Node 显式授予 `node.resolver`、`task.submit` 和 `task.read` 后提交 `{}`。结果按文件顺序保留所配置的 IPv4 和 IPv6 nameserver，并记录 IPv6 区标识、无效地址数量、boot ID 及挂载和网络命名空间。文件可由本机网络服务通过标准符号链接提供。
 
-`Capability.CheckLocalReadTool` 接受 `delegation_id` 和工具名 `tool`，返回当前主体在既有委托下的 `allowed`。它核对任务权限、工具登记及实际资源作用域，无需提交任务或消耗执行预算。Shell 用这个查询在交付 DNS 观测前复核委托。
+`Capability.CheckLocalReadTool` 接受 `delegation_id` 和工具名 `tool`，返回当前主体在既有委托下的 `allowed`。它核对任务权限、工具登记及实际资源作用域，无需提交任务或消耗执行预算。Shell 用这个查询在交付 DNS 观测前复核委托。卷文件下载用 `volume_file` 代替 `tool`，传入原卷修订和符合 `volume.read_chunk` 的输入。Core 复核该委托能否读取指定卷，查询期间没有文件读取或任务提交。
 
 此能力报告配置文件的 nameserver 项，实际 DNS 可达性由独立的网络探针观测。Core 读取至多 64 KiB 的普通文件和 32 个有效地址。组或其他用户可写的文件、读取期间的替换及超限都会使 Task 失败。已发布的结果随 Task 保存，配置更新后提交新任务可读取当前值。[真实挂载与格式升级验收](../tests/network_resolver.py)
 
@@ -278,7 +352,7 @@ ctl volume-read --volume "$VOLUME_ID" --revision "$VOLUME_REVISION" \
 
 若 Docker 已返回创建的完整容器 ID，但首次启动前发现配置偏离批准范围，Core 会重新核对同一引擎、容器和未启动状态。仅对确切原容器执行一次不带强制或删卷参数的删除，随后核对同一引擎上的容器与应用实例均已消失。确认后，原任务以已知失败结算并释放占用。引擎不可达、删除回执丢失或无法确认对象时，原任务保留未知结果及应用和卷占用。[真实 Docker 创建与删除回执验收](../tests/oci_unstarted.py)
 
-使用本机 cgroup v2 时，针对运行中的容器，Core 还会核对宿主 PID 所属的 Docker cgroup，从内核读取 CPU 配额与 burst、内存、swap 和进程数限额。`effective_limits.source` 为 `LinuxCgroupV2` 时，观测附带实际限额及 cgroup inode。旧 cgroup v1 配置沿用引擎检查，观测来源为 `DockerCgroupV1`。[Linux cgroup v2 控制项](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+OCI 启动要求 Linux Docker 引擎启用内置 seccomp 策略。创建前和请求启动前均检查引擎设置。使用本机 cgroup v2 时，Core 固定运行进程的 PID 与 cgroup 身份，从内核读取 CPU 配额与 burst、内存、swap 和进程数限额，同时确认进程使用 seccomp filter 模式、`no_new_privs` 已启用且五组 capabilities 为空。`effective_limits.source` 为 `LinuxCgroupV2` 时，观测附带实际限额、cgroup inode 和 `process_isolation`。只有包含这些新观测的制品才能结算 cgroup v2 上待核实的启动或重启。cgroup v1 沿用引擎配置检查，观测来源为 `DockerCgroupV1`。[Linux cgroup v2 控制项](https://docs.kernel.org/admin-guide/cgroup-v2.html) · [Linux proc 状态](https://docs.kernel.org/filesystems/proc.html)
 
 已提交启动检查点但丢失启动回执时，先运行新的 `application.health`，再向 `Operation.Reconcile` 提交该 ArtifactRef。同一引擎须确认原容器仍在运行，镜像、隔离配置和限额观测符合获准范围，Core 才会登记运行实例、挂载卷并结算原任务。在此边界上，容器从未启动、已经退出、配置或读出的限额不符或引擎不可达时，原操作继续保留占用。旧版生成的观测须用新检查刷新后再提交对账。[真实 Docker 对账验收](../tests/oci_recovery.py)
 
@@ -319,6 +393,10 @@ Core 通过已打开的目录和文件描述符流式校验私有普通文件。
 若实际改名后丢失回执，原 Operation 保留卷。给恢复主体授予限定于该 Operation 的 `volume.inspect_rename`，可独立检查实际目录、inode 和文件摘要。将新核验制品交给 `Operation.Reconcile`，Core 在原 Operation 上确认改名或确认仍处于原位置，再释放卷。普通队列饱和时，核验可使用恢复准入。[原子改名与回执丢失验收](../tests/test_volume_file_rename.py) · [格式 49 观测复用](../tests/volume_file_rename_upgrade.py)
 
 ### 重启正在运行的 OCI 实例
+
+安装或暂存 OCI Release 时，可以用 `run_max_bytes` 给 `/run` 分配独立的临时空间。此字段以字节表示，需至少 4096 字节并与宿主页大小对齐。`ephemeral_max_bytes` 继续限制 `/tmp`。两个容量按内核页计量，合计最多 64 MiB。`/run` 属于应用的 Linux UID 和 GID，权限为 0700，挂载启用 `nodev`、`nosuid` 和 `noexec`。容器停止后丢弃目录内容。
+
+资源规格和制品安装预览记录该限额。Docker 启动参数与后续启动、重启和核验的预期配置从同一份 Release 读取。回退到原 Release 时沿用原来的临时空间。数据库格式 152 保留既有 Release，并要求支持此字段的 Core 处理之后的部署。[实测 OCI 安装与回退](../tests/oci.py)
 
 配置 `oci_effective_volume_observation: true` 可为带卷的 OCI 启动、重启与检查启用 Linux 实际挂载核验。此配置默认关闭。启用需要本机 cgroup v2 和服务 UID 对容器进程的 `/proc` 观测权限。Core 在启动后固定进程身份，对照卷已登记的设备与 inode，核实独立挂载命名空间中的 `/data` 具有批准的访问模式、采用私有传播且没有嵌套挂载。运行实例的 `mount_observation` 保存卷引用、挂载 ID、启动标识和采样时间。
 
@@ -797,6 +875,12 @@ Core 在真正派发时重查项目成员、授权和工作项修订。在同一
 
 本机消息线程以会话中一条可见的顶层消息 ID 标识。通过 `Message.Prepare` 的 `thread_id` 发送同线程消息。可同时给出 `reply_to_message_id`，指向线程根或同一线程中的可见消息。`Message.List` 加 `thread_id` 按原会话顺序返回根消息及该线程的回复。普通会话历史照常包含这些消息，读者无权访问线程根时会省略线程 ID。线程分页游标绑定主体与成员实例，仅能用于同一线程分页。普通会话的已读位置仍由其完整历史游标确认。旧消息及原回复关系沿用旧有可见范围。[线程与成员验收](../tests/test_chat_rooms.py)
 
+`Message.List` 支持 `contains` 字面子串查询，最长 256 个 UTF-8 字节，区分大小写。可和 `thread_id` 一起使用，结果按原会话顺序返回。搜索游标还绑定原有查询词，只能用于继续相同范围的搜索。搜索不会推进已读位置。[搜索权限与分页验收](../tests/test_chat_rooms.py)
+
+本机会话导出要求同一主体持有当前会话的 `chat.read` 和显式 `chat.export` 授权。用 `Grant.Issue` 为 `chat.export` 设置会话 ID 作为 `tool_targets`，再执行 `psiosctl conversation-export CONVERSATION_ID --delegation DELEGATION_ID --output PATH`。CLI 完成全部分页后，将正文和消息元数据以权限为 0600 的 JSON 文件发布至新路径。
+
+`Conversation.Export` 和 Rust SDK 的 `Client::conversation_export_page` 使用 `id`、`delegation_id` 和可选 `limit`。每次读取最多 32 条。首个请求固定该成员可见历史的上限，继续时原样传递 `next_cursor`。Core 在每页核对成员、授权和范围，因此撤权会阻止后续分页。权限代次变动时需从首个请求重新读取。首个请求之后的新消息留待重新导出。导出游标与会话已读位置各自管理。当前范围是单节点持久日志中的纯文本消息。[授权、重启和文件发布验收](../tests/test_chat_rooms.py)
+
 房间席位计入活跃成员和未到期的待接受邀请。重开归档房间时在同一事务内为节点和现有成员重新核对名额。保留正文仍受会话和节点配额约束，新增记录受权威存储余量约束。群聊当前提供本机持久文本、明确邀请和拉取，后续接入线程、订阅投递、附件与 Agent 唤醒。[群聊权限、并发与恢复](../tests/test_chat_rooms.py) · [格式 19 原地升级](../tests/rooms_upgrade.py)
 
 ## 通过 MCP STDIO 调用本机只读工具
@@ -818,6 +902,8 @@ psios-mcp --socket /run/psios/api.sock --service-uid PSIOS_UID \
 使用 `--tool node.pci` 可在两种 MCP 协议中读取当前 Node 的 PCI 设备页。部署者须指定该 Node 的委托。MCP 空参数返回有界的第一页，`limit` 和 `next_cursor` 沿用 `node.pci` 的系统接口。现代持久句柄可重连读取原页。撤销委托后停止列出工具，并拒绝读取该委托下的 MCP 句柄。[授权、分页及进程恢复验收](../tests/test_mcp_tasks.py)
 
 用 `--tool node.usb` 可在两种 MCP 协议中以同一 Node 委托读取 USB 设备页。使用返回的 `next_cursor` 继续读取。换设备后需从首页重新枚举，已完成的现代 Tasks 句柄可以重新读取原制品。[真实 USB 热插拔与 MCP 验收](../tests/native_usb_inventory.py)
+
+部署者可用 `--tool node.kernel_modules` 在两种本机 STDIO MCP 协议中显式启用模块盘点。Agent 委托须明确限定到当前 Node，分页和模块字段沿用同一原生 Task 工具。现代客户端可在新适配器进程中读取原 Task 句柄。[原生 MCP 模块验收](../tests/native_module_inventory.py)
 
 调用使用正常的 `Task.Prepare`、`Task.Submit`、任务等候和 `Artifact.Read`，并在返回结果前重新核对指定授权。成功结果包含本地 Task ID 和受权结果。提交回执丢失时，SDK 用原始提交键查找已接受的 Task 或核对是否可重试。连接关闭或客户端取消通知不改变已经提交的只读 Task。它可在授权与 30 秒 Task 截止时间内继续，由 Core 保存结果。本地所有者可按原 Task 修订调用 `Task.Cancel`。适配器对结果等待 10 秒，Core Unix 套接字无法立即连接时返回传输错误，连接建立后沿用 SDK 的读写超时。每个 STDIO 连接串行处理，限制单帧 64 KiB，并按秒限制该连接的工具调用次数。
 

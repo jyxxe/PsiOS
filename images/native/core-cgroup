@@ -60,6 +60,8 @@ case "${1-}" in
         verify_limits
         ;;
     serve)
+        . /psios-enroll
+        core_service_identity
         trap 'printf "PsiOS Core supervisor stopped; retrying\n" >/dev/console; sleep 2' EXIT
         trap 'trap - EXIT; exit 0' TERM INT
         # Fence surviving descendants from the previous daemon before respawn.
@@ -76,7 +78,7 @@ case "${1-}" in
             printf '0\n' > "$group/cgroup.procs"
             IFS= read -r membership < /proc/self/cgroup
             [ "$membership" = 0::/psios-core ] || exit 1
-            exec /bin/su -s /bin/sh psios -c 'exec /bin/psiosd serve'
+            exec /bin/su -s /bin/sh "$core_user" -c 'exec /bin/psiosd serve'
         ) &
         if wait "$!"; then
             exit 0

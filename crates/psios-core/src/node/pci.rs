@@ -1,7 +1,7 @@
 //! Bounded, read-only observation of PCI enumeration and driver binding.
 use super::sysfs::{BELOW, DIRECTORY, attribute, inventory_page, is_sysfs};
 use crate::{Result, err, host::Work, linux_clock, now, require};
-use psios_api::{DeviceInventoryQuery, MAX_PCI_INVENTORY_ROWS, sha256};
+use psios_api::{MAX_PCI_INVENTORY_ROWS, PciInventoryQuery, sha256};
 use rustix::{
     fd::OwnedFd,
     fs::{Dir, FileType, Mode, OFlags, fstat, open, openat2, readlinkat},
@@ -66,7 +66,7 @@ fn identifier(dir: &OwnedFd, name: &str, digits: usize) -> Result<String> {
     Ok(value)
 }
 
-fn bound_driver(dir: &OwnedFd) -> Result<Option<String>> {
+fn bound_driver(dir: &OwnedFd, device_path: &Path, check_target: bool) -> Result<Option<String>> {
     let link = match readlinkat(dir, "driver", Vec::new()) {
         Ok(link) => link,
         Err(Errno::NOENT) => return Ok(None),
@@ -82,10 +82,25 @@ fn bound_driver(dir: &OwnedFd) -> Result<Option<String>> {
                 .parent()
                 .is_some_and(|base| base.ends_with("bus/pci/drivers"))
     });
-    Ok(Some(
-        name.ok_or_else(|| err("HostFailure", "invalid PCI driver link"))?
-            .to_owned(),
-    ))
+    let name = name.ok_or_else(|| err("HostFailure", "invalid PCI driver link"))?;
+    if check_target {
+        let mut target = path.components();
+        require(
+            device_path
+                .components()
+                .all(|_| target.next() == Some(Component::ParentDir))
+                && target.as_path() == Path::new("bus/pci/drivers").join(name),
+            "HostFailure",
+            "PCI driver link is outside the kernel driver registry",
+        )?;
+    }
+    Ok(Some(name.to_owned()))
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct DriverIdentity {
+    driver: (u64, u64),
+    module: Option<(u64, u64)>,
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -99,8 +114,12 @@ struct Device {
     class_code: String,
     revision: String,
     driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    driver_module: Option<String>,
     #[serde(skip)]
     sysfs_identity: (u64, u64),
+    #[serde(skip)]
+    driver_identity: Option<DriverIdentity>,
 }
 
 struct Tree {
@@ -123,7 +142,54 @@ impl Tree {
         Ok(Self { root, entries })
     }
 
-    fn device(&self, address: &str) -> Result<Device> {
+    fn driver_module(&self, name: &str) -> Result<(Option<String>, DriverIdentity)> {
+        let driver = openat2(
+            &self.root,
+            Path::new("bus/pci/drivers").join(name),
+            DIRECTORY,
+            Mode::empty(),
+            BELOW,
+        )
+        .map_err(io::Error::from)
+        .map_err(absence_during_scan)?;
+        let driver_stat = fstat(&driver).map_err(io::Error::from)?;
+        let mut identity = DriverIdentity {
+            driver: (driver_stat.st_dev, driver_stat.st_ino),
+            module: None,
+        };
+        let link = match readlinkat(&driver, "module", Vec::new()) {
+            Ok(link) => link,
+            Err(Errno::NOENT) => return Ok((None, identity)),
+            Err(error) => return Err(io::Error::from(error).into()),
+        };
+        let module = Path::new(OsStr::from_bytes(link.as_bytes()))
+            .strip_prefix("../../../../module")
+            .ok()
+            .filter(|path| path.parent() == Some(Path::new("")))
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .filter(|name| {
+                (1..=63).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            .ok_or_else(|| err("HostFailure", "invalid PCI driver module link"))?;
+        let dir = openat2(
+            &self.root,
+            Path::new("module").join(module),
+            DIRECTORY,
+            Mode::empty(),
+            BELOW,
+        )
+        .map_err(io::Error::from)
+        .map_err(absence_during_scan)?;
+        let stat = fstat(&dir).map_err(io::Error::from)?;
+        identity.module = Some((stat.st_dev, stat.st_ino));
+        Ok((Some(module.to_owned()), identity))
+    }
+
+    fn device(&self, address: &str, include_driver_module: bool) -> Result<Device> {
         let link = readlinkat(&self.entries, address, Vec::new())
             .map_err(io::Error::from)
             .map_err(absence_during_scan)?;
@@ -149,6 +215,14 @@ impl Tree {
             .and_then(OsStr::to_str)
             .filter(|name| pci_address(name))
             .map(str::to_owned);
+        let driver = bound_driver(&dir, path, include_driver_module)?;
+        let (driver_module, driver_identity) = match driver.as_deref() {
+            Some(name) if include_driver_module => {
+                let (module, identity) = self.driver_module(name)?;
+                (module, Some(identity))
+            }
+            _ => (None, None),
+        };
         Ok(Device {
             address: address.to_owned(),
             parent_address,
@@ -158,12 +232,14 @@ impl Tree {
             subsystem_device_id: identifier(&dir, "subsystem_device", 4)?,
             class_code: identifier(&dir, "class", 6)?,
             revision: identifier(&dir, "revision", 2)?,
-            driver: bound_driver(&dir)?,
+            driver,
+            driver_module,
             sysfs_identity: (identity.st_dev, identity.st_ino),
+            driver_identity,
         })
     }
 
-    fn scan(&self) -> Result<Vec<Device>> {
+    fn scan(&self, include_driver_module: bool) -> Result<Vec<Device>> {
         let mut devices = Vec::new();
         for entry in Dir::read_from(&self.entries).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
@@ -183,7 +259,7 @@ impl Tree {
             let address = address
                 .filter(|_| entry.file_type() == FileType::Symlink)
                 .ok_or_else(|| err("HostFailure", "invalid entry in the kernel PCI directory"))?;
-            devices.push(self.device(address)?);
+            devices.push(self.device(address, include_driver_module)?);
         }
         devices.sort_unstable_by(|a, b| a.address.cmp(&b.address));
         require(
@@ -197,21 +273,21 @@ impl Tree {
     }
 }
 
-pub(crate) fn validate_inventory(query: &DeviceInventoryQuery) -> Result<()> {
-    super::sysfs::validate_inventory(query, "PCI inventory", MAX_DEVICES)
+pub(crate) fn validate_inventory(query: &PciInventoryQuery) -> Result<()> {
+    super::sysfs::validate_inventory(&query.page(), "PCI inventory", MAX_DEVICES)
 }
 
-pub(super) fn observe(work: &Work, query: &DeviceInventoryQuery) -> Result<Value> {
+pub(super) fn observe(work: &Work, query: &PciInventoryQuery) -> Result<Value> {
     let boot_id = linux_clock::boot_id()?;
     let mount_namespace = fs::metadata("/proc/self/ns/mnt")?.ino();
     let tree = Tree::open()?;
     let before = fstat(&tree.entries).map_err(io::Error::from)?;
-    let devices = tree.scan()?;
+    let devices = tree.scan(query.include_driver_module)?;
     let current = Tree::open()?;
     let after = fstat(&current.entries).map_err(io::Error::from)?;
     require(
         (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
-            && devices == current.scan()?
+            && devices == current.scan(query.include_driver_module)?
             && mount_namespace == fs::metadata("/proc/self/ns/mnt")?.ino(),
         "Conflict",
         "the PCI inventory or driver binding changed during observation",
@@ -222,7 +298,7 @@ pub(super) fn observe(work: &Work, query: &DeviceInventoryQuery) -> Result<Value
                         "observed_at":now(),"devices":devices}));
     }
     let identities: Vec<_> = devices.iter().map(|device| device.sysfs_identity).collect();
-    let digest = sha256(&serde_json::to_vec(&(
+    let mut digest = sha256(&serde_json::to_vec(&(
         "psios/node.pci/1",
         work.target.reference(),
         &work.task.owner,
@@ -233,7 +309,18 @@ pub(super) fn observe(work: &Work, query: &DeviceInventoryQuery) -> Result<Value
         identities,
         &devices,
     ))?);
-    let (devices, next) = inventory_page(&devices, query, &digest, "PCI inventory")?;
+    if query.include_driver_module {
+        let identities: Vec<_> = devices
+            .iter()
+            .map(|device| &device.driver_identity)
+            .collect();
+        digest = sha256(&serde_json::to_vec(&(
+            "psios/node.pci/driver-module/1",
+            digest,
+            identities,
+        ))?);
+    }
+    let (devices, next) = inventory_page(&devices, &query.page(), &digest, "PCI inventory")?;
     Ok(json!({"boot_id":boot_id,"mount_namespace_inode":namespace,
               "observed_at":now(),"devices":devices,"snapshot_digest":digest,"next_cursor":next}))
 }

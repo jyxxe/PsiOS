@@ -39,6 +39,29 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
             policy::who(db, actor)
         }
         "Node.Get" => node::get(db, actor, p),
+        "Node.Credential.Get" => node::credentials::get(db, actor, p),
+        "Node.Credential.Rotate" => node::credentials::rotate(db, actor, p),
+        "Node.Credential.Revoke" => node::credentials::revoke(db, actor, p),
+        "Node.Credential.Prove" => node::credentials::prove(db, actor, p),
+        "Node.Credential.ProveForCluster" => node::credentials::prove_for_cluster(db, actor, p),
+        "Node.Credential.ProfileForCluster" => node::credentials::profile_for_cluster(db, actor, p),
+        "Cluster.JoinChallenge.Prepare" => crate::cluster::prepare(db, actor, p),
+        "Cluster.JoinChallenge.Get" => crate::cluster::get(db, actor, p),
+        "Cluster.JoinChallenge.Confirm" => crate::cluster::confirm(db, actor, p),
+        "Cluster.JoinChallenge.Cancel" => crate::cluster::cancel(db, actor, p),
+        "Cluster.JoinChallenge.Attest" => crate::cluster::attest(db, actor, p),
+        "Cluster.JoinChallenge.ExportEvidence" => crate::cluster::export_evidence(db, actor, p),
+        "Cluster.Controller.Get" => crate::cluster::controller::get(db, actor, p),
+        "Cluster.Controller.Initialize" => crate::cluster::controller::initialize(db, actor, p),
+        "Cluster.Controller.RebindCredential" => crate::cluster::controller::rebind(db, actor, p),
+        "Cluster.Member.Enroll" => crate::cluster::member::enroll(db, actor, p),
+        "Cluster.Member.Get" => crate::cluster::member::get(db, actor, p),
+        "Cluster.Member.List" => crate::cluster::member::list(db, actor, p),
+        "Cluster.Member.Withdraw" => crate::cluster::member::withdraw(db, actor, p),
+        "Cluster.Member.RecordCompatibility" => crate::cluster::profile::record(db, actor, p),
+        "Cluster.Member.ExportCompatibilityEvidence" => {
+            crate::cluster::profile::export(db, actor, p)
+        }
         "BlockDevice.Get" => node::block_device::get(db, actor, p),
         "BlockDevice.Retire" => node::block_device::retirement::retire(db, actor, p),
         "Node.Configure" => node::configure(db, actor, p),
@@ -269,6 +292,7 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
         "Conversation.OpenRoom" => chat::open_room(db, actor, p),
         "Conversation.List" => chat::list(db, actor, p),
         "Conversation.Get" => chat::get(db, actor, p),
+        "Conversation.Export" => chat::export(db, actor, p),
         "Conversation.Respond" => chat::respond(db, actor, p),
         "Conversation.Archive" => chat::archive(db, actor, p),
         "Conversation.Reopen" => chat::reopen(db, actor, p),
@@ -390,6 +414,20 @@ impl Store {
                     | "Session.Open"
                     | "Session.Cancel"
                     | "Node.Configure"
+                    | "Node.Credential.Rotate"
+                    | "Node.Credential.Revoke"
+                    | "Node.Credential.Prove"
+                    | "Node.Credential.ProveForCluster"
+                    | "Node.Credential.ProfileForCluster"
+                    | "Cluster.JoinChallenge.Prepare"
+                    | "Cluster.JoinChallenge.Confirm"
+                    | "Cluster.JoinChallenge.Cancel"
+                    | "Cluster.JoinChallenge.Attest"
+                    | "Cluster.Controller.Initialize"
+                    | "Cluster.Controller.RebindCredential"
+                    | "Cluster.Member.Enroll"
+                    | "Cluster.Member.Withdraw"
+                    | "Cluster.Member.RecordCompatibility"
                     | "BlockDevice.Retire"
                     | "Principal.Revoke"
                     | "Delegation.Create"
@@ -433,7 +471,13 @@ impl Store {
             ) {
                 let target = if method.starts_with("Conversation.") {
                     r.params["id"].as_str().or_else(|| out["id"].as_str())
+                } else if method == "Cluster.JoinChallenge.Attest" {
+                    out["challenge"]["reference"]["resource_id"].as_str()
+                } else if method == "Node.Credential.ProfileForCluster" {
+                    out["proof"]["reference"]["resource_id"].as_str()
                 } else if method == "BlockDevice.Retire"
+                    || method.starts_with("Node.Credential.")
+                    || method.starts_with("Cluster.")
                     || method.starts_with("Project.")
                     || method.starts_with("WorkItem.")
                     || method.starts_with("Milestone.")
@@ -583,10 +627,14 @@ impl Store {
                 "PermissionDenied",
                 "credential UID mismatch",
             )?;
+            let owner_peer = db
+                .cfg
+                .owner_peer_uid
+                .unwrap_or_else(|| rustix::process::geteuid().as_raw());
             require(
-                actor != policy::OWNER || peer == rustix::process::geteuid().as_raw(),
+                actor != policy::OWNER || peer == owner_peer,
                 "PermissionDenied",
-                "owner credential requires service UID",
+                "owner credential UID mismatch",
             )?;
             execute(db, &actor)
         });

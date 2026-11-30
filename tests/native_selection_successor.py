@@ -10,6 +10,29 @@ from native_selection import Selection, checked_material, snapshot, stop_after_p
 from native_staged_update import digest_map, invoke, succeeded, validate_bundle
 
 
+def check_retained_generation(work, selector, state, previous, latest):
+    def inspect(generation):
+        return [*selector.tool, "inspect-retained", "--state-dir", state, "--generation", str(generation)]
+
+    boundary = snapshot([state / "selection.json", state / "generation-2" / "previous-selection.json"])
+    result = json.loads(succeeded(no_qemu(inspect(1), work / "retained-inspect.strace")))
+    assert result == {"format": 1, "status": "Retained", "current_generation": 2,
+                      "current_selection_digest": latest["selection_digest"], "selection": previous}, result
+    rejected(no_qemu(inspect(2), work / "retained-current.strace"), r"must precede the current managed selection")
+    rejected(no_qemu(inspect(3), work / "retained-future.strace"), r"must precede the current managed selection")
+
+    variables = state / "generation-1" / "managed-efi-vars.fd"
+    original = variables.read_bytes()
+    variables.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    try:
+        rejected(no_qemu(inspect(1), work / "retained-changed-material.strace"), r"disk or firmware bytes changed")
+        assert json.loads(succeeded(no_qemu(selector.inspect(state), work / "retained-current-intact.strace"))) == latest
+    finally:
+        variables.write_bytes(original)
+    assert snapshot(boundary) == boundary
+    print("PASS retained generation inspection is read-only and detects changed firmware", flush=True)
+
+
 def exercise_successor(args, work, previous_dir, selected, secret):
     previous_bytes = snapshot(previous_dir.iterdir())
     source = previous_dir / "managed.raw"
@@ -58,6 +81,7 @@ def exercise_successor(args, work, previous_dir, selected, secret):
     assert latest["proof"]["node_id"] == selected["proof"]["node_id"]
     assert (directory / "previous-selection.json").read_bytes() == retained
     checked_material(directory, latest)
+    check_retained_generation(work, selector, state, selected, latest)
     assert snapshot(previous_bytes) == previous_bytes
     assert snapshot(verified_bytes) == verified_bytes and snapshot(staged) == staged
     print("PASS selected successor lineage, interrupted pointer publication and preserved previous generation")

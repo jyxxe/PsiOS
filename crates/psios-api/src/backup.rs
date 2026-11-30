@@ -16,6 +16,15 @@ pub enum BackupMember {
     Blob { index: usize },
 }
 
+impl BackupMember {
+    fn label(self) -> String {
+        match self {
+            Self::Manifest => "manifest".into(),
+            Self::Blob { index } => format!("blob-{index}"),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupChunk {
@@ -76,7 +85,11 @@ impl Client {
         if offset > max_bytes {
             return Err(ApiError::new(
                 "QuotaExceeded",
-                "staged backup member exceeds client byte limit",
+                format!(
+                    "staged backup {} member {} already holds {offset} bytes, over the {max_bytes}-byte client limit",
+                    backup.resource_id,
+                    member.label()
+                ),
             )
             .into());
         }
@@ -118,7 +131,11 @@ impl Client {
                             if total > max_bytes {
                                 return Err(ApiError::new(
                                     "QuotaExceeded",
-                                    "backup member exceeds client byte limit",
+                                    format!(
+                                        "backup {} member {} is {total} bytes, over the {max_bytes}-byte client limit",
+                                        backup.resource_id,
+                                        member.label()
+                                    ),
                                 )
                                 .into());
                             }
@@ -140,7 +157,12 @@ impl Client {
             if chunk.total_bytes > max_bytes {
                 return Err(ApiError::new(
                     "QuotaExceeded",
-                    "backup member exceeds client byte limit",
+                    format!(
+                        "backup {} member {} is {} bytes, over the {max_bytes}-byte client limit",
+                        backup.resource_id,
+                        member.label(),
+                        chunk.total_bytes
+                    ),
                 )
                 .into());
             }

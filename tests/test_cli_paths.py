@@ -104,6 +104,35 @@ class CliPaths(unittest.TestCase):
             self.assertEqual(checked.stdout, b"State version and witness verified\n")
             self.assertEqual(checked.stderr, b"")
 
+    def test_psiosd_state_directory_failures_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with self.subTest(case="state parent missing"):
+                state = base / "missing" / "nova-state"
+                result = subprocess.run(
+                    [binaries / "psiosd", "--state", state, "init"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                self.assertIn(os.fsencode(state), result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+            with self.subTest(case="witness directory is not private"):
+                state = base / "witness"
+                witness = base / "witness.witness"
+                state.mkdir(mode=0o700)
+                witness.mkdir(mode=0o755)
+                os.chmod(witness, 0o755)
+                result = subprocess.run(
+                    [binaries / "psiosd", "--state", state, "init"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                self.assertIn(os.fsencode(witness), result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

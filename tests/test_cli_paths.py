@@ -3,12 +3,33 @@ import json
 import os
 from pathlib import Path
 import resource
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
 from support import Node
+
+
+def recv_exactly(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def consume_request(listener):
+    conn, _ = listener.accept()
+    with conn:
+        header = recv_exactly(conn, 4)
+        if header:
+            recv_exactly(conn, struct.unpack(">I", header)[0])
 
 
 class CliPaths(unittest.TestCase):
@@ -389,3 +410,65 @@ class CliPaths(unittest.TestCase):
                 finally:
                     process.terminate()
                     self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_interrupted_authority_response_names_socket_and_cause(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = self.private_token(base)
+            endpoint = base / "daemon.sock"
+            with self.listening(endpoint) as listener:
+                worker = threading.Thread(target=consume_request, args=(listener,))
+                worker.start()
+                result = self.call(binaries, endpoint, token)
+                worker.join(timeout=5)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(b"incomplete authority response from", result.stderr)
+            self.assertIn(str(endpoint).encode(), result.stderr)
+            self.assertIn(b"incomplete frame header", result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
+
+    def test_uid_mismatch_names_expected_actual_and_socket(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = self.private_token(base)
+            endpoint = base / "daemon.sock"
+            expected = os.geteuid() ^ 1
+            accepted = []
+            with self.listening(endpoint) as listener:
+                worker = threading.Thread(
+                    target=lambda: accepted.append(listener.accept()[0]))
+                worker.start()
+                result = self.call(binaries, endpoint, token, "--service-uid", str(expected))
+                worker.join(timeout=5)
+            for conn in accepted:
+                conn.close()
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(b"system authority UID mismatch at", result.stderr)
+            self.assertIn(str(endpoint).encode(), result.stderr)
+            self.assertIn(f"expected {expected}".encode(), result.stderr)
+            self.assertIn(f"got {os.geteuid()}".encode(), result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
+
+    def private_token(self, base):
+        token = base / "token"
+        token.write_text("token\n")
+        os.chmod(token, 0o600)
+        return token
+
+    def listening(self, endpoint):
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(endpoint))
+        listener.listen(1)
+        return listener
+
+    def call(self, binaries, endpoint, token, *extra):
+        return subprocess.run([
+            binaries / "psiosctl", "--socket", endpoint, "--token-file", token,
+            *extra, "list",
+        ], capture_output=True, timeout=10)

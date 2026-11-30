@@ -227,7 +227,14 @@ fn read_bounded_document(
     Ok(psios_api::parse(&bytes)?)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+        std::process::exit(1)
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let o = Opts::parse();
     let cfg = || Config::resolve(o.config.as_deref(), o.state.as_deref());
     match o.cmd {

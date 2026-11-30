@@ -180,6 +180,22 @@ class CliPaths(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"configuration exceeds frame limit", result.stderr)
 
+    def test_psiosd_reports_api_errors_without_a_debug_dump(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            bad = base / "bad.json"
+            bad.write_text("not json\n")
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", bad, "--scratch-dir", base],
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 1, result)
+            self.assertFalse(result.stdout, result)
+            self.assertIn(b"InvalidArgument: malformed or ambiguous JSON", result.stderr)
+            self.assertNotIn(b"ApiError {", result.stderr)
+
     def test_named_json_file_rejects_input_over_the_frame_limit(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

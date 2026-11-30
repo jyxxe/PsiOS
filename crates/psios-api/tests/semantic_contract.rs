@@ -1,96 +1,149 @@
-use psios_api::contract;
-use serde_json::json;
+use psios_api::{contract, parse};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+fn fixture(relative: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/v1/examples")
+        .join(relative);
+    parse(&fs::read(&path).unwrap()).unwrap()
+}
+
+fn assert_invalid(name: &str, value: &Value, expected_message: &str) {
+    let error = contract(name, value).expect_err("expected contract validation failure");
+    assert_eq!(error.code, "InvalidArgument", "{error}");
+    assert_eq!(error.message, expected_message, "{error}");
+}
 
 #[test]
 fn dataset_record_rejects_mismatched_vector_dimension() {
-    let value = json!({
-        "schema_version": "1.0.0",
-        "dataset_id": "d",
-        "record": {
-            "uid": "u",
-            "content": "c",
-            "tag": [],
-            "score": null,
-            "vector": [1.0, 2.0, 3.0]
-        },
-        "metadata": {
-            "record_version": "1",
-            "content_version": "1",
-            "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-            "embedding_profile": {
-                "profile_ref": "r",
-                "model_id": "m",
-                "model_version": "1",
-                "dimensions": "2",
-                "distance": "Cosine",
-                "normalization": "None",
-                "source_content_version": "1"
-            }
-        }
-    });
-    assert!(contract("dataset-record", &value).is_err());
+    let mut value = fixture("positive/dataset-scored-vector.json");
+    contract("dataset-record", &value).unwrap();
+    value["metadata"]["embedding_profile"]["dimensions"] = json!("2");
+    assert_invalid(
+        "dataset-record",
+        &value,
+        "vector dimension differs from profile",
+    );
+}
+
+#[test]
+fn dataset_record_rejects_stale_vector() {
+    let mut value = fixture("positive/dataset-scored-vector.json");
+    contract("dataset-record", &value).unwrap();
+    value["metadata"]["embedding_profile"]["source_content_version"] = json!("content-rev-0");
+    assert_invalid(
+        "dataset-record",
+        &value,
+        "vector is stale for current content",
+    );
 }
 
 #[test]
 fn dataset_record_rejects_stale_score() {
-    let value = json!({
-        "schema_version": "1.0.0",
-        "dataset_id": "d",
-        "record": {
-            "uid": "u",
-            "content": "c",
-            "tag": [],
-            "score": 1.0
-        },
-        "metadata": {
-            "record_version": "1",
-            "content_version": "2",
-            "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-            "score_profile_ref": "r",
-            "score_source_content_version": "1"
-        }
-    });
-    assert!(contract("dataset-record", &value).is_err());
+    let mut value = fixture("positive/dataset-scored-vector.json");
+    contract("dataset-record", &value).unwrap();
+    assert_eq!(value["record"]["score"], json!(0));
+    value["metadata"]["score_source_content_version"] = json!("content-rev-0");
+    assert_invalid(
+        "dataset-record",
+        &value,
+        "score is stale for current content",
+    );
 }
 
 #[test]
 fn application_manifest_rejects_duplicate_capability() {
-    let value = json!({
-        "schema_version": "1.0.0",
-        "application_id": "a",
-        "release_id": "r",
-        "release_version": "1",
-        "artifact_ref": "ar",
-        "publisher_identity_ref": "pr",
-        "runtime_profile_ref": "rr",
-        "release_spec_ref": "sr",
-        "package_format": "OCI",
-        "required_capability_refs": [],
-        "volume_requirements": [],
-        "network_policy_ref": "n",
-        "health_check_ref": "h",
-        "migration_plan_ref": "m",
-        "rollback_policy_ref": "b",
-        "compatibility_claims": [
-            {"capability":"Recognized","result":"NotRun","profile_ref":"p","evidence_refs":[],"limitations":[]},
-            {"capability":"Recognized","result":"NotRun","profile_ref":"p","evidence_refs":[],"limitations":[]}
-        ]
-    });
-    assert!(contract("application-manifest", &value).is_err());
+    let mut value = fixture("positive/application-manifest.json");
+    contract("application-manifest", &value).unwrap();
+    let claims = value["compatibility_claims"].as_array_mut().unwrap();
+    let duplicate = claims[0].clone();
+    claims.push(duplicate);
+    assert_invalid(
+        "application-manifest",
+        &value,
+        "duplicate compatibility capability evidence",
+    );
 }
 
 #[test]
-fn counter_overflow_rejected() {
-    use std::fs;
-    use std::path::Path;
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/v1/examples/positive/resource-envelope.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    value["status"]["observed_generation"] = "18446744073709551616".into();
-    assert!(contract("resource-envelope", &value).is_err());
+fn counter_u64_ceiling_enforced_across_u64_and_positive_u64_fields() {
+    const U64_MAX: &str = "18446744073709551615";
+    const U64_OVERFLOW: &str = "18446744073709551616";
+    const U128_OVERFLOW: &str = "340282366920938463463374607431768211456";
+
+    let mut envelope = fixture("positive/resource-envelope.json");
+    envelope["metadata"]["spec_generation"] = json!(U64_MAX);
+    envelope["status"]["observed_generation"] = json!(U64_MAX);
+    contract("resource-envelope", &envelope).unwrap();
+    for overflow in [U64_OVERFLOW, U128_OVERFLOW] {
+        envelope["status"]["observed_generation"] = json!(overflow);
+        assert_invalid(
+            "resource-envelope",
+            &envelope,
+            "invalid resource-envelope at /status/observed_generation",
+        );
+    }
+
+    let mut volume = fixture("positive/volume.json");
+    volume["capacity_bytes"] = json!(U64_MAX);
+    contract("volume", &volume).unwrap();
+    for overflow in [U64_OVERFLOW, U128_OVERFLOW] {
+        volume["capacity_bytes"] = json!(overflow);
+        assert_invalid("volume", &volume, "invalid volume at /capacity_bytes");
+    }
+
+    let mut event = fixture("positive/event.json");
+    event["source_seq"] = json!(U64_MAX);
+    contract("event", &event).unwrap();
+    event["source_seq"] = json!(U64_OVERFLOW);
+    assert_invalid("event", &event, "invalid event at /source_seq");
+
+    let chat_overflow = fixture("negative/chat-counter-overflow.json");
+    assert_invalid(
+        "chat-accepted",
+        &chat_overflow,
+        "invalid chat-accepted at /writer_epoch",
+    );
+    let mut chat = fixture("positive/chat-accepted.json");
+    chat["membership_revision"] = json!(U64_MAX);
+    chat["durability_profile"]["rpo_seconds"] = json!(U64_MAX);
+    contract("chat-accepted", &chat).unwrap();
+    chat["membership_revision"] = json!(U64_OVERFLOW);
+    assert_invalid(
+        "chat-accepted",
+        &chat,
+        "invalid chat-accepted at /membership_revision",
+    );
+    let mut chat_rpo = fixture("positive/chat-accepted.json");
+    chat_rpo["durability_profile"]["rpo_seconds"] = json!(U64_OVERFLOW);
+    assert_invalid(
+        "chat-accepted",
+        &chat_rpo,
+        "invalid chat-accepted at /durability_profile/rpo_seconds",
+    );
+
+    let mut release = fixture("positive/application-release-spec.json");
+    release["resources"]["memory_max_bytes"] = json!(U64_MAX);
+    contract("application-release-spec", &release).unwrap();
+    for overflow in [U64_OVERFLOW, U128_OVERFLOW] {
+        release["resources"]["memory_max_bytes"] = json!(overflow);
+        assert_invalid(
+            "application-release-spec",
+            &release,
+            "invalid application-release-spec at /resources/memory_max_bytes",
+        );
+    }
+
+    let mut dataset = fixture("positive/dataset-scored-vector.json");
+    dataset["metadata"]["embedding_profile"]["dimensions"] = json!(U64_OVERFLOW);
+    assert_invalid(
+        "dataset-record",
+        &dataset,
+        "invalid dataset-record at /metadata/embedding_profile/dimensions",
+    );
+
+    let mut opaque = fixture("positive/dataset-record.json");
+    opaque["record"]["extra_data"] = json!({"capacity_bytes": U64_OVERFLOW});
+    contract("dataset-record", &opaque).unwrap();
 }

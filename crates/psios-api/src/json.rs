@@ -10,7 +10,9 @@ use std::{
 };
 
 const RAW: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/contracts.rs"));
-// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling.
+// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling
+// across every schema-typed UInt64 / PositiveUInt64 field (covering all 30 counter names in
+// docs/v1/tools/validate_package.py without scanning arbitrary user payloads such as extra_data).
 fn counter_formats(schema: &mut Value) {
     match schema {
         Value::Object(o) => {
@@ -26,36 +28,6 @@ fn counter_formats(schema: &mut Value) {
         }
         Value::Array(a) => a.iter_mut().for_each(counter_formats),
         _ => {}
-    }
-}
-
-const COUNTERS: &[&str] = &[
-    "spec_generation",
-    "observed_generation",
-    "attempt_generation",
-    "conversation_seq",
-    "writer_epoch",
-];
-
-fn counter_overflow(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map {
-                if COUNTERS.contains(&k.as_str())
-                    && let Some(s) = v.as_str()
-                    && s.chars().all(|c| c.is_ascii_digit())
-                    && s.parse::<u128>().unwrap_or(0) > u64::MAX as u128
-                {
-                    return true;
-                }
-                if counter_overflow(v) {
-                    return true;
-                }
-            }
-            false
-        }
-        Value::Array(arr) => arr.iter().any(counter_overflow),
-        _ => false,
     }
 }
 static CONTRACTS: LazyLock<HashMap<&str, JSONSchema>> = LazyLock::new(|| {
@@ -92,9 +64,6 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             "invalid {name} at /{}",
             path.trim_start_matches('/')
         )));
-    }
-    if counter_overflow(value) {
-        return Err(invalid("counter exceeds u64 limit"));
     }
     let digest_field = match name {
         "task-submit" => Some("request_digest"),
@@ -148,51 +117,38 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
         }
     }
     if name == "dataset-record" {
-        if let (Some(vector), Some(dims)) = (
-            value.pointer("/record/vector").and_then(Value::as_array),
-            value
+        if let Some(vector) = value.pointer("/record/vector").and_then(Value::as_array) {
+            let dims = value
                 .pointer("/metadata/embedding_profile/dimensions")
-                .and_then(|v| {
-                    v.as_u64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                }),
-        ) && dims as usize != vector.len()
-        {
-            return Err(invalid("vector dimension differs from profile"));
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u64>().ok());
+            if dims != Some(vector.len() as u64) {
+                return Err(invalid("vector dimension differs from profile"));
+            }
+            if value.pointer("/metadata/embedding_profile/source_content_version")
+                != value.pointer("/metadata/content_version")
+            {
+                return Err(invalid("vector is stale for current content"));
+            }
         }
-        if value.pointer("/record/vector").is_some()
-            && value
-                .pointer("/metadata/embedding_profile/source_content_version")
-                .is_some()
-            && value.pointer("/metadata/content_version").is_some()
-            && value
-                .pointer("/metadata/embedding_profile/source_content_version")
-                .unwrap()
-                != value.pointer("/metadata/content_version").unwrap()
-        {
-            return Err(invalid("vector is stale for current content"));
-        }
-        if value.pointer("/record/score").is_some()
-            && !value.pointer("/record/score").unwrap().is_null()
-            && value
-                .pointer("/metadata/score_source_content_version")
-                .is_some()
-            && value.pointer("/metadata/content_version").is_some()
-            && value
-                .pointer("/metadata/score_source_content_version")
-                .unwrap()
-                != value.pointer("/metadata/content_version").unwrap()
+        if value
+            .pointer("/record/score")
+            .is_some_and(|score| !score.is_null())
+            && value.pointer("/metadata/score_source_content_version")
+                != value.pointer("/metadata/content_version")
         {
             return Err(invalid("score is stale for current content"));
         }
     }
-    if name == "application-manifest" {
-        let claims: Vec<&str> = value["compatibility_claims"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|c| c["capability"].as_str()).collect())
-            .unwrap_or_default();
+    if name == "application-manifest"
+        && let Some(claims) = value["compatibility_claims"].as_array()
+    {
         let mut seen = HashSet::new();
-        if claims.iter().any(|c| !seen.insert(*c)) {
+        if claims
+            .iter()
+            .filter_map(|c| c["capability"].as_str())
+            .any(|c| !seen.insert(c))
+        {
             return Err(invalid("duplicate compatibility capability evidence"));
         }
     }

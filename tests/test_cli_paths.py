@@ -56,6 +56,54 @@ class CliPaths(unittest.TestCase):
             self.assertEqual(result.stdout, b"valid\n")
             self.assertEqual(result.stderr, b"")
 
+    def test_psiosd_stdout_write_failure_reports_one_line_error_without_a_panic(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with self.subTest(sink="/dev/full", command="init"):
+                command = [binaries / "psiosd", "--state", base / "full", "init"]
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(command, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=10)
+                self.assert_stdout_failure_contract(result)
+            with self.subTest(sink="closed pipe", command="init"):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", base / "pipe", "init"],
+                        stdout=write, stderr=subprocess.PIPE, timeout=10)
+                finally:
+                    os.close(write)
+                self.assert_stdout_failure_contract(result)
+            state = base / "json"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            with self.subTest(sink="/dev/full", command="verify"):
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", state, "verify", "--scratch-dir", base],
+                        stdout=sink, stderr=subprocess.PIPE, timeout=20)
+                self.assert_stdout_failure_contract(result)
+
+    def test_psiosd_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            initialized = subprocess.run(
+                [binaries / "psiosd", "--state", state, "init"],
+                capture_output=True, timeout=10)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr)
+            self.assertTrue(initialized.stdout.startswith(b"Initialized "), initialized.stdout)
+            self.assertTrue(initialized.stdout.endswith(b"\n"), initialized.stdout)
+            self.assertEqual(initialized.stderr, b"")
+            checked = subprocess.run(
+                [binaries / "psiosd", "--state", state, "check"],
+                capture_output=True, timeout=10)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(checked.stdout, b"State version and witness verified\n")
+            self.assertEqual(checked.stderr, b"")
+
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

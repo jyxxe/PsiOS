@@ -68,12 +68,33 @@ pub fn validate(s: &Install) -> Result<()> {
         "invalid OCI argv",
     )?;
     require(
-        (10..=4000).contains(&s.cpu_millicores)
-            && (16 * 1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&s.memory_max_bytes)
-            && (4..=256).contains(&s.pids_max)
-            && (4096..=64 * 1024 * 1024).contains(&s.ephemeral_max_bytes),
+        (10..=4000).contains(&s.cpu_millicores),
         "InvalidArgument",
-        "resource limits outside local profile",
+        &format!(
+            "OCI cpu millicores {} must be between 10 and 4000",
+            s.cpu_millicores
+        ),
+    )?;
+    require(
+        (16 * 1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&s.memory_max_bytes),
+        "InvalidArgument",
+        &format!(
+            "OCI memory limit {} bytes must be between 16777216 and 2147483648 bytes",
+            s.memory_max_bytes
+        ),
+    )?;
+    require(
+        (4..=256).contains(&s.pids_max),
+        "InvalidArgument",
+        &format!("OCI pid limit {} must be between 4 and 256", s.pids_max),
+    )?;
+    require(
+        (4096..=64 * 1024 * 1024).contains(&s.ephemeral_max_bytes),
+        "InvalidArgument",
+        &format!(
+            "OCI ephemeral storage limit {} bytes must be between 4096 and 67108864 bytes",
+            s.ephemeral_max_bytes
+        ),
     )?;
     if let Some(probe) = &s.health_check {
         probe.validate()?;

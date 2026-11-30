@@ -183,12 +183,18 @@ impl Record {
             && (0..self.ttl_ms).contains(&clock.boot.millis.saturating_sub(self.boot_ms))
     }
 
-    fn authorize(&self, db: &Db<'_>, actor: &str, delegation_id: &str) -> Result<Doc> {
+    fn authorize(
+        &self,
+        db: &Db<'_>,
+        actor: &str,
+        delegation_id: &str,
+        clock: &policy::deadline::Clock,
+    ) -> Result<Doc> {
         require(
             self.owner == actor
                 && self.spec.authority == db.meta("authority")?
                 && self.spec.delegation_ref.resource_id == delegation_id
-                && self.live(db, &policy::deadline::Clock::sample()?)
+                && self.live(db, clock)
                 && local_read_tools::task_authority(db, actor, delegation_id)?,
             "PermissionDenied",
             "MCP task unavailable for this endpoint and credential",
@@ -267,6 +273,7 @@ pub(crate) fn start(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
     )?;
     crate::label(&request.delegation_id)?;
     let key = original_key(db, actor, &request.endpoint, &request.invocation_key)?;
+    let clock = policy::deadline::Clock::sample()?;
     let previous =
         db.c.query_row(
             "SELECT * FROM mcp_task_handles WHERE owner=?1 AND endpoint=?2 AND submission_key=?3",
@@ -274,16 +281,23 @@ pub(crate) fn start(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
             read_row,
         )
         .optional()?;
-    if let Some(previous) = previous {
+    let expired_previous = if let Some(previous) = previous {
         let saved = record(previous)?;
-        saved.authorize(db, actor, &request.delegation_id)?;
-        require(
-            saved.spec.tool == request.binding,
-            "IdempotencyConflict",
-            "MCP invocation key is bound to another tool, target or input",
-        )?;
-        return snapshot(db, &saved, &current_task(db, &saved)?, false);
-    }
+        // Expired handles awaiting background collect() fall through to current
+        // authorization and the permanent submissions check (IdempotencyKeyExpired).
+        if saved.live(db, &clock) {
+            saved.authorize(db, actor, &request.delegation_id, &clock)?;
+            require(
+                saved.spec.tool == request.binding,
+                "IdempotencyConflict",
+                "MCP invocation key is bound to another tool, target or input",
+            )?;
+            return snapshot(db, &saved, &current_task(db, &saved)?, false);
+        }
+        true
+    } else {
+        false
+    };
     require(
         local_read_tools::task_authority(db, actor, &request.delegation_id)?,
         "PermissionDenied",
@@ -302,6 +316,11 @@ pub(crate) fn start(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
         "IdempotencyKeyExpired",
         "MCP task handle expired; retain the original local Task history",
     )?;
+    require(
+        !expired_previous,
+        "RecoveryRequired",
+        "MCP handle lost its original submission",
+    )?;
     collect(db)?;
     let (node, owner): (u32, u32) = db.c.query_row(
         "SELECT (SELECT count(*) FROM mcp_task_handles),
@@ -316,7 +335,6 @@ pub(crate) fn start(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
         return Err(error);
     }
 
-    let clock = policy::deadline::Clock::sample()?;
     let at = Utc::now();
     let deadline =
         (at + chrono::Duration::seconds(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -505,7 +523,8 @@ pub(crate) fn access(db: &Db<'_>, actor: &str, method: &str, value: &Value) -> R
         .optional()?
         .ok_or_else(unavailable)?,
     )?;
-    let delegation = saved.authorize(db, actor, &request.delegation_id)?;
+    let clock = policy::deadline::Clock::sample()?;
+    let delegation = saved.authorize(db, actor, &request.delegation_id, &clock)?;
     require(
         request.bindings.iter().any(|configured| {
             configured.name() == saved.spec.tool.name()
@@ -658,4 +677,188 @@ fn acceptance_time(receipt: &Value) -> Result<i64> {
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp_millis())
         .ok_or_else(|| err("RecoveryRequired", "invalid MCP task acceptance time"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Store};
+
+    #[test]
+    fn start_returns_idempotency_key_expired_before_cleanup_and_keeps_auth_checks() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config::local(&directory.path().join("authority"));
+        Store::init(&config).unwrap();
+        let mut store = Store::open(config.clone()).unwrap();
+        let (agent_id, grant_ref, first_req, second_req) = store
+            .transaction("mcp-task-expiry-before-cleanup-setup", |db| {
+                let agent = policy::register(db, policy::OWNER, &json!({"name": "mcp-agent"}))?;
+                let agent_id = agent["principal_id"].as_str().unwrap().to_owned();
+                let authority = db.meta("authority")?;
+                let grant = policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": agent_id,
+                        "actions": ["task.submit", "task.read", "system.status", "node.pressure"],
+                        "tool_targets": [policy::PROFILE, authority],
+                        "units": 4,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+                let delegation_id = grant["delegation_ref"]["resource_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+
+                let first_req = json!({
+                    "endpoint": "diag-endpoint",
+                    "delegation_id": delegation_id,
+                    "invocation_key": "mcp-expiry-repro-key-0001",
+                    "binding": {"tool": "system.status"},
+                    "ttl_seconds": 60
+                });
+                let first = start(db, &agent_id, &first_req)?;
+                let first_handle = first["taskId"].as_str().unwrap().to_owned();
+                // Live replay returns the same handle; conflicting binding fails with IdempotencyConflict.
+                assert_eq!(start(db, &agent_id, &first_req)?["taskId"], first_handle);
+                let conflict = start(
+                    db,
+                    &agent_id,
+                    &json!({
+                        "endpoint": "diag-endpoint",
+                        "delegation_id": delegation_id,
+                        "invocation_key": "mcp-expiry-repro-key-0001",
+                        "binding": {"tool": "node.pressure"},
+                        "ttl_seconds": 60
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(conflict.0.code, "IdempotencyConflict");
+
+                let second_req = json!({
+                    "endpoint": "diag-endpoint",
+                    "delegation_id": delegation_id,
+                    "invocation_key": "mcp-expiry-repro-key-0002",
+                    "binding": {"tool": "system.status"},
+                    "ttl_seconds": 60
+                });
+                let second = start(db, &agent_id, &second_req)?;
+                let second_handle = second["taskId"].as_str().unwrap().to_owned();
+
+                // Expire both handles on the exact TTL boundary without calling collect(db).
+                db.c.execute(
+                    "UPDATE mcp_task_handles SET created_boot_ms = created_boot_ms - ttl_ms
+                         WHERE handle IN (?1, ?2)",
+                    params![first_handle, second_handle],
+                )?;
+
+                // Handle-based access remains PermissionDenied before cleanup.
+                let get_err = access(
+                    db,
+                    &agent_id,
+                    "McpTask.Get",
+                    &json!({
+                        "endpoint": "diag-endpoint",
+                        "delegation_id": delegation_id,
+                        "handle": first_handle,
+                        "bindings": [{"tool": "system.status"}]
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(get_err.0.code, "PermissionDenied");
+
+                // Authorized retry with the expired invocation key must return IdempotencyKeyExpired
+                // even while the expired handle row is still present in mcp_task_handles.
+                let before_cleanup = start(db, &agent_id, &first_req).unwrap_err();
+                assert_eq!(before_cleanup.0.code, "IdempotencyKeyExpired");
+                let remaining: i64 = db.c.query_row(
+                    "SELECT count(*) FROM mcp_task_handles WHERE handle=?1",
+                    [&first_handle],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(remaining, 1);
+
+                // Revoking authorization must still return PermissionDenied on an expired key
+                // before cleanup, without leaking that the invocation key was spent.
+                let grant_ref = grant["grant_ref"].clone();
+                Ok((agent_id, grant_ref, first_req, second_req))
+            })
+            .unwrap();
+
+        drop(store);
+        Store::verify(&config, directory.path(), 64 * 1024 * 1024).unwrap();
+
+        let mut store = Store::open(config).unwrap();
+        store
+            .transaction("mcp-task-expiry-revoked-and-cleanup", |db| {
+                policy::revoke(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": grant_ref["resource_id"],
+                        "expected_resource_version": grant_ref["version"]
+                    }),
+                )?;
+                let revoked_err = start(db, &agent_id, &second_req).unwrap_err();
+                assert_eq!(revoked_err.0.code, "PermissionDenied");
+
+                // Re-grant authorization and verify that after collect(db) deletes the rows,
+                // the same invocation key still returns IdempotencyKeyExpired.
+                let renewed = policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": agent_id,
+                        "actions": ["task.submit", "task.read", "system.status"],
+                        "tool_targets": [policy::PROFILE],
+                        "units": 2,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+                let renewed_delegation = renewed["delegation_ref"]["resource_id"].as_str().unwrap();
+                let mut renewed_first = first_req.clone();
+                renewed_first["delegation_id"] = json!(renewed_delegation);
+                assert_eq!(
+                    start(db, &agent_id, &renewed_first).unwrap_err().0.code,
+                    "IdempotencyKeyExpired"
+                );
+                assert_eq!(collect(db)?, 2);
+                assert_eq!(
+                    start(db, &agent_id, &renewed_first).unwrap_err().0.code,
+                    "IdempotencyKeyExpired"
+                );
+
+                // Verify fail-closed RecoveryRequired if an expired handle lost its submission row.
+                let third_req = json!({
+                    "endpoint": "diag-endpoint",
+                    "delegation_id": renewed_delegation,
+                    "invocation_key": "mcp-expiry-repro-key-0003",
+                    "binding": {"tool": "system.status"},
+                    "ttl_seconds": 60
+                });
+                let third = start(db, &agent_id, &third_req)?;
+                let third_handle = third["taskId"].as_str().unwrap();
+                let submission_key: String = db.c.query_row(
+                    "SELECT submission_key FROM mcp_task_handles WHERE handle=?1",
+                    [third_handle],
+                    |row| row.get(0),
+                )?;
+                db.c.execute(
+                    "UPDATE mcp_task_handles SET created_boot_ms = created_boot_ms - ttl_ms
+                     WHERE handle=?1",
+                    [third_handle],
+                )?;
+                db.c.execute(
+                    "DELETE FROM submissions WHERE owner=?1 AND key=?2",
+                    params![agent_id, submission_key],
+                )?;
+                assert_eq!(
+                    start(db, &agent_id, &third_req).unwrap_err().0.code,
+                    "RecoveryRequired"
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
 }

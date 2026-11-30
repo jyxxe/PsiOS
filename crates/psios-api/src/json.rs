@@ -10,7 +10,9 @@ use std::{
 };
 
 const RAW: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/contracts.rs"));
-// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling.
+// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling
+// across every schema-typed UInt64 / PositiveUInt64 field (covering all 30 counter names in
+// docs/v1/tools/validate_package.py without scanning arbitrary user payloads such as extra_data).
 fn counter_formats(schema: &mut Value) {
     match schema {
         Value::Object(o) => {
@@ -112,6 +114,42 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             {
                 return Err(invalid("revocation assertion lacks enforcement evidence"));
             }
+        }
+    }
+    if name == "dataset-record" {
+        if let Some(vector) = value.pointer("/record/vector").and_then(Value::as_array) {
+            let dims = value
+                .pointer("/metadata/embedding_profile/dimensions")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u64>().ok());
+            if dims != Some(vector.len() as u64) {
+                return Err(invalid("vector dimension differs from profile"));
+            }
+            if value.pointer("/metadata/embedding_profile/source_content_version")
+                != value.pointer("/metadata/content_version")
+            {
+                return Err(invalid("vector is stale for current content"));
+            }
+        }
+        if value
+            .pointer("/record/score")
+            .is_some_and(|score| !score.is_null())
+            && value.pointer("/metadata/score_source_content_version")
+                != value.pointer("/metadata/content_version")
+        {
+            return Err(invalid("score is stale for current content"));
+        }
+    }
+    if name == "application-manifest"
+        && let Some(claims) = value["compatibility_claims"].as_array()
+    {
+        let mut seen = HashSet::new();
+        if claims
+            .iter()
+            .filter_map(|c| c["capability"].as_str())
+            .any(|c| !seen.insert(c))
+        {
+            return Err(invalid("duplicate compatibility capability evidence"));
         }
     }
     if name == "execution-permit" {

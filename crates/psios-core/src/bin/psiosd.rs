@@ -221,11 +221,15 @@ fn read_bounded_document(
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
+            .open(path)
+            .map_err(|e| format!("cannot read {name} {path:?}: {e}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| format!("cannot read {name} {path:?}: {e}"))?;
+        if !metadata.is_file() {
             return Err(psios_core::err(
                 "InvalidArgument",
-                format!("{name} must be a regular file"),
+                format!("{name} must be a regular file: {path:?}"),
             )
             .into());
         }

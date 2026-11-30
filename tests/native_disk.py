@@ -490,7 +490,8 @@ def check_offline_native_status(c, native):
                                              "expected": native["core_endpoint"]["expected"]}, offline
     assert offline.pop("boottime_ms") >= native["boottime_ms"], offline
     offline.pop("clock")
-    for kind, mount in offline["storage"].items():
+    for kind in ("system_root", "state", "home", "operator_home"):
+        mount = offline["storage"][kind]
         observed = mount.pop("capacity")
         initial = native["storage"][kind].pop("capacity")
         if initial is None:

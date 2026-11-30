@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import time
 import unittest
+import uuid
 from threading import Event
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -23,13 +24,15 @@ from uuid import uuid4
 from model_delivery import frame
 from test_model_fallback import publish_skill, register_provider
 from test_pci_observation import DEVICES as PCI_DEVICES, linux_devices
+from test_flatpak_inventory import CONTEXT_TOOL, FLATPAK, FIXTURE_APPS, RUNTIME_TOOL, installed_apps
 from support import Failure, Node, key, target
 
 
 class Shell:
     def __init__(self, node, token_file, endpoint=None, *, cancel_pending=False, send_chat=False,
                  review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-                 resolver_delegation=None, pci_delegation=None, application_actions_delegation=None):
+                 files_download=False, files_edit=False, resolver_delegation=None, pci_delegation=None,
+                 usb_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None, flatpak_runtime_delegation=None, application_actions_delegation=None):
         self.process = subprocess.Popen(
             [node.binaries / "psiosctl", "--socket", endpoint or node.socket, "--token-file", token_file, "shell",
              *(["--cancel-pending-tasks"] if cancel_pending else []), *(["--send-chat"] if send_chat else []),
@@ -37,8 +40,14 @@ class Shell:
              *(["--manage-agent-sessions"] if manage_agent_sessions else []),
              *(["--files-volume", files[0], "--files-delegation", files[1]] if files else []),
              *(["--files-preview"] if files_preview else []),
+             *(["--files-download"] if files_download else []),
+             *(["--files-edit"] if files_edit else []),
              *(["--resolver-delegation", resolver_delegation] if resolver_delegation else []),
              *(["--pci-delegation", pci_delegation] if pci_delegation else []),
+             *(["--usb-delegation", usb_delegation] if usb_delegation else []),
+             *(["--flatpak-delegation", flatpak_delegation] if flatpak_delegation else []),
+             *(["--flatpak-context-delegation", flatpak_context_delegation] if flatpak_context_delegation else []),
+             *(["--flatpak-runtime-delegation", flatpak_runtime_delegation] if flatpak_runtime_delegation else []),
              *(["--application-actions-delegation", application_actions_delegation] if application_actions_delegation else [])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
@@ -103,11 +112,17 @@ class ShellTests(unittest.TestCase):
 
     def shell(self, token_file=None, *, cancel_pending=False, send_chat=False,
               review_work_items=False, manage_agent_sessions=False, files=None, files_preview=False,
-              resolver_delegation=None, pci_delegation=None, application_actions_delegation=None):
+              files_download=False, files_edit=False, resolver_delegation=None, pci_delegation=None,
+              usb_delegation=None, flatpak_delegation=None, flatpak_context_delegation=None, flatpak_runtime_delegation=None, application_actions_delegation=None):
         shell = Shell(self.node, token_file or self.node.witness / "owner.token",
                       cancel_pending=cancel_pending, send_chat=send_chat, review_work_items=review_work_items,
                       manage_agent_sessions=manage_agent_sessions, files=files, files_preview=files_preview,
+                      files_download=files_download, files_edit=files_edit,
                       resolver_delegation=resolver_delegation, pci_delegation=pci_delegation,
+                      usb_delegation=usb_delegation,
+                      flatpak_delegation=flatpak_delegation,
+                      flatpak_context_delegation=flatpak_context_delegation,
+                      flatpak_runtime_delegation=flatpak_runtime_delegation,
                       application_actions_delegation=application_actions_delegation)
         self.addCleanup(shell.close)
         return shell
@@ -119,7 +134,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
 
-    def file_volume(self, *, preview=False):
+    def file_volume(self, *, preview=False, edit=False):
         node = self.node
         volume = node.perform("volume.create", {"name": "shell-files"})
         volume_id = volume["resource_id"]
@@ -134,6 +149,8 @@ class ShellTests(unittest.TestCase):
         actions = ["task.submit", "task.read", "volume.files"]
         if preview:
             actions.append("volume.read_chunk")
+        if edit:
+            actions.append("volume.write")
         grant = node.call("Grant.Issue", {"principal_id": owner, "actions": actions,
                                         "tool_targets": [volume_id], "units": 20, "ttl_seconds": 180})
         return root, grant, (volume_id, grant["delegation_ref"]["resource_id"])
@@ -219,6 +236,177 @@ class ShellTests(unittest.TestCase):
         self.node.call("Grant.Revoke", target(grant["grant_ref"]))
         self.error(shell, 403, "PermissionDenied", endpoint, data=first, token=token)
 
+    def test_file_download_is_opt_in_and_verifies_binary_content_and_scope(self):
+        root, grant, binding = self.file_volume(preview=True)
+        contents = bytes(range(256)) * 512
+        (root / "documents/binary.bin").write_bytes(contents)
+        (root / "oversized.bin").write_bytes(b"x" * (384 * 1024 + 1))
+        version = self.node.get(binding[0])["reference"]["version"]
+        body = {"path": "documents/binary.bin", "volume_version": version}
+        endpoint = "/api/volume-download"
+        preview = self.shell(files=binding, files_preview=True)
+        paired = preview.pair()
+        self.assertNotIn("download_files", paired)
+        self.error(preview, 404, "NotFound", endpoint, data=body, token=paired["token"])
+        shell = self.shell(files=binding, files_download=True)
+        self.error(shell, 401, "AuthenticationRequired", endpoint, data=body)
+        session = shell.pair()
+        self.assertTrue(session["download_files"])
+        self.assertNotIn("preview_files", session)
+        token = session["token"]
+        for invalid in (dict(body, volume="other"), dict(body, path="../outside")):
+            self.error(shell, 400, "InvalidArgument", endpoint, data=invalid, token=token)
+        self.error(shell, 413, "QuotaExceeded", endpoint, data=dict(body, path="oversized.bin"), token=token)
+        status, headers, data = shell.http(endpoint, body, token)
+        self.assertEqual((status, data), (200, contents))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertTrue(headers["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(headers["X-PsiOS-Digest"], "sha256:" + hashlib.sha256(contents).hexdigest())
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.error(shell, 403, "PermissionDenied", endpoint, data=body, token=token)
+
+    def test_volume_edit_requires_an_explicit_scope_and_replays_one_approved_write(self):
+        node = self.node
+        root, grant, binding = self.file_volume(preview=True, edit=True)
+        original = root / "item-00.txt"
+        version = node.get(binding[0])["reference"]["version"]
+        endpoint = "/api/volume-edit"
+        preview = self.shell(files=binding, files_preview=True)
+        pair = preview.pair()
+        request = {"key": key(), "path": original.name, "volume_version": version}
+        status, _, observed = preview.http("/api/volume-preview", request, pair["token"])
+        self.assertEqual(status, 200, observed)
+        write = {"key": str(uuid.uuid4()), "name": original.name, "volume_version": version,
+                 "file_revision": observed["file_revision"], "content": "保留制表符\t和换行\n"}
+        self.assertNotIn("edit_files", pair)
+        self.error(preview, 404, "NotFound", endpoint, data=write, token=pair["token"])
+        read_only = node.call("Grant.Issue", {"principal_id": "local-owner", "tool_targets": [binding[0]],
+            "actions": ["task.submit", "task.read", "volume.files", "volume.read_chunk"], "units": 3, "ttl_seconds": 120})
+        read = self.shell(files=(binding[0], read_only["delegation_ref"]["resource_id"]), files_preview=True, files_edit=True)
+        self.error(read, 403, "PermissionDenied", endpoint, data=write, token=read.pair()["token"])
+        editor = self.shell(files=binding, files_preview=True, files_edit=True)
+        self.error(editor, 401, "AuthenticationRequired", endpoint, data=write)
+        pair = editor.pair()
+        self.assertTrue(pair["edit_files"])
+        token = pair["token"]
+        for invalid in (dict(write, id="other-volume"), dict(write, key="not-a-uuid"),
+                        dict(write, name="documents/nested.txt"), dict(write, content="\r"),
+                        dict(write, content="字" * 2049), dict(write, file_revision="different"),
+                        dict(write, content="\ufeffnew")):
+            self.error(editor, 400, "InvalidArgument", endpoint, data=invalid, token=token)
+        status, _, receipt = editor.http(endpoint, write, token)
+        self.assertEqual(status, 202, receipt)
+        self.assertEqual(set(receipt), {"task_id"})
+        self.assertEqual(editor.http(endpoint, write, token)[2], receipt)
+        task = receipt["task_id"]
+        self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+        self.assertEqual(original.read_bytes(), b"")
+        node.approve(task)
+        self.assertEqual(node.wait(task)["lifecycle"], "Succeeded")
+        self.assertEqual(original.read_text(), write["content"])
+        self.assertEqual(editor.http(endpoint, write, token)[2], receipt)
+        stale = dict(write, key=str(uuid.uuid4()), content="stale edit")
+        self.error(editor, 409, "Conflict", endpoint, data=stale, token=token)
+        node.call("Grant.Revoke", target(grant["grant_ref"]))
+        refreshed = dict(stale, volume_version=node.get(binding[0])["reference"]["version"])
+        self.error(editor, 403, "PermissionDenied", endpoint, data=refreshed, token=token)
+        self.assertEqual(original.read_text(), write["content"])
+
+    def test_volume_edit_preserves_a_file_replaced_before_approval(self):
+        node = self.node
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        name = "item-01.txt"
+        version = node.get(binding[0])["reference"]["version"]
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        token = shell.pair()["token"]
+        request = {"key": key(), "path": name, "volume_version": version}
+        status, _, observed = shell.http("/api/volume-preview", request, token)
+        self.assertEqual(status, 200, observed)
+        edit = {"key": str(uuid.uuid4()), "name": name, "volume_version": version,
+                "file_revision": observed["file_revision"], "content": "the approved edit"}
+        status, _, receipt = shell.http("/api/volume-edit", edit, token)
+        self.assertEqual(status, 202, receipt)
+        task = receipt["task_id"]
+        self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+        new_file = root / "local-replacement"
+        new_file.write_bytes(b"x")
+        new_file.replace(root / name)
+        self.assertEqual(node.get(binding[0])["reference"]["version"], version)
+        node.approve(task)
+        result = node.wait(task)
+        self.assertEqual(result["lifecycle"], "Failed", result)
+        self.assertEqual(result["conditions"][0]["type"], "Conflict", result)
+        self.assertEqual((root / name).read_bytes(), b"x")
+        self.assertEqual(shell.http("/api/volume-edit", edit, token)[2], receipt)
+
+    def test_volume_edit_rejects_existing_files_outside_the_text_profile(self):
+        node = self.node
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        token = shell.pair()["token"]
+        version = node.get(binding[0])["reference"]["version"]
+        for name, contents in (("binary", b"\xff"), ("large", b"z" * 6145),
+                               ("carriage-return", b"line\r\n"), ("bom", b"\xef\xbb\xbftext")):
+            with self.subTest(name=name):
+                file = root / name
+                file.write_bytes(contents)
+                request = {"key": key(), "path": name, "volume_version": version}
+                status, _, observed = shell.http("/api/volume-preview", request, token)
+                self.assertEqual(status, 200, observed)
+                edit = {"key": str(uuid.uuid4()), "name": name, "volume_version": version,
+                        "file_revision": observed["file_revision"], "content": "short text"}
+                status, _, receipt = shell.http("/api/volume-edit", edit, token)
+                self.assertEqual(status, 202, receipt)
+                task = receipt["task_id"]
+                self.assertEqual(node.wait(task)["lifecycle"], "WaitingApproval")
+                node.approve(task)
+                result = node.wait(task)
+                self.assertEqual(result["lifecycle"], "Failed", result)
+                self.assertEqual(result["conditions"][0]["type"], "UnsupportedCapability", result)
+                self.assertEqual(file.read_bytes(), contents)
+                self.assertEqual(node.get(binding[0])["reference"]["version"], version)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):
+        root, _, binding = self.file_volume(preview=True, edit=True)
+        name = "a-note.txt"
+        original = "原始内容\n"
+        replacement = "新内容\n第二行\t正文\n"
+        (root / name).write_text(original)
+        (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
+        (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+        (root / "a-big.txt").write_bytes(b"x" * 7000)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        args = dict(origin=shell.origin, code=shell.code, fileEdit=True, filename=name,
+                    original=original, replacement=replacement, profile=str(self.node.base / "browser"))
+        task = subprocess.check_output(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")], input=json.dumps(args),
+                    text=True, timeout=60).strip()
+        self.assertEqual(self.node.wait(task)["lifecycle"], "WaitingApproval")
+        self.assertEqual((root / name).read_text(), original)
+        self.node.approve(task)
+        self.assertEqual(self.node.wait(task)["lifecycle"], "Succeeded")
+        self.assertEqual((root / name).read_text(), replacement)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_downloads_verified_volume_file_without_enabling_previews(self):
+        root, _, binding = self.file_volume(preview=True)
+        contents = bytes(range(256)) * 512
+        (root / "documents/binary.bin").write_bytes(contents)
+        shell = self.shell(files=binding, files_download=True)
+        downloads = self.node.base / "downloads"
+        downloads.mkdir()
+        digest = "sha256:" + hashlib.sha256(contents).hexdigest()
+        args = dict(origin=shell.origin, code=shell.code, fileDownload=True, digest=digest,
+                    downloads=str(downloads), profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=60)
+        self.assertEqual((downloads / f"psios-{digest.removeprefix('sha256:')}.bin").read_bytes(), contents)
+        self.assertEqual(shell.process.wait(timeout=5), 0)
+
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_previews_utf8_files_as_bounded_literal_text(self):
         root, _, binding = self.file_volume(preview=True)
@@ -294,6 +482,7 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(pair["observe_pci"])
         token = pair["token"]
         self.error(shell, 400, "InvalidArgument", route, data={"limit": 32}, token=token)
+        self.error(shell, 400, "InvalidArgument", route, data={"include_driver_module": "true"}, token=token)
         unknown = "sha256:" + "f" * 64
         self.error(shell, 400, "InvalidArgument", route,
                    data={"cursor": {"snapshot_digest": unknown, "offset": 0}}, token=token)
@@ -316,7 +505,12 @@ class ShellTests(unittest.TestCase):
                 break
         self.assertIsNone(cursor)
         self.assertEqual(actual, expected)
+        status, _, extended = shell.http(route, {"include_driver_module": True}, token)
+        self.assertEqual(status, 200, extended)
+        self.assertEqual(extended["devices"], linux_devices(include_driver_module=True)[:6])
         if first_cursor is not None:
+            self.error(shell, 409, "ResyncRequired", route,
+                       data={"cursor": first_cursor, "include_driver_module": True}, token=token)
             other, _ = self.pci_grant(scope)
             separate = self.shell(pci_delegation=other)
             self.error(separate, 409, "ResyncRequired", route, data={"cursor": first_cursor},
@@ -325,11 +519,38 @@ class ShellTests(unittest.TestCase):
         self.error(shell, 403, "PermissionDenied", route, data={}, token=token)
         self.assertEqual(shell.http("/api/node", {}, token)[0], 200)
 
+    @unittest.skipUnless(Path("/sys/bus/usb/devices").is_dir(), "requires Linux USB sysfs")
+    def test_usb_observation_keeps_its_own_request_schema_and_revocation(self):
+        scope = self.node.call("Node.Get", {})["reference"]["resource_id"]
+        grant = self.node.call("Grant.Issue", {"principal_id": "local-owner", "tool_targets": [scope],
+            "actions": ["node.usb", "task.submit", "task.read"], "units": 8, "ttl_seconds": 120})
+        delegation = grant["delegation_ref"]["resource_id"]
+        shell = self.shell(usb_delegation=delegation)
+        route = "/api/node-usb"
+        self.error(shell, 401, "AuthenticationRequired", route, data={})
+        pair = shell.pair()
+        self.assertTrue(pair["observe_usb"])
+        self.assertFalse(pair["observe_pci"])
+        token = pair["token"]
+        self.error(shell, 400, "InvalidArgument", route,
+                   data={"include_driver_module": True}, token=token)
+        request = self.node.prepare("node.usb", {"limit": 6}, delegation=delegation)
+        task = self.node.wait(self.node.call("Task.Submit", request)["task_id"])
+        self.assertEqual(task["lifecycle"], "Succeeded", task)
+        expected = self.node.call("Artifact.Read", {"reference": task["result"]["artifact_refs"][0]})
+        status, _, report = shell.http(route, {}, token)
+        self.assertEqual(status, 200, report)
+        identifiers = lambda devices: [(row["location"], row["vendor_id"], row["product_id"]) for row in devices]
+        self.assertEqual(identifiers(report["devices"]), identifiers(expected["devices"]))
+        self.assertEqual(report["boot_id"], expected["boot_id"])
+        self.node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.error(shell, 403, "PermissionDenied", route, data={}, token=token)
+
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER") and PCI_DEVICES.is_dir(),
                          "requires headless Chrome, Node.js and Linux PCI sysfs")
     def test_browser_pci_pages_clear_on_minimize_and_recheck_revocation(self):
-        addresses = sorted(path.name for path in PCI_DEVICES.iterdir())
-        if not (1 <= len(addresses) <= 256):
+        devices = linux_devices(include_driver_module=True)
+        if not (1 <= len(devices) <= 256):
             self.skipTest("the kernel PCI inventory is empty or exceeds the supported budget")
         scope = self.node.call("Node.Get", {})["reference"]["resource_id"]
         delegation, grant = self.pci_grant(scope)
@@ -337,7 +558,7 @@ class ShellTests(unittest.TestCase):
         parent, child = socket.socketpair()
         with parent, child:
             parent.settimeout(45)
-            args = dict(origin=shell.origin, code=shell.code, nodePci=True, addresses=addresses[:7],
+            args = dict(origin=shell.origin, code=shell.code, nodePci=True, devices=devices[:12],
                         profile=str(self.node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
@@ -459,6 +680,218 @@ class ShellTests(unittest.TestCase):
             args = dict(origin=shell.origin, code=shell.code, nodeResolver=True, node=node["reference"]["resource_id"],
                         boot=node["state"]["boot_id"], profile=str(self.node.base / "browser"),
                         control_fd=child.fileno())
+            with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                                   os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                                  stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
+                child.close()
+                try:
+                    browser.stdin.write(json.dumps(args).encode())
+                    browser.stdin.close()
+                    self.assertEqual(parent.recv(1), b"R")
+                    self.node.call("Grant.Revoke", target(grant))
+                    parent.sendall(b"K")
+                    self.assertEqual(browser.wait(timeout=35), 0)
+                finally:
+                    if browser.poll() is None:
+                        browser.kill()
+
+    def flatpak_grant(self, tool="node.flatpak_apps"):
+        node = self.node.call("Node.Get", {})["reference"]["resource_id"]
+        grant = self.node.call("Grant.Issue", {
+            "principal_id": "local-owner", "actions": [tool, "task.submit", "task.read"],
+            "tool_targets": [node], "units": 10, "ttl_seconds": 180,
+        })
+        return grant["delegation_ref"]["resource_id"], grant["grant_ref"]
+
+    def test_flatpak_endpoint_needs_an_explicit_node_delegation(self):
+        route = "/api/node-flatpak"
+        default = self.shell()
+        session = default.pair()
+        self.assertFalse(session["observe_flatpak"])
+        self.error(default, 404, "NotFound", route, data={}, token=session["token"])
+
+        wrong, _ = self.resolver_grant("profile-local")
+        configured = self.shell(flatpak_delegation=wrong)
+        self.error(configured, 401, "AuthenticationRequired", route, data={})
+        self.error(configured, 403, "PermissionDenied", route, data={}, token=configured.pair()["token"])
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_endpoint_pages_real_apps_and_checks_revocation(self):
+        route = "/api/node-flatpak"
+        expected = installed_apps()
+        delegation, grant = self.flatpak_grant()
+        other, _ = self.flatpak_grant()
+        shell = self.shell(flatpak_delegation=delegation)
+        other_shell = self.shell(flatpak_delegation=other)
+        session = shell.pair()
+        self.assertTrue(session["observe_flatpak"])
+        bearer = session["token"]
+        other_token = other_shell.pair()["token"]
+        self.error(shell, 400, "InvalidArgument", route, data={"installation": "user"}, token=bearer)
+
+        status, headers, first = shell.http(route, {"limit": 1}, bearer)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"), first)
+        self.assertEqual((first["scope"], first["applications"]), ("System", expected[:1]))
+        query = {"limit": 1, "cursor": first["next_cursor"]}
+        self.error(other_shell, 409, "ResyncRequired", route, data=query, token=other_token)
+        status, _, second = shell.http(route, query, bearer)
+        self.assertEqual((status, second["applications"], second["next_cursor"]), (200, expected[1:], None))
+        self.assertEqual(second["snapshot_digest"], first["snapshot_digest"])
+        self.node.call("Grant.Revoke", target(grant))
+        self.error(shell, 403, "PermissionDenied", route, data={}, token=bearer)
+        self.assertEqual(shell.http("/api/node", {}, bearer)[0], 200)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
+                         "requires real Flatpak deployments, headless Chrome and Node.js")
+    def test_browser_flatpak_clears_results_on_minimize_and_revocation(self):
+        expected = installed_apps()
+        delegation, grant = self.flatpak_grant()
+        shell = self.shell(flatpak_delegation=delegation)
+        self.check_flatpak_browser(shell, grant, expected)
+
+    def apply_flatpak_override(self):
+        command = [FLATPAK, "override", "--system"]
+        app = FIXTURE_APPS[0]
+        subprocess.run([*command, "--socket=wayland", "--filesystem=xdg-documents:ro",
+                        "--talk-name=org.freedesktop.Notifications", "--env=PSIOS_QA_CONTEXT=hidden-sample", app],
+                       check=True, timeout=10)
+        self.addCleanup(subprocess.run, [*command, "--reset", app], check=True, timeout=10)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_context_requires_its_own_grant_and_exact_deployment(self):
+        route = "/api/node-flatpak-context"
+        app = installed_apps()[0]
+        query = dict(reference=app["reference"], expected_commit=app["commit"])
+        inventory, _ = self.flatpak_grant()
+        plain = self.shell(flatpak_delegation=inventory)
+        pair = plain.pair()
+        self.assertFalse(pair["observe_flatpak_context"])
+        self.error(plain, 404, "NotFound", route, data=query, token=pair["token"])
+
+        wrong = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=inventory)
+        self.error(wrong, 403, "PermissionDenied", route, data=query, token=wrong.pair()["token"])
+        context, grant = self.flatpak_grant(CONTEXT_TOOL)
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context)
+        session = shell.pair()
+        self.assertTrue(session["observe_flatpak_context"])
+        bearer = session["token"]
+        self.error(shell, 409, "PreconditionFailed", route, data=dict(query, expected_commit="0" * 64), token=bearer)
+        self.apply_flatpak_override()
+        status, headers, reported = shell.http(route, query, bearer)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"), reported)
+        self.assertEqual((reported["reference"], reported["commit"]), (app["reference"], app["commit"]))
+        permissions = reported["permissions"]
+        self.assertIn("wayland;", permissions["context"]["sockets"])
+        self.assertIn("xdg-documents:ro;", permissions["context"]["filesystems"])
+        self.assertEqual(permissions["session_bus_policy"]["org.freedesktop.Notifications"], "talk")
+        self.assertNotIn("hidden-sample", json.dumps(reported))
+        self.node.call("Grant.Revoke", target(grant))
+        self.error(shell, 403, "PermissionDenied", route, data=query, token=bearer)
+        self.assertEqual(shell.http("/api/node-flatpak", {}, bearer)[0], 200)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_context_rechecks_revocation_before_delivering_the_result(self):
+        self.apply_flatpak_override()
+        app = installed_apps()[0]
+        query = dict(reference=app["reference"], expected_commit=app["commit"])
+        inventory, _ = self.flatpak_grant()
+        context, grant = self.flatpak_grant(CONTEXT_TOOL)
+        node = self.node
+        proxy = node.base / "flatpak-context-race.sock"
+        waiting, release = Event(), Event()
+        methods = ("Principal.WhoAmI", "Capability.CheckLocalReadTool", "Task.Prepare", "Task.Submit", "Task.Wait",
+                   "Artifact.ReadChunk", "Capability.CheckLocalReadTool")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(2) as pool:
+            listener.bind(str(proxy))
+            listener.listen()
+            listener.settimeout(8)
+            forwarded = pool.submit(self.relay, listener, methods, "Artifact.ReadChunk", waiting, release)
+            shell = Shell(node, node.witness / "owner.token", proxy, flatpak_delegation=inventory,
+                          flatpak_context_delegation=context)
+            self.addCleanup(shell.close)
+            result = pool.submit(shell.http, "/api/node-flatpak-context", query, shell.pair()["token"])
+            try:
+                self.assertTrue(waiting.wait(8))
+                node.call("Grant.Revoke", target(grant))
+            finally:
+                release.set()
+            forwarded.result(8)
+            status, headers, denied = result.result(8)
+            self.assertEqual((status, headers["Cache-Control"], denied["error"]["code"]),
+                             (403, "no-store", "PermissionDenied"))
+            self.assertNotIn("permissions", denied)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
+                         "requires real Flatpak deployments, headless Chrome and Node.js")
+    def test_browser_flatpak_context_clears_on_minimize_and_leaves_catalog_authorized(self):
+        self.apply_flatpak_override()
+        expected = installed_apps()
+        inventory, _ = self.flatpak_grant()
+        context, grant = self.flatpak_grant(CONTEXT_TOOL)
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context)
+        self.check_flatpak_browser(shell, grant, expected, context=True)
+
+    def flatpak_runtime(self, application):
+        def info(field, reference):
+            return subprocess.check_output([FLATPAK, "info", "--system", "--show-" + field, reference],
+                                           text=True, timeout=12).strip()
+
+        runtime = info("runtime", application["reference"])
+        reference = runtime if runtime.startswith("runtime/") else "runtime/" + runtime
+        return dict(reference=reference, commit=info("commit", reference))
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK"), "requires disposable real system Flatpak deployments")
+    def test_flatpak_runtime_projects_the_exact_deployment_under_its_own_grant(self):
+        route = "/api/node-flatpak-runtime"
+        app = installed_apps()[0]
+        query = dict(reference=app["reference"], expected_commit=app["commit"])
+        inventory, _ = self.flatpak_grant()
+        context, _ = self.flatpak_grant(CONTEXT_TOOL)
+        runtime, grant = self.flatpak_grant(RUNTIME_TOOL)
+
+        plain = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context)
+        session = plain.pair()
+        self.assertFalse(session["observe_flatpak_runtime"])
+        self.error(plain, 404, "NotFound", route, data=query, token=session["token"])
+
+        wrong = self.shell(flatpak_delegation=inventory, flatpak_runtime_delegation=context)
+        self.error(wrong, 403, "PermissionDenied", route, data=query, token=wrong.pair()["token"])
+
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context,
+                           flatpak_runtime_delegation=runtime)
+        self.error(shell, 401, "AuthenticationRequired", route, data=query)
+        session = shell.pair()
+        self.assertTrue(session["observe_flatpak_runtime"])
+        bearer = session["token"]
+        self.error(shell, 400, "InvalidArgument", route, data=dict(query, installation="user"), token=bearer)
+        self.error(shell, 409, "PreconditionFailed", route, data=dict(query, expected_commit="0" * 64), token=bearer)
+        status, headers, report = shell.http(route, query, bearer)
+        self.assertEqual((status, headers["Cache-Control"], report["scope"]), (200, "no-store", "System"))
+        self.assertEqual(report["application"], dict(reference=app["reference"], commit=app["commit"]))
+        self.assertEqual(report["runtime"], self.flatpak_runtime(app))
+        self.node.call("Grant.Revoke", target(grant))
+        self.error(shell, 403, "PermissionDenied", route, data=query, token=bearer)
+        self.assertEqual(shell.http("/api/node-flatpak-context", query, bearer)[0], 200)
+        self.assertEqual(shell.http("/api/node-flatpak", {}, bearer)[0], 200)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_FLATPAK") and os.getenv("PSIOS_TEST_SHELL_BROWSER"),
+                         "requires Flatpak and headless Chrome")
+    def test_browser_flatpak_runtime_clears_and_keeps_the_separate_permission_view(self):
+        self.apply_flatpak_override()
+        expected = installed_apps()
+        inventory, _ = self.flatpak_grant()
+        context, _ = self.flatpak_grant(CONTEXT_TOOL)
+        runtime, grant = self.flatpak_grant(RUNTIME_TOOL)
+        shell = self.shell(flatpak_delegation=inventory, flatpak_context_delegation=context,
+                           flatpak_runtime_delegation=runtime)
+        self.check_flatpak_browser(shell, grant, expected, context=True, runtime=self.flatpak_runtime(expected[0]))
+
+    def check_flatpak_browser(self, shell, grant, expected, context=False, runtime=None):
+        parent, child = socket.socketpair()
+        with parent, child:
+            parent.settimeout(20)
+            args = dict(origin=shell.origin, code=shell.code, nodeFlatpak=expected, flatpakContext=context,
+                        flatpakRuntime=runtime, profile=str(self.node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                   stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:
@@ -1464,6 +1897,36 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(self.node.call("Task.Get", {"id": task}), before)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_exports_and_restores_only_the_current_identity_layout(self):
+        task = self.node.submit("system.status", {})
+        before = self.node.wait(task)
+        self.assertEqual(before["lifecycle"], "Succeeded")
+        other = self.node.call("Agent.Register", {"name": "layout-other-principal"})
+        identity = self.node.base / "layout-other.token"
+        identity.touch(mode=0o600)
+        identity.write_text(other["token"])
+        _, _, files = self.file_volume()
+        writer, reader, refused = self.shell(files=files), self.shell(), self.shell(identity)
+        another = Node(self.node.binaries)
+        self.addCleanup(another.close)
+        other_node = Shell(another, another.witness / "owner.token")
+        self.addCleanup(other_node.close)
+        downloads = self.node.base / "layouts"
+        downloads.mkdir(mode=0o700)
+        args = dict(origin=writer.origin, code=writer.code, layoutTransfer=True, task=task,
+                    reader=dict(origin=reader.origin, code=reader.code),
+                    other=dict(origin=refused.origin, code=refused.code),
+                    otherNode=dict(origin=other_node.origin, code=other_node.code), volume=files[0],
+                    node=self.node.call("Node.Get", {})["reference"]["resource_id"],
+                    profile=str(self.node.base / "browser"), downloads=str(downloads))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=75)
+        for shell in (writer, reader, refused, other_node):
+            self.assertEqual(shell.process.wait(timeout=5), 0)
+        self.assertEqual(self.node.call("Task.Get", {"id": task}), before)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_moves_and_resizes_windows_without_changing_tasks(self):
         task = self.node.submit("system.status", {})
         before = self.node.wait(task)
@@ -1649,6 +2112,8 @@ class ShellTests(unittest.TestCase):
         token = session["token"]
         self.assertTrue(token != shell.code and token != self.node.owner.strip())
         self.error(shell, 401, "AuthenticationRequired", "/api/node", data={}, token=shell.code)
+        self.assertFalse(session["observe_usb"])
+        self.error(shell, 404, "NotFound", "/api/node-usb", data={}, token=token)
         self.error(shell, 404, "NotFound", "/api/call", data={"method": "Task.Submit"}, token=token)
         self.error(shell, 404, "NotFound", "/api/node", method="GET", token=token)
         self.error(shell, 405, "InvalidArgument", "/api/node", method="OPTIONS", token=token)
@@ -1981,3 +2446,106 @@ class ShellTests(unittest.TestCase):
             self.assertIsNone(headers["Content-Disposition"])
             self.assertEqual(shell.process.wait(timeout=5), 0)
             self.assertFalse(select.select([listener], [], [], 0)[0], "download requested another Core chunk")
+
+    def test_volume_download_rechecks_revocation_before_delivering_the_attachment(self):
+        node = self.node
+        _, grant, binding = self.file_volume(preview=True)
+        version = node.get(binding[0])["reference"]["version"]
+        proxy = node.base / "volume-download-revoke.sock"
+        waiting, release = Event(), Event()
+        methods = ("Principal.WhoAmI", "Task.Prepare", "Task.Submit", "Task.Wait",
+                   "Artifact.ReadChunk", "Capability.CheckLocalReadTool")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(2) as pool:
+            listener.bind(str(proxy))
+            listener.listen()
+            listener.settimeout(8)
+            forwarding = pool.submit(self.relay, listener, methods, "Artifact.ReadChunk", waiting, release)
+            shell = Shell(node, node.witness / "owner.token", proxy, files=binding, files_download=True)
+            self.addCleanup(shell.close)
+            body = {"path": "documents/会议记录.txt", "volume_version": version}
+            download = pool.submit(shell.http, "/api/volume-download", body, shell.pair()["token"])
+            try:
+                self.assertTrue(waiting.wait(8), "the last Core chunk did not reach the relay")
+                node.call("Grant.Revoke", target(grant["grant_ref"]))
+            finally:
+                release.set()
+            status, headers, fault = download.result(8)
+            self.assertEqual(status, 403)
+            self.assertEqual(fault["error"]["code"], "PermissionDenied")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertIsNone(headers["Content-Disposition"])
+            self.assertIsNone(headers["X-PsiOS-Digest"])
+            forwarding.result(8)
+
+    def test_logout_during_volume_download_stops_before_submitting_the_prepared_task(self):
+        node = self.node
+        _, _, binding = self.file_volume(preview=True)
+        version = node.get(binding[0])["reference"]["version"]
+        proxy = node.base / "volume-download.sock"
+        waiting, release = Event(), Event()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(2) as pool:
+            listener.bind(str(proxy))
+            listener.listen()
+            listener.settimeout(8)
+            forwarding = pool.submit(self.relay, listener, ("Principal.WhoAmI", "Task.Prepare"),
+                                     "Task.Prepare", waiting, release)
+            shell = Shell(node, node.witness / "owner.token", proxy, files=binding, files_download=True)
+            self.addCleanup(shell.close)
+            token = shell.pair()["token"]
+            body = {"path": "documents/会议记录.txt", "volume_version": version}
+            download = pool.submit(shell.http, "/api/volume-download", body, token)
+            try:
+                self.assertTrue(waiting.wait(8))
+                self.assertEqual(shell.http("/api/logout", {}, token)[0], 200)
+            finally:
+                release.set()
+            forwarding.result(8)
+            status, headers, fault = download.result(8)
+            self.assertEqual((status, fault["error"]["code"]), (401, "AuthenticationRequired"))
+            self.assertIsNone(headers["Content-Disposition"])
+            self.assertEqual(shell.process.wait(timeout=5), 0)
+            self.assertFalse(select.select([listener], [], [], 0)[0], "download submitted a Core Task after logout")
+
+
+@unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_PRIOR_BIN_DIR"), "requires exact prior Core binaries")
+class ShellEditMigrationTests(unittest.TestCase):
+    def test_pending_write_approvals_keep_their_inputs_after_upgrade_and_restart(self):
+        previous = Path(os.environ["PSIOS_TEST_SHELL_PRIOR_BIN_DIR"]).resolve()
+        current = Path(os.environ["PSIOS_TEST_BIN_DIR"]).resolve()
+        node = Node(previous)
+        self.addCleanup(node.close)
+        volume = node.perform("volume.create", {"name": "text-edit-upgrade"})["resource_id"]
+        identity = node.call("Node.Get", {})["reference"]
+        initial = {"name": "draft.txt", "content": "legacy", **target(node.get(volume)["reference"])}
+        legacy = node.submit("volume.write", initial)
+        self.assertEqual(node.wait(legacy)["lifecycle"], "WaitingApproval")
+
+        node.stop()
+        prior_daemon = node.daemon.copy()
+        node.daemon[0] = str(current / "psiosd")
+        rehearsal = json.loads(subprocess.check_output([*node.daemon, "verify", "--rehearse-migration"], timeout=40))
+        self.assertEqual(rehearsal["database_format"], 151)
+        self.assertTrue(rehearsal["migration_required"])
+        destination = rehearsal["migration_rehearsal"]["target_format"]
+        self.assertGreaterEqual(destination, 156)
+        node.start()
+        self.assertEqual(node.call("Node.Get", {})["reference"], identity)
+        node.approve(legacy)
+        self.assertEqual(node.wait(legacy)["lifecycle"], "Succeeded")
+
+        ref = node.get(volume)["reference"]
+        observation = node.perform("volume.read_chunk", {"target": target(ref), "path": initial["name"],
+                                                         "offset": 0, "limit": 6144})
+        edit = dict(initial, expected_resource_version=ref["version"],
+                    expected_file_revision=observation["file_revision"], content="after approval")
+        pending = node.submit("volume.write", edit)
+        self.assertEqual(node.wait(pending)["lifecycle"], "WaitingApproval")
+        node.stop()
+        refused = subprocess.run([*prior_daemon, "check"], capture_output=True, timeout=15)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"SchemaVersionUnsupported", refused.stderr)
+        node.start()
+        node.approve(pending)
+        self.assertEqual(node.wait(pending)["lifecycle"], "Succeeded")
+        self.assertEqual((node.state / "volumes" / volume / "data" / initial["name"]).read_text(), edit["content"])
+        self.assertEqual(node.call("Node.Get", {})["reference"], identity)

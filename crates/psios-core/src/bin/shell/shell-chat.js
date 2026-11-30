@@ -9,19 +9,22 @@ export function chatView(request, byId, element, message) {
   const earlier = byId("chat-history-previous");
   const later = byId("chat-history-next");
   const threadBack = byId("chat-thread-back");
+  const search = byId("chat-search");
+  const searchInput = byId("chat-search-input");
+  const searchClear = byId("chat-search-clear");
+  const searchStatus = byId("chat-search-status");
 
   let listRevision = 0;
   let historyRevision = 0;
   let directory = [null];
   let nextConversation = null;
-  let history = [null];
-  let roomHistory = [null];
+  let history = {};
+  let roomHistory = {};
   let nextMessage = null;
   let selection = null;
   let selectedName = "";
-  let threadId = null;
   const composer = chatComposer(request, byId, message, (id, root) => {
-    if (selection === id && threadId === root) void loadHistory(id, selectedName, history, root);
+    if (selection === id && history.root === root) void loadHistory(id, selectedName, history);
   });
 
   function clearHistory() {
@@ -30,6 +33,9 @@ export function chatView(request, byId, element, message) {
     composer.hide();
     title.textContent = "会话历史";
     threadBack.hidden = true;
+    searchInput.value = "";
+    searchClear.hidden = true;
+    message(searchStatus, "");
     content.replaceChildren();
     earlier.disabled = later.disabled = true;
   }
@@ -44,8 +50,9 @@ export function chatView(request, byId, element, message) {
   }
 
   function reset() {
-    directory = history = roomHistory = [null];
-    nextConversation = nextMessage = selection = threadId = null;
+    directory = [null];
+    history = roomHistory = {};
+    nextConversation = nextMessage = selection = null;
     selectedName = "";
     hide();
   }
@@ -58,47 +65,51 @@ export function chatView(request, byId, element, message) {
       at.dateTime = item.accepted_at;
       entry.append(element("strong", item.from, "mono"), at,
                    element("p", item.text ?? "当前消息类型无法显示。"));
-      if (!threadId && item.thread_id) {
+      if (!history.root && item.thread_id) {
         const open = element("button", "打开线程");
         open.type = "button";
         open.dataset.threadId = item.thread_id;
-        open.addEventListener("click", () => loadHistory(selection, selectedName, [null], item.thread_id, true));
+        open.addEventListener("click", () => loadHistory(selection, selectedName,
+          { root: item.thread_id, term: history.term, focus: true }));
         entry.append(open);
       }
       thread.append(entry);
     }
-    content.replaceChildren(items.length ? thread : element("p", "当前没有可见消息。", "empty"));
+    const empty = history.term ? "没有匹配消息。" : "当前没有可见消息。";
+    content.replaceChildren(items.length ? thread : element("p", empty, "empty"));
   }
 
-  async function loadHistory(id, name, pages = [null], root = null, focus = false) {
+  async function loadHistory(id, name, { pages = [null], root = null, term = null, focus = false } = {}) {
     const revision = ++historyRevision;
-    if (selection !== id || threadId !== root) composer.hide();
+    if (selection !== id || history.root !== root) composer.hide();
     selection = id;
     selectedName = name;
-    threadId = root;
+    history = { pages, root, term };
     for (const button of rows.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.conversationId === id));
     }
     title.textContent = root ? `${name} · 线程` : name;
     threadBack.hidden = !root;
+    searchInput.value = term ?? "";
+    searchClear.hidden = term === null;
+    message(searchStatus, "");
     detail.hidden = false;
     content.replaceChildren(element("p", "正在读取消息…"));
     earlier.disabled = later.disabled = true;
     if (focus) detail.focus();
     try {
-      const page = await request("/api/conversation-messages", { id, cursor: pages.at(-1), thread_id: root });
+      const page = await request("/api/conversation-messages", { id, cursor: pages.at(-1), thread_id: root, contains: term });
       if (revision !== historyRevision) return;
-      history = pages;
-      if (!root) roomHistory = pages;
+      if (!root) roomHistory = history;
       nextMessage = page.next_cursor;
       renderHistory(page.items);
       composer.show(id, root);
-      earlier.disabled = history.length === 1;
+      earlier.disabled = pages.length === 1;
       later.disabled = !nextMessage;
     } catch (error) {
       if (revision !== historyRevision) return;
       if (error.code === "CursorExpired" && pages.length > 1) {
-        await loadHistory(id, name, [null], root, focus);
+        await loadHistory(id, name, { root, term, focus });
         return;
       }
       composer.hide();
@@ -106,7 +117,7 @@ export function chatView(request, byId, element, message) {
     }
   }
 
-  async function loadList(pages = directory, selected = selection, savedHistory = history, savedThread = threadId) {
+  async function loadList(pages = directory, selected = selection, savedHistory = history) {
     hide();
     const revision = listRevision;
     message(notice, "正在读取会话…");
@@ -123,7 +134,7 @@ export function chatView(request, byId, element, message) {
         name.type = "button";
         name.dataset.conversationId = conversation.id;
         name.setAttribute("aria-pressed", "false");
-        name.addEventListener("click", () => loadHistory(conversation.id, conversation.name, [null], null, true));
+        name.addEventListener("click", () => loadHistory(conversation.id, conversation.name, { focus: true }));
         const cell = element("td");
         cell.append(name);
         const kind = conversation.kind === "DirectMessage" ? "私聊" : "房间";
@@ -136,24 +147,40 @@ export function chatView(request, byId, element, message) {
       byId("chat-empty").hidden = page.items.length !== 0;
       message(notice, "");
       selection = null;
-      threadId = null;
+      history = {};
       const restored = page.items.find(conversation => conversation.id === selected);
-      if (restored) void loadHistory(restored.id, restored.name, savedHistory, savedThread);
+      if (restored) void loadHistory(restored.id, restored.name, savedHistory);
     } catch (error) {
       if (revision === listRevision) message(notice, error.message, true);
     }
   }
 
-  previous.addEventListener("click", () => loadList(directory.slice(0, -1), null, [null]));
-  next.addEventListener("click", () => loadList([...directory, nextConversation], null, [null]));
-  earlier.addEventListener("click", () => loadHistory(selection, selectedName, history.slice(0, -1), threadId));
-  later.addEventListener("click", () => loadHistory(selection, selectedName, [...history, nextMessage], threadId));
-  threadBack.addEventListener("click", () => loadHistory(selection, selectedName, roomHistory, null, true));
+  previous.addEventListener("click", () => loadList(directory.slice(0, -1), null));
+  next.addEventListener("click", () => loadList([...directory, nextConversation], null));
+  earlier.addEventListener("click", () => loadHistory(selection, selectedName,
+    { ...history, pages: history.pages.slice(0, -1) }));
+  later.addEventListener("click", () => loadHistory(selection, selectedName,
+    { ...history, pages: [...history.pages, nextMessage] }));
+  threadBack.addEventListener("click", () => loadHistory(selection, selectedName, { ...roomHistory, focus: true }));
+  search.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!selection) return;
+    const term = searchInput.value || null;
+    if (term && new TextEncoder().encode(term).length > 256) {
+      message(searchStatus, "搜索词最多包含 256 个 UTF-8 字节。", true);
+      return;
+    }
+    void loadHistory(selection, selectedName, { root: history.root, term });
+  });
+  searchClear.addEventListener("click", () => {
+    searchInput.focus();
+    void loadHistory(selection, selectedName, { root: history.root });
+  });
   byId("close-chat").addEventListener("click", () => {
     const button = rows.querySelector('button[aria-pressed="true"]');
-    selection = threadId = null;
+    selection = null;
     selectedName = "";
-    history = roomHistory = [null];
+    history = roomHistory = {};
     clearHistory();
     button?.setAttribute("aria-pressed", "false");
     button?.focus();
@@ -162,7 +189,7 @@ export function chatView(request, byId, element, message) {
     show: loadList, hide,
     reset() { reset(); composer.reset(); },
     capability: composer.capability,
-    refresh: () => loadList([null], selection, [null]),
+    refresh: () => loadList([null], selection, { ...history, pages: [null] }),
   };
 }
 

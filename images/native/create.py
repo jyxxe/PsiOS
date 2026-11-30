@@ -51,13 +51,22 @@ TRIAL_BOOT_MODE = "IsolatedTrial"
 TRIAL_RECEIPT_FORMAT = 7
 E1000E_RECEIPT_FORMAT = 8
 E1000E_MODULE = "psios-e1000e.ko"
+EFIVARFS_MODULE = "psios-efivarfs.ko"
+LOCAL_VT_MODULES = ("psios-drm-sysfb-helper.ko", "psios-simpledrm.ko")
+LOCAL_VT_RECEIPT_FORMAT = 14
+LOCAL_VT_SERVICE = "tty1::respawn:/sbin/getty 38400 tty1 linux"
 DHCP_SERVICE = "::respawn:/bin/sh /psios-dhcp"
+DHCP_SLAAC = "dhcp-slaac"
+DHCP_SLAAC_SERVICE = DHCP_SERVICE + " " + DHCP_SLAAC
+DHCP_SLAAC_RECEIPT_FORMAT = 13
 STATIC_SERVICE = "::once:/bin/sh /psios-dhcp "
 SLAAC_RECEIPT_FORMAT = 10
 SLAAC = "slaac"
 SLAAC_SERVICE = STATIC_SERVICE + SLAAC
 RDNSS = "slaac-rdnss"
 RDNSS_RECEIPT_FORMAT = 11
+USB_RECEIPT_FORMAT = 12
+USB_INVENTORY = "XhciInventory"
 RDNSS_PROGRAM = "sbin/dhcpcd"
 RDNSS_PACKAGES = {"dhcpcd-10.5.2-r1": (RDNSS_PROGRAM,)}
 RDNSS_ACCOUNT = {
@@ -74,10 +83,30 @@ SSH_PACKAGES = {
     "openssh-keygen-10.2_p1-r1": ("usr/bin/ssh-keygen",),
 }
 SSH_PROGRAMS = tuple(file for files in SSH_PACKAGES.values() for file in files)
+SEPARATE_CORE_IDENTITY = "SeparateOwnerV1"
+SEPARATE_CORE_UID = 1001
+SEPARATE_CORE_ACCOUNT = {
+    "passwd": ("0644", f"psios-core:x:{SEPARATE_CORE_UID}:{SEPARATE_CORE_UID}:PsiOS Core:/:/bin/false"),
+    "group": ("0644", f"psios-core:x:{SEPARATE_CORE_UID}:"),
+    "shadow": ("0600", "psios-core:!:0:0:99999:7:::"),
+}
+SEPARATE_OWNER_CONFIG = {
+    "owner_peer_uid": 1000,
+    "owner_client": {"service_uid": SEPARATE_CORE_UID, "credential_file": "/run/psios-owner/token"},
+}
+SEPARATE_CORE_SERVICE = "::respawn:/bin/su -s /bin/sh psios-core -c 'exec /bin/psiosd serve'"
+CA_PACKAGE = "ca-certificates-bundle-20261020-r0"
+CA_PACKAGE_SHA256 = "a4c5de1bf37652cd98cbe71aec209512ae0508a964961957a6c9650f795e46c4"
+CA_PEM_SHA256 = "5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b"
+CA_PEM = "psios-ca-certificates.crt"
+CA_LICENSE = "psios-ca-certificates.LICENSE"
 TZDATA = "tzdata-2026f-r0"
 ZONEINFO = "usr/share/zoneinfo"
 ZONE_ARCHIVE = "psios-zoneinfo.tar"
 TIMEZONE_COMMAND = "usr/bin/psios-timezone"
+HOSTNAME_COMMAND = "usr/bin/psios-hostname"
+CONSOLE_PASSWORD_COMMAND = "usr/bin/psios-console-password"
+OS_RELEASE = "usr/lib/os-release"
 
 
 @dataclass(frozen=True)
@@ -111,6 +140,12 @@ class Layout:
         if self.raw_disk_bytes is not None:
             raise ValueError("source capacity does not match the previously recorded raw disk size")
         return replace(self, raw_disk_bytes=size)
+
+    def with_expanded_home(self, home_mib):
+        if home_mib <= self.home_mib:
+            raise ValueError("expanded home capacity must exceed the previous home size")
+        layout = Layout(self.state_mib, home_mib)
+        return layout.for_source(max(layout.disk_bytes, self.disk_bytes))
 
     @property
     def partitions(self):
@@ -164,7 +199,6 @@ class CoreLimits:
 class TrialInput:
     disk_uuid: uuid.UUID
     configuration_sha256: str
-    secure_boot_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,15 +367,15 @@ def validate_persisted_static(work, state, version):
         raise ValueError(f"invalid persisted static IPv{version} profile") from e
 
 
-def validate_persisted_e1000e(work, state):
+def validate_persisted_dhcp(work, state, launcher):
     raw = read_root_file(work, state, "/etc/psios/dhcp-mac", 18, "0600")
     try:
         mac = unicast_mac(raw.decode("ascii").removesuffix("\n"))
     except (UnicodeError, argparse.ArgumentTypeError) as error:
-        raise ValueError("invalid persisted e1000e DHCP MAC") from error
+        raise ValueError("invalid persisted DHCP MAC") from error
     inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
-    if raw != (mac + "\n").encode("ascii") or inittab.splitlines().count(DHCP_SERVICE.encode()) != 1:
-        raise ValueError("invalid persisted e1000e DHCP configuration or launcher")
+    if raw != (mac + "\n").encode("ascii") or inittab.splitlines().count(launcher.encode()) != 1:
+        raise ValueError("invalid persisted DHCP configuration or launcher")
 
 
 def validate_persisted_slaac(work, state, mode):
@@ -365,6 +399,9 @@ def validate_persisted_slaac(work, state, mode):
 
 def validate_persisted_network(work, state, receipt):
     profile = receipt.get("network_profile")
+    if profile == DHCP_SLAAC:
+        validate_persisted_dhcp(work, state, DHCP_SLAAC_SERVICE)
+        return
     if profile in RA_SERVICES:
         validate_persisted_slaac(work, state, profile)
         return
@@ -378,11 +415,21 @@ def validate_persisted_network(work, state, receipt):
     if "wired_driver" not in receipt:
         return
     if mode is None:
-        validate_persisted_e1000e(work, state)
+        validate_persisted_dhcp(work, state, DHCP_SERVICE)
         return
     inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
     if inittab.splitlines().count((STATIC_SERVICE + mode).encode()) != 1:
         raise ValueError("invalid persisted e1000e static launcher")
+
+
+def validate_persisted_vt(work, state):
+    inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
+    secure_ttys = read_root_file(work, state, "/etc/securetty", 1024, "0(?:600|644)")
+    local_entries = [line for line in inittab.splitlines()
+                     if line.lstrip().split(b":", 1)[0] in (b"tty1", b"/dev/tty1")]
+    root_terminals = [line.split(b"#", 1)[0].strip() for line in secure_ttys.splitlines()]
+    if local_entries != [LOCAL_VT_SERVICE.encode()] or {b"tty1", b"/dev/tty1"}.intersection(root_terminals):
+        raise ValueError("invalid persisted local console configuration")
 
 
 def validate_persisted_ssh(work, state):
@@ -400,19 +447,32 @@ def host_config(seed, args):
     (seed / "etc/group").write_text("root:x:0:\npsios:x:1000:\n")
     (seed / "etc/shadow").write_bytes(b"root:" + root + b":0:0:99999:7:::\npsios:" + operator + b":0:0:99999:7:::\n")
     (seed / "etc/shadow").chmod(0o600)
-    (seed / "etc/os-release").write_text('NAME=PsiOS\nID=psios\nPRETTY_NAME="PsiOS amd64 development image"\n')
+    (seed / "etc/os-release").symlink_to("../" + OS_RELEASE)
     if args.hostname:
         (seed / "etc/hostname").write_text(args.hostname + "\n")
     if args.timezone:
         (seed / "etc/localtime").symlink_to("../" + ZONEINFO + "/" + args.timezone)
     (seed / "etc/securetty").write_text("ttyS0\n")
     (seed / "etc/issue").write_text("PsiOS amd64 development console\n")
-    (seed / "etc/psios/core.json").write_text(json.dumps({
-        "state_dir": "/var/lib/psios", "witness_dir": "/var/lib/psios.witness", "socket": "/run/psios/api.sock"}))
-    daemon = LIMITED_SERVICE if args.core_limits else "::respawn:/bin/su -s /bin/sh psios -c 'exec /bin/psiosd serve'"
+    if args.maintenance_console:
+        (seed / "etc/psios/maintenance-console").write_text("enabled\n")
+    config = {"state_dir": "/var/lib/psios", "witness_dir": "/var/lib/psios.witness", "socket": "/run/psios/api.sock"}
+    daemon = "::respawn:/bin/su -s /bin/sh psios -c 'exec /bin/psiosd serve'"
+    if getattr(args, "separate_core_owner", False):
+        config.update(SEPARATE_OWNER_CONFIG)
+        daemon = SEPARATE_CORE_SERVICE
+        for name, (_, entry) in SEPARATE_CORE_ACCOUNT.items():
+            with (seed / "etc" / name).open("a") as accounts:
+                accounts.write(entry + "\n")
+    (seed / "etc/psios/core.json").write_text(json.dumps(config))
+    if args.core_limits:
+        daemon = LIMITED_SERVICE
     inittab = (f"{daemon}\nttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100\n"
                "::shutdown:/bin/sh /psios-shutdown\n")
-    if args.network_profile in RA_SERVICES:
+    if args.dhcp_mac:
+        (seed / "etc/psios/dhcp-mac").write_text(args.dhcp_mac + "\n")
+        inittab += (DHCP_SLAAC_SERVICE if args.network_profile == DHCP_SLAAC else DHCP_SERVICE) + "\n"
+    elif args.network_profile in RA_SERVICES:
         (seed / "etc/psios/slaac").write_text(args.slaac_network)
         inittab += RA_SERVICES[args.network_profile] + "\n"
     elif args.network_profile:
@@ -420,9 +480,6 @@ def host_config(seed, args):
             if config:
                 (seed / "etc/psios" / name).write_text(config)
         inittab += STATIC_SERVICE + STATIC_MODES[args.network_profile] + "\n"
-    elif args.dhcp_mac:
-        (seed / "etc/psios/dhcp-mac").write_text(args.dhcp_mac + "\n")
-        inittab += DHCP_SERVICE + "\n"
     if args.dhcp_mac or args.network_profile:
         (seed / "etc/resolv.conf").symlink_to("/run/psios-network/resolv.conf")
     if args.ssh_authorized_key:
@@ -438,6 +495,8 @@ def host_config(seed, args):
         for name, (_, account) in RDNSS_ACCOUNT.items():
             with (seed / "etc" / name).open("ab") as accounts:
                 accounts.write(account + b"\n")
+    if args.local_vt:
+        inittab += LOCAL_VT_SERVICE + "\n"
     (seed / "etc/inittab").write_text(inittab)
     # Target permissions are independent of the builder's umask.
     for path in (seed / "etc").rglob("*"):
@@ -445,6 +504,8 @@ def host_config(seed, args):
             path.chmod(0o755 if path.is_dir() else (0o600 if path.name in
                        ("shadow", "dhcp-mac", "static-ipv4", "static-ipv6", "slaac") else 0o644))
     (seed / "etc").chmod(0o755)
+    if args.maintenance_console:
+        (seed / "etc/psios/maintenance-console").chmod(0o444)
 
 
 def core_programs(work):
@@ -525,29 +586,51 @@ def prepare_timezones(work, pins, *, tools=None):
     return zones
 
 
-def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, network_profile=None, tools=None):
-    base = boot_media.prepare_kernel(work, args.kernel_iso, tools=tools)
-    if wired_driver == "e1000e":
-        if shutil.which("unsquashfs") is None:
-            raise ValueError("building the e1000e profile requires unsquashfs")
-        modloop = work / "modloop"
-        with modloop.open("xb") as out:
-            command = boot_media.tool_command(["isoinfo", "-R", "-i", work / "base.iso", "-x", "/boot/modloop-virt"], tools)
-            subprocess.run(command,
-                           stdout=out, check=True, timeout=30, preexec_fn=file_limit(base["size_bytes"]))
-        expected = base["e1000e_module"]
-        module = work / E1000E_MODULE
+def prepare_kernel_modules(work, base, modules, *, tools):
+    if not modules:
+        return
+    if shutil.which("unsquashfs") is None:
+        names = ", ".join(modules)
+        raise ValueError(f"building with {names} requires unsquashfs")
+    modloop = work / "modloop"
+    with modloop.open("xb") as out:
+        command = boot_media.tool_command(["isoinfo", "-R", "-i", work / "base.iso", "-x", "/boot/modloop-virt"], tools)
+        subprocess.run(command,
+                       stdout=out, check=True, timeout=30, preexec_fn=file_limit(base["size_bytes"]))
+    for filename, expected in modules.items():
+        module = work / filename
         with module.open("xb") as out:
             command = boot_media.tool_command(["unsquashfs", "-cat", modloop, expected["member"]], tools)
             subprocess.run(command, stdout=out,
                            check=True, timeout=30, preexec_fn=file_limit(MIB))
         if sha256(module) != expected["sha256"]:
-            raise ValueError("e1000e module does not match the pinned Linux media")
-        modloop.unlink()
+            raise ValueError(f"{filename} module does not match the pinned Linux media")
+    modloop.unlink()
+
+
+def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, network_profile=None,
+                        uefi_boot_entries=False, local_vt=False, tools=None):
+    base = boot_media.prepare_kernel(work, args.kernel_iso, tools=tools)
+    modules = {}
+    if wired_driver == "e1000e":
+        modules[E1000E_MODULE] = base["e1000e_module"]
+    if uefi_boot_entries:
+        modules[EFIVARFS_MODULE] = base["efivarfs_module"]
+    if local_vt:
+        modules.update((name, base["local_vt_modules"][name]) for name in LOCAL_VT_MODULES)
+    prepare_kernel_modules(work, base, modules, tools=tools)
     (work / "bin").mkdir()
     install_core(work, args.core_archive, args.core_sha256)
     pins = base["embedded_apks"]
+    bundle = "etc/ssl/certs/ca-certificates.crt"
+    prepare_programs(work, {CA_PACKAGE: (bundle,)}, {CA_PACKAGE: {"sha256": CA_PACKAGE_SHA256}}, tools=tools)
+    if sha256(work / bundle) != CA_PEM_SHA256:
+        raise ValueError("certificate trust bundle differs from the pinned PEM input")
+    (work / bundle).rename(work / CA_PEM)
+    shutil.copyfile(HERE / "ca-certificates.LICENSE", work / CA_LICENSE)
     zones = prepare_timezones(work, pins, tools=tools)
+    shutil.copyfile(HERE / "hostname", work / HOSTNAME_COMMAND)
+    shutil.copyfile(HERE / "console-password", work / CONSOLE_PASSWORD_COMMAND)
     if getattr(args, "timezone", None) and args.timezone not in zones:
         raise ValueError("unknown time zone in the pinned IANA data")
     if ssh_enabled:
@@ -557,15 +640,35 @@ def prepare_boot_inputs(work, args, *, wired_driver=None, ssh_enabled=False, net
     return base
 
 
+def deployment_identity(inputs):
+    build_id = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    release = ('NAME=PsiOS\nID=psios\nPRETTY_NAME="PsiOS amd64 development image"\n'
+               f'IMAGE_ID=psios-native\nBUILD_ID={build_id}\n').encode("ascii")
+    return build_id, release
+
+
+def verified_deployment_inputs(work):
+    inputs = json.loads((work / "psios-deployment.json").read_bytes())
+    expected_build_id = inputs.pop("build_id", None)
+    expected_release_digest = inputs["payload_sha256"].pop("/" + OS_RELEASE, None)
+    build_id, release = deployment_identity(inputs)
+    if (build_id != expected_build_id or hashlib.sha256(release).hexdigest() != expected_release_digest
+            or (work / OS_RELEASE).read_bytes() != release):
+        raise ValueError("assembled deployment identity does not match its boot inputs")
+    return inputs
+
+
 def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, *, core_limits, trial,
-                   require_secure_boot=False, wired_driver=None, ssh_enabled=False, tools=None, boot_gpt=None):
+                   wired_driver=None, ssh_enabled=False, separate_core_owner=False, uefi_boot_entries=False, usb_profile=None, local_vt=False,
+                   tools=None, boot_gpt=None):
     (work / "psios-disk-uuid").write_text(str(instance) + "\n")
     (work / "psios-home-uuid").write_text(str(home_id) + "\n")
     sectors = [str(mib * 2048) for start, size, _ in layout.partitions[1:] for mib in (start, size)]
     (work / "psios-storage-layout").write_text(" ".join(sectors) + "\n")
-    boot_scripts = ["init", "shutdown", "dhcp", "dhcp-event", "ipv4", "ipv6", "static", "storage", "enroll"]
+    boot_scripts = ["init", "shutdown", "dhcp", "dhcp-event", "ipv4", "ipv6", "static", "storage", "enroll",
+                    "maintenance"]
     files = [*core_programs(work), "psios-source", "psios-disk-uuid", "psios-home-uuid", "psios-storage-layout",
-             ZONE_ARCHIVE, TIMEZONE_COMMAND]
+             CA_PEM, CA_LICENSE, ZONE_ARCHIVE, TIMEZONE_COMMAND, HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND]
     if boot_gpt is not None:
         disk_id = uuid.UUID(boot_gpt["disk_uuid"]).bytes_le.hex()
         (work / "psios-boot-gpt").write_text(f'{disk_id} {boot_gpt["partition_table_sha256"]}\n')
@@ -575,6 +678,13 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         files.append(RDNSS_PROGRAM)
     if wired_driver:
         files.append(E1000E_MODULE)
+    if uefi_boot_entries:
+        files.append(EFIVARFS_MODULE)
+    if usb_profile:
+        (work / "psios-usb-profile").write_text(usb_profile + "\n")
+        files.append("psios-usb-profile")
+    if local_vt:
+        files.extend(LOCAL_VT_MODULES)
     if ssh_enabled:
         boot_scripts.append("ssh")
         files.extend(SSH_PROGRAMS)
@@ -582,16 +692,17 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         boot_scripts.append("core-cgroup")
         (work / "psios-core-limits").write_text(core_limits.kernel_values())
         files.append("psios-core-limits")
+    if separate_core_owner:
+        (work / "psios-core-service-identity").write_text(SEPARATE_CORE_IDENTITY + "\n")
+        files.append("psios-core-service-identity")
     if trial:
         (work / "psios-trial-config.sha256").write_text(f"{trial.configuration_sha256}  /psios-trial-core.json\n")
         (work / "psios-trial-disk-id").write_text(trial.disk_uuid.bytes_le.hex() + "\n")
         files.extend(["psios-trial-config.sha256", "psios-trial-disk-id"])
-        if trial.secure_boot_required:
-            (work / "psios-trial-secure-boot-required").write_text("required\n")
-            files.append("psios-trial-secure-boot-required")
-    if require_secure_boot:
-        (work / "psios-secure-boot-required").write_text("required\n")
-        files.append("psios-secure-boot-required")
+    if signing:
+        marker = "psios-trial-secure-boot-required" if trial else "psios-secure-boot-required"
+        (work / marker).write_text("required\n")
+        files.append(marker)
     for script in boot_scripts:
         shutil.copyfile(HERE / script, work / f"psios-{script}")
     files.extend(f"psios-{script}" for script in boot_scripts)
@@ -609,6 +720,8 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         "geometry_mib": layout.receipt(),
         "required_filesystems": {"state": str(instance), "home": str(home_id)},
         "payload_sha256": payload,
+        "tls_trust_bundle": {"package": CA_PACKAGE, "package_sha256": CA_PACKAGE_SHA256,
+                             "pem_sha256": CA_PEM_SHA256},
         "timezone_data": {"package": TZDATA, "package_sha256": pins[TZDATA]["sha256"]},
         "embedded_apks": {package: pins[package] for package in packages},
     }
@@ -618,18 +731,35 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
         inputs["boot_gpt"] = boot_gpt
     if signing:
         inputs["secure_boot"] = signing.receipt()
+        inputs["secure_boot_enforcement_required"] = True
     if network_profile:
         inputs["network_profile"] = network_profile
     if wired_driver:
         inputs["wired_driver"] = wired_driver
+    if uefi_boot_entries:
+        inputs["uefi_boot_entries"] = True
+    if usb_profile:
+        inputs["usb_profile"] = usb_profile
     if ssh_enabled:
         inputs["ssh_console"] = SSH_PROFILE
+    if local_vt:
+        inputs["local_vt"] = True
     if core_limits:
         inputs["core_limits"] = asdict(core_limits)
+    if separate_core_owner:
+        inputs["core_service_identity"] = SEPARATE_CORE_IDENTITY
     if trial:
         inputs.update(boot_mode=TRIAL_BOOT_MODE, trial_disk_uuid=str(trial.disk_uuid))
-    if require_secure_boot or (trial and trial.secure_boot_required):
-        inputs["secure_boot_enforcement_required"] = True
+    # The identity describes the assembled deployment including its boot profile
+    # and inputs. Hash the manifest before adding the identity's own file hash.
+    build_id, release_contents = deployment_identity(inputs)
+    release = work / OS_RELEASE
+    release.parent.mkdir(parents=True, exist_ok=True)
+    release.parent.chmod(0o755)
+    release.write_bytes(release_contents)
+    inputs["build_id"] = build_id
+    payload["/" + OS_RELEASE] = sha256(release)
+    files.append(OS_RELEASE)
     manifest = work / "psios-deployment.json"
     manifest.write_text(json.dumps(inputs, sort_keys=True, separators=(",", ":")) + "\n")
     # BusyBox can verify the exact extracted bytes without a JSON interpreter.
@@ -638,12 +768,14 @@ def assemble_ramfs(work, args, base, instance, home_id, layout, signing, network
     files.extend(["psios-deployment.json", "psios-payload.sha256"])
     for name in files:
         executable = name.startswith("bin/") or name in (
-            "psios-init", "psios-dhcp-event", "psios-rdnss-hook", RDNSS_PROGRAM, TIMEZONE_COMMAND, *SSH_PROGRAMS)
+            "psios-init", "psios-dhcp-event", "psios-rdnss-hook", RDNSS_PROGRAM, TIMEZONE_COMMAND,
+            HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND, *SSH_PROGRAMS)
         (work / name).chmod(0o755 if executable else 0o644)
     if ssh_enabled:
         ssh_directory = "usr/lib/ssh"
         (work / ssh_directory).chmod(0o755)
         files.insert(0, ssh_directory)
+    files.insert(0, "usr/lib")
     # GNU cpio's reproducible mode still includes each member's modification time.
     for name in files:
         os.utime(work / name, (boot_media.EPOCH, boot_media.EPOCH))
@@ -666,12 +798,12 @@ def append_deployment_payload(work, files, *, tools=None):
 
 
 def ramfs(work, args, instance, home_id, layout=Layout(), signing=None, network_profile=None, *, core_limits=None,
-          trial=None, wired_driver=None, ssh_enabled=False, tools=None):
+          trial=None, wired_driver=None, ssh_enabled=False, separate_core_owner=False, uefi_boot_entries=False, usb_profile=None, local_vt=False, tools=None):
     base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                               network_profile=network_profile, tools=tools)
+                               network_profile=network_profile, uefi_boot_entries=uefi_boot_entries, local_vt=local_vt, tools=tools)
     assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile,
                    core_limits=core_limits, trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                   tools=tools)
+                   separate_core_owner=separate_core_owner, uefi_boot_entries=uefi_boot_entries, usb_profile=usb_profile, local_vt=local_vt, tools=tools)
 
 
 def seeded_ext4(work, name, label, identity, size_mib, seed, owners):
@@ -765,12 +897,28 @@ def parse_receipt(raw):
     if len(raw) > 16 * 1024:
         raise ValueError("previous build receipt exceeds size limit")
     prior = json.loads(raw)
-    extended_formats = (E1000E_RECEIPT_FORMAT, SSH_RECEIPT_FORMAT, SLAAC_RECEIPT_FORMAT, RDNSS_RECEIPT_FORMAT)
+    router_formats = (SLAAC_RECEIPT_FORMAT, RDNSS_RECEIPT_FORMAT, DHCP_SLAAC_RECEIPT_FORMAT)
+    extended_formats = (E1000E_RECEIPT_FORMAT, SSH_RECEIPT_FORMAT, *router_formats)
     if isinstance(prior, dict) and (prior.get("format") == TRIAL_RECEIPT_FORMAT or "boot_mode" in prior):
         raise ValueError("isolated trial disks cannot be upgrade sources; use the original stopped deployment")
     if (not isinstance(prior, dict) or type(prior.get("format")) is not int
-            or prior["format"] not in (*range(1, 7), *extended_formats)):
+            or prior["format"] not in (*range(1, 7), *extended_formats, USB_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT)):
         raise ValueError("unsupported previous build receipt format")
+    receipt_version = prior["format"]
+    if receipt_version == LOCAL_VT_RECEIPT_FORMAT:
+        if prior.get("local_vt") is not True:
+            raise ValueError("invalid local console in previous build receipt")
+    elif "local_vt" in prior:
+        raise ValueError("local console evidence requires build receipt format 14")
+    if receipt_version == USB_RECEIPT_FORMAT:
+        if prior.get("usb_profile") != USB_INVENTORY or prior.get("network_profile") == DHCP_SLAAC:
+            raise ValueError("invalid USB profile in previous build receipt")
+    elif "usb_profile" in prior and (
+            receipt_version not in (DHCP_SLAAC_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT)
+            or prior["usb_profile"] != USB_INVENTORY):
+        raise ValueError("invalid USB profile in previous build receipt")
+    previous_format = (base_receipt_format(prior) if receipt_version in (USB_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT)
+                       else receipt_version)
     for name, pattern in (("source_commit", r"[0-9a-f]{40}"), ("efi_application_sha256", r"[0-9a-f]{64}")):
         if not isinstance(prior.get(name), str) or not re.fullmatch(pattern, prior[name]):
             raise ValueError(f"invalid previous build receipt field {name}")
@@ -780,6 +928,10 @@ def parse_receipt(raw):
             raise ValueError(f"invalid previous build receipt field {name}")
     if prior["state_uuid"] == prior["home_uuid"]:
         raise ValueError("previous deployment filesystems have identical UUIDs")
+    if "core_service_identity" in prior and prior["core_service_identity"] != SEPARATE_CORE_IDENTITY:
+        raise ValueError("invalid Core service identity in previous build receipt")
+    if "uefi_boot_entries" in prior and prior["uefi_boot_entries"] is not True:
+        raise ValueError("invalid UEFI boot entry profile in previous build receipt")
     if "boot_gpt" in prior:
         gpt = prior["boot_gpt"]
         if (not isinstance(gpt, dict) or set(gpt) != {"disk_uuid", "partition_table_sha256"}
@@ -788,39 +940,39 @@ def parse_receipt(raw):
                 or not isinstance(gpt["partition_table_sha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", gpt["partition_table_sha256"])):
             raise ValueError("invalid boot GPT evidence in previous build receipt")
-    if prior["format"] == 1 and "raw_disk_bytes" in prior:
+    if previous_format == 1 and "raw_disk_bytes" in prior:
         raise ValueError("larger raw capacity requires a geometry-bearing build receipt")
-    layout = Layout.from_receipt(prior) if prior["format"] >= 2 else Layout()
+    layout = Layout.from_receipt(prior) if previous_format >= 2 else Layout()
     profiles = {4: (STATIC_IPV4,), 5: (STATIC_IPV6, STATIC_DUAL), SLAAC_RECEIPT_FORMAT: (SLAAC,),
-                RDNSS_RECEIPT_FORMAT: (RDNSS,)}
-    if prior["format"] in profiles:
-        if prior.get("network_profile") not in profiles[prior["format"]]:
+                RDNSS_RECEIPT_FORMAT: (RDNSS,), DHCP_SLAAC_RECEIPT_FORMAT: (DHCP_SLAAC,)}
+    if previous_format in profiles:
+        if prior.get("network_profile") not in profiles[previous_format]:
             raise ValueError("invalid network profile in previous build receipt")
     elif "network_profile" in prior:
         ssh_profiles = E1000E_STATIC_MODES if "wired_driver" in prior else VIRTIO_STATIC_MODES
         supported = {6: VIRTIO_STATIC_MODES, E1000E_RECEIPT_FORMAT: E1000E_STATIC_MODES,
                      SSH_RECEIPT_FORMAT: ssh_profiles}
         profile = prior["network_profile"]
-        if not isinstance(profile, str) or profile not in supported.get(prior["format"], {}):
+        if not isinstance(profile, str) or profile not in supported.get(previous_format, {}):
             raise ValueError("invalid network profile in previous build receipt")
-    if prior["format"] == E1000E_RECEIPT_FORMAT or (
-            prior["format"] == SSH_RECEIPT_FORMAT and "wired_driver" in prior):
+    if previous_format == E1000E_RECEIPT_FORMAT or (
+            previous_format in (SSH_RECEIPT_FORMAT, DHCP_SLAAC_RECEIPT_FORMAT) and "wired_driver" in prior):
         if prior.get("wired_driver") != "e1000e":
             raise ValueError("invalid wired driver in previous native build receipt")
     elif "wired_driver" in prior:
-        raise ValueError("wired driver evidence requires build receipt format 8 or 9")
-    if prior["format"] == SSH_RECEIPT_FORMAT or (
-            prior["format"] in (SLAAC_RECEIPT_FORMAT, RDNSS_RECEIPT_FORMAT) and "ssh_console" in prior):
+        raise ValueError("wired driver evidence requires build receipt format 8, 9 or 13")
+    if previous_format == SSH_RECEIPT_FORMAT or (
+            previous_format in router_formats and "ssh_console" in prior):
         if prior.get("ssh_console") != SSH_PROFILE:
             raise ValueError("invalid SSH console in previous build receipt")
     elif "ssh_console" in prior:
-        raise ValueError("SSH console evidence requires build receipt format 9, 10 or 11")
+        raise ValueError("SSH console evidence requires build receipt format 9, 10, 11 or 13")
     limits = None
-    if prior["format"] == 6 or (prior["format"] in extended_formats and "core_limits" in prior):
+    if previous_format == 6 or (previous_format in extended_formats and "core_limits" in prior):
         limits = CoreLimits.from_receipt(prior.get("core_limits"))
     elif "core_limits" in prior:
-        raise ValueError("Core resource limits require build receipt format 6, 8, 9, 10 or 11")
-    if prior["format"] == 3 or (prior["format"] >= 4 and "secure_boot" in prior):
+        raise ValueError("Core resource limits require build receipt format 6, 8, 9, 10, 11 or 13")
+    if previous_format == 3 or (previous_format >= 4 and "secure_boot" in prior):
         trust = prior.get("secure_boot")
         if (not isinstance(trust, dict) or set(trust) != {"scheme", "certificate_sha256", "efi_stub_sha256"}
                 or trust["scheme"] != boot_media.SECURE_BOOT_SCHEME or any(
@@ -829,32 +981,40 @@ def parse_receipt(raw):
             raise ValueError("invalid Secure Boot evidence in previous build receipt")
     elif "secure_boot" in prior:
         raise ValueError("Secure Boot evidence requires build receipt format 3 or later")
+    if "secure_boot_enforcement_required" in prior and (
+            prior["secure_boot_enforcement_required"] is not True or "secure_boot" not in prior):
+        raise ValueError("invalid Secure Boot enforcement in previous build receipt")
     return prior, layout, limits
 
 
-def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable):
-    disk.seek(header_lba * SECTOR_BYTES)
+def read_gpt_copy(disk, header_lba, alternate_lba, entries_lba, usable, *, first_buffer_lba=0):
+    disk.seek((header_lba - first_buffer_lba) * SECTOR_BYTES)
     sector = disk.read(SECTOR_BYTES)
     if len(sector) != SECTOR_BYTES:
-        raise ValueError("relocated image has an incomplete GPT header")
+        raise ValueError("incomplete GPT header")
     (signature, revision, size, checksum, reserved, current, alternate, first, last, disk_id,
      entries, count, entry_size, entries_checksum) = GPT_HEADER.unpack_from(sector)
     if (signature != b"EFI PART" or revision != 0x10000 or not GPT_HEADER.size <= size <= SECTOR_BYTES
             or reserved != 0 or (current, alternate, entries) != (header_lba, alternate_lba, entries_lba)
             or (first, last) != usable or not 0 < count * entry_size <= MIB):
-        raise ValueError("relocated image has a missing or inconsistent GPT header")
+        raise ValueError("missing or inconsistent GPT header")
     if binascii.crc32(sector[:16] + bytes(4) + sector[20:size]) != checksum:
-        raise ValueError("relocated image has an invalid GPT header checksum")
+        raise ValueError("invalid GPT header checksum")
     table_bytes = count * entry_size
     offset = entries_lba * SECTOR_BYTES
     boundary = (first if header_lba == 1 else header_lba) * SECTOR_BYTES
     if entry_size < 128 or offset + table_bytes > boundary:
         raise ValueError("relocated GPT table exceeds its reserved area")
-    disk.seek(offset)
+    disk.seek(offset - first_buffer_lba * SECTOR_BYTES)
     partitions = disk.read(table_bytes)
     if len(partitions) != table_bytes or binascii.crc32(partitions) != entries_checksum:
-        raise ValueError("relocated image has an invalid GPT table checksum")
+        raise ValueError("invalid GPT table checksum")
     return disk_id, count, entry_size, partitions
+
+
+def valid_protective_mbr(sector, final_lba):
+    return (len(sector) == SECTOR_BYTES and sector[510:] == b"\x55\xaa" and sector[450] == 0xEE
+            and struct.unpack_from("<II", sector, 454) == (1, final_lba))
 
 
 def verify_relocated_gpt(image, target_size, table):
@@ -862,9 +1022,7 @@ def verify_relocated_gpt(image, target_size, table):
     last_sector = target_size // SECTOR_BYTES - 1
     usable = table["firstlba"], table["lastlba"]
     with open(image, "rb") as disk:
-        protective = disk.read(SECTOR_BYTES)
-        if (len(protective) != SECTOR_BYTES or protective[510:] != b"\x55\xaa" or protective[450] != 0xEE
-                or struct.unpack_from("<II", protective, 454) != (1, last_sector)):
+        if not valid_protective_mbr(disk.read(SECTOR_BYTES), last_sector):
             raise ValueError("relocated image has an invalid protective MBR")
         primary = read_gpt_copy(disk, 1, last_sector, 2, usable)
         backup = read_gpt_copy(disk, last_sector, 1, usable[1] + 1, usable)
@@ -899,6 +1057,26 @@ def validate_layout(work, disk, layout, *, pass_fds=()):
     return gpt
 
 
+def relocate_backup_gpt(work, disk, previous, source_bytes, target_bytes):
+    previous_backup = (previous["lastlba"] + 1) * SECTOR_BYTES
+    tail_bytes = source_bytes - previous_backup
+    if not 2 * SECTOR_BYTES <= tail_bytes <= MIB:
+        raise ValueError("unsupported GPT backup area on the source image")
+    with disk.open("r+b") as out:
+        out.truncate(target_bytes)
+    command = ["sfdisk", "--quiet", "--no-reread", "--no-tell-kernel", "--relocate", "gpt-bak-std", disk]
+    try:
+        boot_media.run(work, command)
+    except subprocess.SubprocessError as error:
+        raise ValueError("sfdisk could not relocate the verified GPT to the target capacity") from error
+    target_backup = target_bytes - tail_bytes
+    # libfdisk leaves the prior backup bytes on the disk.
+    with disk.open("r+b") as out:
+        out.seek(previous_backup)
+        out.write(bytes(min(source_bytes, target_backup) - previous_backup))
+    return target_backup
+
+
 def file_limit(max_bytes):
     soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
     limit = max_bytes if soft == resource.RLIM_INFINITY else min(max_bytes, soft)
@@ -925,7 +1103,7 @@ def filesystem_superblock(superblock, expected_uuid):
     return state, bool(incompat & 4 or ro_compat & 0x10000)
 
 
-def check_filesystem(work, disk, index, expected_uuid, layout):
+def check_filesystem(work, disk, index, expected_uuid, layout, *, allow_replay=True, tools=None):
     partition = layout.partitions[index]
     start, size, _ = partition
     fs = work / f"previous-partition-{index + 1}.ext4"
@@ -934,8 +1112,11 @@ def check_filesystem(work, disk, index, expected_uuid, layout):
         copy_mib(source, out, size, replace=False)
         out.truncate(size * MIB)
     state, pending = filesystem_state(fs, expected_uuid)
+    if not allow_replay and (state, pending) != (1, False):
+        raise ValueError(f"partition {index + 1} filesystem must be clean")
     if pending and (state & ~1) == 0:
-        replay = subprocess.run(["e2fsck", "-p", "-E", "journal_only", fs], stdin=subprocess.DEVNULL,
+        command = boot_media.tool_command(["e2fsck", "-p", "-E", "journal_only", fs], tools)
+        replay = subprocess.run(command, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, timeout=90, preexec_fn=file_limit(size * MIB))
         if replay.returncode not in (0, 1):
             raise ValueError(f"could not replay partition {index + 1} ext4 journal")
@@ -944,10 +1125,62 @@ def check_filesystem(work, disk, index, expected_uuid, layout):
         still_pending = pending
     if state != 1 or still_pending:
         raise ValueError(f"partition {index + 1} requires filesystem repair before upgrade")
-    boot_media.run(work, ["e2fsck", "-f", "-n", fs])
+    boot_media.run(work, ["e2fsck", "-f", "-n", fs], tools=tools)
     if pending:
         write_partition(disk, partition, fs, replace=True)
     return fs, pending
+
+
+def expand_home(work, disk, homes, previous_gpt, previous_layout, layout, home_uuid, *, tools):
+    target_bytes = layout.home_mib * MIB
+    previous_backup = (previous_gpt["lastlba"] + 1) * SECTOR_BYTES
+    verify_relocated_gpt(disk, previous_layout.disk_bytes, previous_gpt)
+    home_start = layout.partitions[2][0] * MIB
+    unused_start = home_start + previous_layout.home_mib * MIB
+    unused_end = min(home_start + target_bytes, previous_backup)
+    zero = bytes(MIB)
+    with disk.open("rb") as source:
+        source.seek(unused_start)
+        for offset in range(unused_start, unused_end, MIB):
+            length = min(MIB, unused_end - offset)
+            if source.read(length) != zero[:length]:
+                raise ValueError("requested home expansion contains data outside its original partition")
+
+    # resize2fs requires an actual check after journal replay. The earlier
+    # read-only check rejects a source that needs filesystem repair.
+    checked = subprocess.run(["e2fsck", "-f", "-p", homes], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, timeout=90, preexec_fn=file_limit(previous_layout.home_mib * MIB))
+    if checked.returncode not in (0, 1):
+        raise ValueError("could not prepare the verified home filesystem for resizing")
+    with homes.open("r+b") as image:
+        image.truncate(target_bytes)
+    subprocess.run(tools.command(["resize2fs", homes], None), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   check=True, timeout=120, preexec_fn=file_limit(target_bytes))
+    with homes.open("rb") as image:
+        image.seek(1024)
+        superblock = image.read(1024)
+    state, pending = filesystem_superblock(superblock, home_uuid)
+    blocks = struct.unpack_from("<I", superblock, 4)[0]
+    if superblock[96] & 0x80:
+        blocks |= struct.unpack_from("<I", superblock, 336)[0] << 32
+    log_block_size = struct.unpack_from("<I", superblock, 24)[0]
+    if state != 1 or pending or log_block_size > 6 or blocks * (1024 << log_block_size) != target_bytes:
+        raise ValueError("expanded home filesystem does not match its verified UUID and capacity")
+    boot_media.run(work, ["e2fsck", "-f", "-n", homes])
+
+    backup = previous_backup
+    if layout.disk_bytes > previous_layout.disk_bytes:
+        backup = relocate_backup_gpt(work, disk, previous_gpt, previous_layout.disk_bytes, layout.disk_bytes)
+    command = ["sfdisk", "--quiet", "--no-reread", "--no-tell-kernel", "-N", "3", disk]
+    subprocess.run(command, input=f"size={target_bytes // SECTOR_BYTES}\n", text=True, check=True, timeout=30)
+    gpt = validate_layout(work, disk, layout)
+    partitions = previous_gpt["partitions"]
+    expected = [*partitions[:2], dict(partitions[2], size=target_bytes // SECTOR_BYTES)]
+    if (gpt["id"] != previous_gpt["id"] or gpt["partitions"] != expected
+            or gpt["firstlba"] != previous_gpt["firstlba"] or (gpt["lastlba"] + 1) * SECTOR_BYTES != backup):
+        raise ValueError("home expansion changed the verified disk or partition identities")
+    verify_relocated_gpt(disk, layout.disk_bytes, gpt)
+    write_partition(disk, layout.partitions[2], homes, replace=True)
 
 
 def read_partition_file(work, fs, member, limit):
@@ -972,8 +1205,26 @@ def read_root_file(work, fs, member, limit, modes):
     return read_partition_file(work, fs, member, limit)
 
 
-def source_snapshot(work, disk, source_fd, prior, layout, signing):
-    disk_size = layout.disk_bytes
+def validate_core_service(work, state, receipt, config):
+    separate_core = "core_service_identity" in receipt
+    if not separate_core and config.get("owner_client") == SEPARATE_OWNER_CONFIG["owner_client"]:
+        raise ValueError("separate native Core service is missing from the build receipt")
+    if "core_limits" in receipt or separate_core:
+        inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)")
+        daemon = LIMITED_SERVICE if "core_limits" in receipt else SEPARATE_CORE_SERVICE
+        if inittab.splitlines().count(daemon.encode()) != 1:
+            raise ValueError("invalid persisted Core service launcher")
+    if separate_core:
+        if (config.get("socket") != "/run/psios/api.sock"
+                or any(config.get(name) != value for name, value in SEPARATE_OWNER_CONFIG.items())):
+            raise ValueError("invalid persisted Core and owner identity configuration")
+        for name, (mode, entry) in SEPARATE_CORE_ACCOUNT.items():
+            records = read_root_file(work, state, "/etc/" + name, 64 * 1024, mode)
+            if records.splitlines().count(entry.encode()) != 1:
+                raise ValueError("invalid persisted Core service account")
+
+
+def copy_stopped_disk(disk, source_fd, disk_size):
     before = os.fstat(source_fd)
     flags = fcntl.fcntl(source_fd, fcntl.F_GETFL)
     if not stat.S_ISREG(before.st_mode) or flags & os.O_PATH or flags & os.O_ACCMODE != os.O_RDONLY:
@@ -989,9 +1240,15 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
         raise ValueError("previous disk changed during capture")
     if disk.stat().st_size != disk_size:
         raise ValueError("incomplete previous disk capture")
-    digest = sha256(disk)
-    table = validate_layout(work, disk, layout)
-    if "boot_gpt" in prior and boot_gpt_evidence(disk, layout, table) != prior["boot_gpt"]:
+    return sha256(disk)
+
+
+def source_snapshot(work, disk, source_fd, prior, layout, signing, *, tools, expanded_layout=None):
+    if expanded_layout is not None:
+        tools.command(["resize2fs"], None)
+    digest = copy_stopped_disk(disk, source_fd, layout.disk_bytes)
+    gpt = validate_layout(work, disk, layout)
+    if "boot_gpt" in prior and boot_gpt_evidence(disk, layout, gpt) != prior["boot_gpt"]:
         raise ValueError("previous disk GPT identity does not match the trusted build receipt")
     old_efi = work / "previous.efi"
     boot_media.run(work, ["mcopy", "-i", f"{disk.name}@@{ESP[0] * MIB}", EFI_PATH, old_efi])
@@ -1001,22 +1258,23 @@ def source_snapshot(work, disk, source_fd, prior, layout, signing):
         signing.verify(work, old_efi)
     state, replayed_state = check_filesystem(work, disk, 1, prior["state_uuid"], layout)
     homes, replayed_home = check_filesystem(work, disk, 2, prior["home_uuid"], layout)
-    homes.unlink()
     marker = read_partition_file(work, state, "/deployment-uuid", 64)
     if marker != (prior["state_uuid"] + "\n").encode():
         raise ValueError("state partition deployment marker does not match the prior receipt")
     core_config = read_root_file(work, state, "/etc/psios/core.json", 64 * 1024, "0(?:444|644)")
     cfg = json.loads(core_config)
+    if not isinstance(cfg, dict) or (cfg.get("state_dir"), cfg.get("witness_dir")) != ("/var/lib/psios", "/var/lib/psios.witness"):
+        raise ValueError("offline upgrade requires the native state and witness locations")
     validate_persisted_network(work, state, prior)
     if "ssh_console" in prior:
         validate_persisted_ssh(work, state)
-    if "core_limits" in prior:
-        inittab = read_root_file(work, state, "/etc/inittab", 16 * 1024, "0(?:600|644)").split(b"\n")
-        if inittab.count(LIMITED_SERVICE.encode()) != 1:
-            raise ValueError("invalid persisted Core service launcher for resource limits")
+    validate_core_service(work, state, prior, cfg)
+    if prior.get("local_vt"):
+        validate_persisted_vt(work, state)
     state.unlink()
-    if not isinstance(cfg, dict) or (cfg.get("state_dir"), cfg.get("witness_dir")) != ("/var/lib/psios", "/var/lib/psios.witness"):
-        raise ValueError("offline upgrade requires the native state and witness locations")
+    if expanded_layout is not None:
+        expand_home(work, disk, homes, gpt, layout, expanded_layout, prior["home_uuid"], tools=tools)
+    homes.unlink()
     replayed = [part for part, replay in ((2, replayed_state), (3, replayed_home)) if replay]
     return digest, replayed, core_config
 
@@ -1031,7 +1289,11 @@ def copy_budget_mib(value):
     return mib
 
 
-def verify_authority(work, disk, core_config, max_copy_mib):
+def core_service_uid(receipt):
+    return SEPARATE_CORE_UID if receipt.get("core_service_identity") == SEPARATE_CORE_IDENTITY else 1000
+
+
+def verify_authority(work, disk, core_config, max_copy_mib, *, service_uid=1000):
     core = work / "bin" / "psiosd"
     config = work / "persisted-core.json"
     with config.open("xb") as file:
@@ -1040,7 +1302,7 @@ def verify_authority(work, disk, core_config, max_copy_mib):
     report = json.loads(subprocess.check_output([
         sys.executable, HERE.parent / "rescue" / "inspect.py", disk,
         "--iso", work / "base.iso", "--core", core, "--core-sha256", sha256(core),
-        "--partition", "2", "--state", "/psios", "--uid", "1000",
+        "--partition", "2", "--state", "/psios", "--uid", str(service_uid),
         "--migration-config", config, "--max-copy-mib", str(max_copy_mib),
     ], timeout=210))
     copied = report["copied_bytes"]
@@ -1051,8 +1313,8 @@ def verify_authority(work, disk, core_config, max_copy_mib):
     return report
 
 
-def prepare_trial_disk(work, disk, layout, configuration, boot_gpt, *, secure_boot_required=False):
-    trial = TrialInput(uuid.uuid4(), hashlib.sha256(configuration).hexdigest(), secure_boot_required)
+def prepare_trial_disk(work, disk, layout, configuration, boot_gpt):
+    trial = TrialInput(uuid.uuid4(), hashlib.sha256(configuration).hexdigest())
     # A trial EFI payload can only open its own copied authority writable.
     boot_media.run(work, ["sfdisk", "--disk-id", disk, str(trial.disk_uuid)])
     table = validate_layout(work, disk, layout)
@@ -1062,6 +1324,16 @@ def prepare_trial_disk(work, disk, layout, configuration, boot_gpt, *, secure_bo
 
 
 def production_receipt_format(properties):
+    if properties.get("local_vt") is True:
+        return LOCAL_VT_RECEIPT_FORMAT
+    if properties.get("network_profile") == DHCP_SLAAC:
+        return DHCP_SLAAC_RECEIPT_FORMAT
+    return USB_RECEIPT_FORMAT if "usb_profile" in properties else base_receipt_format(properties)
+
+
+def base_receipt_format(properties):
+    if properties.get("network_profile") == DHCP_SLAAC:
+        return DHCP_SLAAC_RECEIPT_FORMAT
     if properties.get("network_profile") == RDNSS:
         return RDNSS_RECEIPT_FORMAT
     if properties.get("network_profile") == SLAAC:
@@ -1073,7 +1345,21 @@ def production_receipt_format(properties):
     if "core_limits" in properties:
         return 6
     static_formats = {STATIC_IPV4: 4, STATIC_IPV6: 5, STATIC_DUAL: 5}
-    return static_formats.get(properties.get("network_profile"), 3 if "secure_boot" in properties else 2)
+    profile = properties.get("network_profile")
+    if isinstance(profile, str) and profile in static_formats:
+        return static_formats[profile]
+    return 3 if "secure_boot" in properties else 2
+
+
+def verified_home_expansion_target(upgrade, layout):
+    if "home_expansion" not in upgrade:
+        return None
+    change = upgrade["home_expansion"]
+    if (not isinstance(change, dict) or set(change) != {"previous_mib", "target_mib"}
+            or type(change["previous_mib"]) is not int or type(change["target_mib"]) is not int
+            or not MIN_HOME_MIB <= change["previous_mib"] < change["target_mib"] == layout.home_mib):
+        raise ValueError("invalid home expansion in the verified update receipt")
+    return change["target_mib"]
 
 
 def finish_disk(work, disk, output, *, signing, upgrade, tools):
@@ -1102,7 +1388,7 @@ def finish_disk(work, disk, output, *, signing, upgrade, tools):
         "initial_image_sha256": sha256(disk),
     }
     for name in ("secure_boot", "network_profile", "wired_driver", "core_limits", "ssh_console", "raw_disk_bytes",
-                 "boot_gpt"):
+                 "core_service_identity", "uefi_boot_entries", "usb_profile", "local_vt", "boot_gpt"):
         if name in manifest:
             receipt[name] = manifest[name]
     if "boot_mode" in manifest:
@@ -1119,6 +1405,9 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     """Prepare two private EFI variants of one stopped source; publish neither."""
     prior, layout, core_limits = read_receipt(args.previous_receipt)
     layout = layout.for_source(getattr(args, "source_size_bytes", None))
+    previous_layout = layout
+    requested_home = getattr(args, "expand_home_mib", None)
+    expanded_layout = None if requested_home is None else layout.with_expanded_home(requested_home)
     work = work.absolute()
     requested = tuple(getattr(args, name, None) for name in (
         "secure_boot_key", "secure_boot_cert", "efi_stub", "efi_stub_sha256"))
@@ -1138,7 +1427,9 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         directory.mkdir(mode=0o700)
     candidate_disk, trial_disk = candidate_work / "installed.raw", trial_work / "installed.raw"
     source_digest, replayed, configuration = source_snapshot(
-        candidate_work, candidate_disk, source_fd, prior, layout, signing)
+        candidate_work, candidate_disk, source_fd, prior, layout, signing, tools=tools, expanded_layout=expanded_layout)
+    if expanded_layout is not None:
+        layout = expanded_layout
     boot_gpt = boot_gpt_evidence(candidate_disk, layout, validate_layout(candidate_work, candidate_disk, layout))
     normalized = sha256(candidate_disk)
     with candidate_disk.open("rb") as frozen, trial_disk.open("xb") as clone:
@@ -1148,19 +1439,26 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         raise ValueError("trial disk clone does not match the normalized source")
     for disk in (candidate_disk, trial_disk):
         disk.chmod(0o600)
-    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration, boot_gpt,
-                               secure_boot_required=signing is not None)
+    trial = prepare_trial_disk(trial_work, trial_disk, layout, configuration, boot_gpt)
 
     wired_driver = prior.get("wired_driver")
     ssh_enabled = "ssh_console" in prior
+    local_vt = prior.get("local_vt", False)
+    uefi_boot_entries = prior.get("uefi_boot_entries", False)
     network_profile = prior.get("network_profile")
+    usb_profile = prior.get("usb_profile")
     base = prepare_boot_inputs(candidate_work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                               network_profile=network_profile, tools=tools)
+                               network_profile=network_profile, uefi_boot_entries=uefi_boot_entries, local_vt=local_vt, tools=tools)
     (trial_work / "bin").mkdir()
     # Share the pinned input kernel and binaries, but each initrd is extended independently.
-    boot_inputs = ("kernel", "initrd", *core_programs(candidate_work), "psios-source", ZONE_ARCHIVE, TIMEZONE_COMMAND)
+    boot_inputs = ("kernel", "initrd", *core_programs(candidate_work), "psios-source", CA_PEM, CA_LICENSE, ZONE_ARCHIVE,
+                   TIMEZONE_COMMAND, HOSTNAME_COMMAND, CONSOLE_PASSWORD_COMMAND)
     if wired_driver:
         boot_inputs += (E1000E_MODULE,)
+    if uefi_boot_entries:
+        boot_inputs += (EFIVARFS_MODULE,)
+    if local_vt:
+        boot_inputs += LOCAL_VT_MODULES
     if ssh_enabled:
         boot_inputs += SSH_PROGRAMS
     if network_profile == RDNSS:
@@ -1169,12 +1467,13 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
         (trial_work / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(candidate_work / name, trial_work / name)
     instance, home_id = prior["state_uuid"], prior["home_uuid"]
+    separate_core_owner = "core_service_identity" in prior
     for directory, mode in ((candidate_work, None), (trial_work, trial)):
         assemble_ramfs(directory, args, base, instance, home_id, layout, signing, network_profile,
                        core_limits=core_limits, trial=mode, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                       require_secure_boot=signing is not None and mode is None, tools=tools, boot_gpt=boot_gpt)
-    candidate_manifest = json.loads((candidate_work / "psios-deployment.json").read_bytes())
-    trial_manifest = json.loads((trial_work / "psios-deployment.json").read_bytes())
+                       separate_core_owner=separate_core_owner, uefi_boot_entries=uefi_boot_entries, usb_profile=usb_profile, local_vt=local_vt, tools=tools, boot_gpt=boot_gpt)
+    candidate_manifest = verified_deployment_inputs(candidate_work)
+    trial_manifest = verified_deployment_inputs(trial_work)
     del trial_manifest["boot_mode"], trial_manifest["trial_disk_uuid"]
     del trial_manifest["payload_sha256"]["/psios-trial-config.sha256"]
     del trial_manifest["payload_sha256"]["/psios-trial-disk-id"]
@@ -1186,10 +1485,13 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
     if trial_manifest != candidate_manifest:
         raise ValueError("trial and candidate boot inputs disagree")
 
-    authority = verify_authority(candidate_work, candidate_disk, configuration, args.max_copy_mib)
+    authority = verify_authority(candidate_work, candidate_disk, configuration, args.max_copy_mib,
+                                 service_uid=core_service_uid(prior))
     upgrade = {"previous_image_sha256": source_digest, "previous_source_commit": prior["source_commit"],
                "normalized_source_sha256": normalized, "verified_authority": authority,
                "replayed_ext4_partitions": replayed}
+    if expanded_layout is not None:
+        upgrade["home_expansion"] = {"previous_mib": previous_layout.home_mib, "target_mib": layout.home_mib}
     candidate_receipt = finish_disk(candidate_work, candidate_disk, candidate_disk,
                                     signing=signing, upgrade=upgrade, tools=tools)
     trial_receipt = finish_disk(trial_work, trial_disk, trial_disk, signing=signing, upgrade=upgrade, tools=tools)
@@ -1208,10 +1510,15 @@ def build(args):
         disk = work / "installed.raw"
         prior = None
         trial = None
+        expanded_layout = None
         network_profile = args.network_profile
         wired_driver = args.wired_driver
         ssh_enabled = args.ssh_authorized_key is not None
+        uefi_boot_entries = getattr(args, "uefi_boot_entries", False)
+        local_vt = args.local_vt
+        usb_profile = USB_INVENTORY if args.usb_inventory else None
         core_limits = args.core_limits
+        separate_core_owner = getattr(args, "separate_core_owner", False)
         signing = None
         tools = boot_media.BootTools()
         if args.secure_boot_key:
@@ -1220,15 +1527,25 @@ def build(args):
         if args.upgrade_from:
             prior, layout, core_limits = read_receipt(args.previous_receipt)
             layout = layout.for_source(args.source_size_bytes)
+            previous_layout = layout
+            if args.expand_home_mib is not None:
+                expanded_layout = layout.with_expanded_home(args.expand_home_mib)
             network_profile = prior.get("network_profile")
             wired_driver = prior.get("wired_driver")
             ssh_enabled = "ssh_console" in prior
+            separate_core_owner = "core_service_identity" in prior
+            uefi_boot_entries = prior.get("uefi_boot_entries", False)
+            local_vt = prior.get("local_vt", False)
+            usb_profile = prior.get("usb_profile")
             if prior.get("secure_boot") and (signing is None or
                     signing.certificate_sha256 != prior["secure_boot"]["certificate_sha256"]):
                 raise ValueError("a Secure Boot upgrade requires the existing signing certificate")
             instance, home_id = prior["state_uuid"], prior["home_uuid"]
             with boot_media.regular_file(args.upgrade_from) as source:
-                source_digest, replayed, core_config = source_snapshot(work, disk, source.fileno(), prior, layout, signing)
+                source_digest, replayed, core_config = source_snapshot(
+                    work, disk, source.fileno(), prior, layout, signing, tools=tools, expanded_layout=expanded_layout)
+            if expanded_layout is not None:
+                layout = expanded_layout
             boot_gpt = boot_gpt_evidence(disk, layout, validate_layout(work, disk, layout))
             if args.trial_boot:
                 trial = prepare_trial_disk(work, disk, layout, core_config, boot_gpt)
@@ -1237,20 +1554,24 @@ def build(args):
                             MIN_HOME_MIB if args.home_mib is None else args.home_mib)
             instance, home_id = str(uuid.uuid4()), str(uuid.uuid4())
         base = prepare_boot_inputs(work, args, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
-                                   network_profile=network_profile, tools=tools)
+                                   network_profile=network_profile, uefi_boot_entries=uefi_boot_entries, local_vt=local_vt, tools=tools)
         if not prior:
             boot_gpt = new_disk(work, disk, args, instance, home_id, layout)
         assemble_ramfs(work, args, base, instance, home_id, layout, signing, network_profile, core_limits=core_limits,
-                       trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled, tools=tools, boot_gpt=boot_gpt)
+                       trial=trial, wired_driver=wired_driver, ssh_enabled=ssh_enabled,
+                       separate_core_owner=separate_core_owner, uefi_boot_entries=uefi_boot_entries, usb_profile=usb_profile, local_vt=local_vt, tools=tools, boot_gpt=boot_gpt)
         disk.chmod(0o600)
         upgrade = None
         if prior:
             upgrade = {
                 "previous_image_sha256": source_digest,
                 "previous_source_commit": prior["source_commit"],
-                "verified_authority": verify_authority(work, disk, core_config, args.max_copy_mib),
+                "verified_authority": verify_authority(work, disk, core_config, args.max_copy_mib,
+                                                       service_uid=core_service_uid(prior)),
                 "replayed_ext4_partitions": replayed,
             }
+            if expanded_layout is not None:
+                upgrade["home_expansion"] = {"previous_mib": previous_layout.home_mib, "target_mib": layout.home_mib}
         receipt = finish_disk(work, disk, output, signing=signing, upgrade=upgrade, tools=tools)
         receipt["boot_assembly_tools"] = tools.receipt()
         # No existing image or block device is ever an install target.
@@ -1276,16 +1597,25 @@ def main():
     parser.add_argument("--source-size-bytes", type=int, help="installed raw capacity from an approved larger-target plan")
     parser.add_argument("--hostname", help="single DNS-label hostname for a new disk")
     parser.add_argument("--timezone", help="IANA time zone for a new disk (default UTC)")
+    parser.add_argument("--uefi-boot-entries", action="store_true", help="read firmware boot entry numbers on a new disk")
     parser.add_argument("--trial-boot", action="store_true", help="create an isolated non-activating EFI upgrade candidate")
+    parser.add_argument("--separate-core-owner", action="store_true", help="give Core a separate Linux service UID on a new disk")
     parser.add_argument("--max-copy-mib", type=copy_budget_mib,
                         help="authority database and journals to copy during upgrade (default 64 MiB)")
+    parser.add_argument("--local-vt", action="store_true", help="enable the psios text login on the EFI framebuffer")
     parser.add_argument("--root-console-hash", type=Path, help="optional private hash for local system administration; default locks root")
+    parser.add_argument("--maintenance-console", action="store_true",
+                        help="allow the local root console to diagnose a failed Core authority on a new disk")
     parser.add_argument("--ssh-authorized-key", type=Path, help="authorize an Ed25519 public key for the psios SSH console")
+    parser.add_argument("--usb-inventory", action="store_true",
+                        help="enumerate PCI xHCI USB devices on a new disk with device authorization disabled")
     boot_media.add_signing_arguments(parser)
     network = parser.add_mutually_exclusive_group()
     network.add_argument("--dhcp-mac", type=unicast_mac, help="enable IPv4 DHCP on the matching NIC of a new disk")
     network.add_argument("--static-mac", type=unicast_mac, help="enable static networking on the matching NIC of a new disk")
     network.add_argument("--slaac-mac", type=unicast_mac, help="enable IPv6 router discovery on the matching virtio NIC of a new disk")
+    parser.add_argument("--dhcp-slaac", action="store_true",
+                        help="enable kernel IPv6 router discovery with the selected IPv4 DHCP interface")
     parser.add_argument("--dhcp-driver", choices=("virtio", "e1000e"),
                         help="kernel driver for the DHCP NIC (default virtio)")
     parser.add_argument("--static-driver", choices=("virtio", "e1000e"),
@@ -1300,6 +1630,7 @@ def main():
     parser.add_argument("--slaac-rdnss", action="store_true", help="accept DNS servers advertised by the IPv6 router")
     parser.add_argument("--state-mib", type=int, help=f"state partition size of a new disk (default {MIN_STATE_MIB} MiB)")
     parser.add_argument("--home-mib", type=int, help=f"home partition size of a new disk (default {MIN_HOME_MIB} MiB)")
+    parser.add_argument("--expand-home-mib", type=int, help="grow the home partition to this size in a stopped upgrade copy")
     core_options = parser.add_argument_group("new disk Core cgroup limits (provide all three to enable)")
     core_options.add_argument("--core-cpu-millicores", type=int, help="CPU quota of the Core daemon in millicores")
     core_options.add_argument("--core-memory-mib", type=int, help="hard memory limit in MiB with swap disabled for Core")
@@ -1309,6 +1640,10 @@ def main():
         parser.error("invalid Core archive SHA-256")
     if args.source_size_bytes is not None and not args.upgrade_from:
         parser.error("--source-size-bytes requires --upgrade-from")
+    if args.upgrade_from and args.uefi_boot_entries:
+        parser.error("upgrade preserves the source disk's UEFI boot entry profile")
+    if args.expand_home_mib is not None and not args.upgrade_from:
+        parser.error("--expand-home-mib requires --upgrade-from")
     if args.hostname is not None:
         if args.upgrade_from:
             parser.error("upgrade preserves /etc/hostname from the source")
@@ -1319,6 +1654,10 @@ def main():
             parser.error("upgrade preserves /etc/localtime from the source")
         if not timezone_name(args.timezone):
             parser.error("invalid time zone name")
+    if args.dhcp_slaac and not args.dhcp_mac:
+        parser.error("--dhcp-slaac requires --dhcp-mac on a new disk")
+    if args.local_vt and args.upgrade_from:
+        parser.error("upgrade preserves the local console profile from the source")
     if args.dhcp_driver and not args.dhcp_mac:
         parser.error("--dhcp-driver requires --dhcp-mac on a new disk")
     if args.static_driver and not args.static_mac:
@@ -1331,6 +1670,8 @@ def main():
         args.network_profile = STATIC_DUAL if args.static_ipv6_network else STATIC_IPV4
     elif args.static_ipv6_network:
         args.network_profile = STATIC_IPV6
+    elif args.dhcp_slaac:
+        args.network_profile = DHCP_SLAAC
     if args.network_profile and args.wired_driver:
         args.network_profile = args.network_profile.replace("virtio-", "e1000e-", 1)
     if args.slaac_dns and args.slaac_mac is None:
@@ -1350,8 +1691,14 @@ def main():
             args.ssh_authorized_key = ssh_public_key(key.read(513))
     if args.upgrade_from and (not args.previous_receipt or args.root_console_hash or args.dhcp_mac or args.network_profile):
         parser.error("upgrade requires --previous-receipt and preserves console credentials and network configuration")
+    if args.maintenance_console and (args.upgrade_from or not args.root_console_hash):
+        parser.error("--maintenance-console requires --root-console-hash on a new disk")
     if args.upgrade_from and (args.state_mib is not None or args.home_mib is not None):
         parser.error("upgrade preserves the partition sizes from its previous build receipt")
+    if args.upgrade_from and args.separate_core_owner:
+        parser.error("upgrade preserves the Core service identity from its previous build receipt")
+    if args.upgrade_from and args.usb_inventory:
+        parser.error("upgrade preserves the USB profile from its previous build receipt")
     if args.console_hash and args.previous_receipt:
         parser.error("--previous-receipt requires --upgrade-from")
     if args.trial_boot and not args.upgrade_from:

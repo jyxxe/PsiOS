@@ -25,6 +25,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/psios-core-linux-amd64.tar.gz"
           sha256sum --strict --check SHA256SUMS
           test "$(cat source-commit)" = "$GITHUB_SHA"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$GITHUB_SHA:images/native/bundle-layout" 2>/dev/null; then
+            diff -u <(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$GITHUB_SHA:images/native" | LC_ALL=C sort) \
+              <(find native -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          fi
           python3 -B "$GITHUB_WORKSPACE/tools/lib/portable_build_inputs.py" "$GITHUB_WORKSPACE" "$GITHUB_SHA" build-inputs.json
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --user 65534:65534 --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
@@ -86,20 +90,8 @@ jobs:
       - &native_prerequisites
         name: Download and configure native VM prerequisites
         run: |
-          packages=(qemu-system-x86 qemu-utils genisoimage cpio e2fsprogs fdisk acl dnsmasq-base radvd gcc libc6-dev squashfs-tools
-                    xorriso grub-common grub-efi-amd64-bin dosfstools mtools ovmf seabios openssl openssh-client strace)
-          missing=()
-          for pkg in "${packages[@]}"; do
-            if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) != installed ]]; then missing+=("$pkg"); fi
-          done
-          if (( ${#missing[@]} )); then
-            install=(install -y --no-install-recommends "${missing[@]}")
-            if ! sudo timeout 240 tools/ci-ubuntu-apt --download-only "${install[@]}"; then
-              sudo timeout 180 tools/ci-ubuntu-apt update -q
-              sudo timeout 300 tools/ci-ubuntu-apt --download-only "${install[@]}"
-            fi
-            sudo timeout 180 tools/ci-ubuntu-apt --no-download "${install[@]}"
-          fi
+          tools/ci-install-ubuntu-packages qemu-system-x86 qemu-utils genisoimage cpio e2fsprogs fdisk acl dnsmasq-base radvd gcc libc6-dev squashfs-tools \
+            xorriso grub-common grub-efi-amd64-bin dosfstools mtools ovmf seabios openssl libssl-dev pkg-config zlib1g-dev libzstd-dev openssh-client strace
           if [ -c /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
 
       - &native_verified_media
@@ -120,6 +112,9 @@ jobs:
             --inspector "$RUNNER_TEMP/rescue-core/rescue/inspect.py" --firmware-media
           python3 -B tests/rescue_storage.py --bin-dir "$RUNNER_TEMP/rescue-core" --iso "$RUNNER_TEMP/rescue.iso" \
             --inspector "$RUNNER_TEMP/rescue-core/rescue/inspect.py"
+          python3 -B tests/rescue_native_boot_failure.py --builder "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --inspector "$RUNNER_TEMP/rescue-core/rescue/inspect.py" --kernel-iso "$RUNNER_TEMP/rescue.iso" \
+            --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
       - name: Trial-boot an isolated UEFI upgrade and boot both production generations
         run: |
@@ -143,6 +138,13 @@ jobs:
               --previous-archive "$RUNNER_TEMP/native-format5/core.tar.gz" \
               --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
           done
+
+      - name: Verify native TLS roots and preserve an administrator's trust override through upgrade
+        run: |
+          python3 -B tests/native_tls_trust.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --controller "$RUNNER_TEMP/rescue-core/native/stage_update.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --previous-archive "$RUNNER_TEMP/native-format5/core.tar.gz" \
+            --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
       - name: Change the native time zone offline and preserve it through a verified upgrade
         run: |
@@ -261,6 +263,25 @@ jobs:
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --bin-dir "$RUNNER_TEMP/rescue-core" \
             --inspector "$RUNNER_TEMP/rescue-core/rescue/inspect.py"
 
+      - name: Export and independently boot signed native boot-failure diagnostics without Core
+        run: |
+          secure_tools="$RUNNER_TEMP/psios-secure-boot-tools"
+          export PATH="$secure_tools/root/usr/bin:$PATH"
+          export PYTHONPATH="$secure_tools/root/usr/lib/python3/dist-packages"
+          /usr/bin/python3 -B tests/rescue_native_boot_failure.py \
+            --builder "$RUNNER_TEMP/rescue-core/native/create.py" --inspector "$RUNNER_TEMP/rescue-core/rescue/inspect.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
+            --efi-stub "$secure_tools/root/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
+
+      - name: Keep Secure Boot enforced in the authenticated local maintenance console
+        run: |
+          secure_tools="$RUNNER_TEMP/psios-secure-boot-tools"
+          export PATH="$secure_tools/root/usr/bin:$PATH"
+          export PYTHONPATH="$secure_tools/root/usr/lib/python3/dist-packages"
+          /usr/bin/python3 -B tests/native_maintenance.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
+            --efi-stub "$secure_tools/root/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
+
   native-boot-network:
     needs: portable-core
     runs-on: ubuntu-24.04
@@ -287,6 +308,17 @@ jobs:
           python3 -B tests/native_boot_reproducibility.py --rdnss --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Log in with the local EFI display and keyboard before and after a staged upgrade
+        run: |
+          python3 -B tests/native_local_vt.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Rotate the native operator password and verify login after recovery and upgrade
+        run: |
+          python3 -B tests/native_console_password.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --controller "$RUNNER_TEMP/rescue-core/native/stage_update.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
       - name: Recover both DST fold occurrences on a UEFI disk after power cuts
         run: |
           python3 tests/native_calendar.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
@@ -305,6 +337,22 @@ jobs:
           python3 -B tests/native_core_limits.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Verify separate Linux owner and daemon identities on native PsiOS
+        timeout-minutes: 3
+        run: |
+          python3 -B tests/native_owner_peer_uid.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Boot and update the native split Core service account
+        timeout-minutes: 8
+        run: |
+          python3 -B tests/native_core_identity.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --controller "$RUNNER_TEMP/rescue-core/native/stage_update.py" --kernel-iso "$RUNNER_TEMP/rescue.iso" \
+            --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+          python3 -B tests/native_core_identity.py --limited --boot-only \
+            --installer "$RUNNER_TEMP/rescue-core/native/create.py" --kernel-iso "$RUNNER_TEMP/rescue.iso" \
+            --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
       - name: Verify kernel evidence, task waits, backup export and private PTYs in one guest
         run: |
           python3 -B tests/native_combined_core.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
@@ -315,6 +363,21 @@ jobs:
           python3 -B tests/native_usb_inventory.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Wake enrolled block device reconciliation on native hardware removal
+        run: |
+          python3 -B tests/native_block_hotplug_wake.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Enumerate unconfigured USB devices across native offline staging
+        run: |
+          python3 -B tests/native_usb_profile.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Observe loaded kernel modules in the native NVMe guest
+        run: |
+          python3 -B tests/native_module_inventory.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
       - name: Acquire and release DHCP leases on configured virtio and e1000e NICs
         run: |
           for driver in virtio e1000e; do
@@ -322,6 +385,15 @@ jobs:
               python3 tests/native_dhcp.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
               --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
               --dhcp-driver "$driver"
+          done
+
+      - name: Keep IPv6 SLAAC active through IPv4 lease release and native upgrade
+        run: |
+          for driver in virtio e1000e; do
+            sudo unshare --net --propagation private runuser -u "$(id -un)" -- \
+              python3 -B tests/native_dhcp.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+              --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
+              --dhcp-driver "$driver" --dual-stack
           done
 
       - name: Install and renew DHCPv4 classless routes over an isolated TAP
@@ -341,6 +413,11 @@ jobs:
           python3 tests/native_storage.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
 
+      - name: Capture a stopped native disk and boot its verified restore
+        run: |
+          python3 -B tests/native_backup.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
       - name: Authenticate the native SSH console and preserve its host key across recovery and upgrade
         run: |
           python3 -B tests/native_boot_reproducibility.py --ssh-e1000e \
@@ -354,6 +431,25 @@ jobs:
         run: |
           python3 tests/native_enrollment.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
             --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+          python3 -B tests/native_enrollment.py --separate-core-owner --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Authenticate the local maintenance console after a failed Core authority check
+        run: |
+          python3 -B tests/native_maintenance.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Preserve confirmed Node proofs and expire pending challenges across native reboot
+        run: |
+          python3 -B tests/native_node_join.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz"
+
+      - name: Verify signed Cluster membership and evidence across two installed native nodes
+        run: |
+          python3 -B tests/native_node_join.py --installer "$RUNNER_TEMP/rescue-core/native/create.py" \
+            --kernel-iso "$RUNNER_TEMP/rescue.iso" --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
+            --authenticated-offer --member-enrollment --export-transcript --signed-compatibility \
+            --signed-work-availability --export-compatibility-evidence
 
       - name: Expire a scoped grant and queued Task after real UTC rollback in a guest
         run: |
@@ -442,8 +538,10 @@ jobs:
         run: |
           lab="$RUNNER_TEMP/inference-core"
           server=$(jq -r .runtime.executable tests/fixtures/local-inference.json)
-          sudo unshare --net runuser -u "$(id -un)" -- python3 tests/local_inference.py \
-            --bin-dir "$lab" --server "$lab/$server" --weights "$lab/model"
+          for tool in node.inventory node.pci node.usb; do
+            sudo unshare --net runuser -u "$(id -un)" -- python3 tests/local_inference.py \
+              --bin-dir "$lab" --server "$lab/$server" --weights "$lab/model" --tool "$tool" --verify-executable
+          done
 
   attest:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jyxxe/PsiOS'
@@ -510,7 +608,10 @@ jobs:
           trust="$RUNNER_TEMP/trusted_root.jsonl"
           gh attestation trusted-root > "$trust"
           offline=(sudo unshare --net runuser -u "$(id -un)" -- env GH_TOKEN=offline)
-          "${offline[@]}" tools/verify-portable-core "$archive" "$GITHUB_SHA" "$bundle" "$trust"
+          verified=$("${offline[@]}" tools/verify-portable-core "$archive" "$GITHUB_SHA" "$bundle" "$trust")
+          printf '%s\n' "$verified"
+          checksum=$(sha256sum < "$archive")
+          grep -Fxq "SHA-256 ${checksum%% *}" <<< "$verified"
           printf x >> "$archive"
           if "${offline[@]}" tools/verify-portable-core "$archive" "$GITHUB_SHA" "$bundle" "$trust"; then
             echo 'Modified archive unexpectedly verified' >&2

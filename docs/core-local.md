@@ -14,7 +14,7 @@
 tools/verify-portable-core ./psios-core-linux-amd64.tar.gz "$EXPECTED_MAIN_SHA" ./provenance.jsonl
 ```
 
-离线核验时，提前通过受信任的连接执行 `gh attestation trusted-root > trusted_root.jsonl`，将该文件作为上述命令的第四个参数。核验覆盖整个 tar.gz，并绑定仓库、构建工作流、主线提交和 GitHub 托管执行器。只提供文件摘要的早期开发包可从对应提交自行构建。
+离线核验时，提前通过受信任的连接执行 `gh attestation trusted-root > trusted_root.jsonl`，将该文件作为上述命令的第四个参数。核验工具用 Python 3 创建私有副本，在同一份字节上核验整个 tar.gz、仓库、构建工作流、主线提交和 GitHub 托管执行器。原生安装可把输出的 `SHA-256` 值用作 `--core-sha256`。只提供文件摘要的早期开发包可从对应提交自行构建。
 
 也可在安装了 Git、GNU tar、gzip、Python 3.11 及 Docker Buildx 的 Linux 构建机上直接生成。归档保留可执行权限、完整源码提交、Cargo.lock 和文件校验和。`build-inputs.json` 记录固定的构建镜像摘要、构建定义和 Cargo 输入的 SHA-256，以及从构建容器采集的 Alpine、rustc、Cargo 版本和编译目标。它与二进制一同接受归档证明和内部校验和的核验。重建没有此记录的历史版本时，继续生成对应版本的归档布局。若构建网络使用专用 CA，设置 `CARGO_HTTP_CAINFO` 指向受信任的 CA 文件。
 
@@ -87,15 +87,25 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 配对后进入本机桌面。从底部 Dock 打开“节点管理”、“任务中心”、“应用管理”、Agent Chat、“PsiFlow 项目”或 Agent Runtime。宽屏可并排查看多个应用，窄屏按上下顺序排列。点选窗口或 Dock 中的应用可切换焦点。标题栏支持刷新、最小化、最大化、还原和关闭。窗口最小化或被另一最大化窗口遮住时，Shell 会清除其已显示的数据。窗口重新可见时按当前授权重读。任务中心在本次配对期间保留最小化前的页和任务选择。关闭窗口会清除该选择，已提交的 Task 继续由 Core 执行。断开会话会一并清空所有窗口。
 
+键盘焦点移到顶部“应用”按钮之前时，可选择“跳到桌面内容”或“跳到应用 Dock”。前者聚焦当前窗口标题或空桌面，后者聚焦 Dock 的第一个应用。
+
 顶部“应用”打开启动器。可按当前应用名或英文标识筛选，按 Enter 打开第一项，按 Esc 返回原焦点。最近打开的四个应用优先排列。已打开或已最小化的应用从原窗口恢复，并按当前 Core 授权读取内容。会话结束时清除搜索和最近使用记录。
+
+输入法组合期间，Enter 和 Esc 交由输入法处理。完成组合后可用 Enter 打开搜索结果或提交工作区名称，也可用 Esc 关闭弹窗。
 
 顶部“工作区”可创建和切换命名工作区，查看所有已经打开或最小化的窗口，把窗口移动到指定工作区，或删除空工作区。一次配对最多容纳八个工作区。通过 Dock、启动器或窗口列表打开已有应用时会前往该窗口所在的工作区。切换保留各工作区的贴靠、最大化和焦点状态，清除隐藏窗口的数据，并按当前 Core 授权重读重新显示的窗口。此布局随配对会话结束清除。[实际浏览器验收](../tests/test_shell.py)
 
 以 `ctl shell --resolver-delegation "$DELEGATION_ID"` 启动，可在“节点管理”中按需读取当前 DNS 解析器。此委托为配对主体在本机 Node 上授予 `node.resolver`、`task.submit` 和 `task.read`。窗口展示地址、IPv6 接口作用域、观测时间和启动 ID。Shell 用 Core 任务的固定制品核对结果，返回浏览器前复查委托。最小化、遮挡和断开会话都会清除观测内容。
 
+以 `ctl shell --flatpak-delegation "$DELEGATION_ID"` 启动，可在“节点管理”分页读取默认系统安装中的 Flatpak 应用引用、来源和完整活动提交。本机 Node 委托需要 `node.flatpak_apps`、`task.submit` 和 `task.read`。窗口清除与复查规则同样适用。安装内容变化时可重新读取首页。[真实 Flatpak 与 Shell 验收](../tests/test_shell.py)
+
+另加 `--flatpak-context-delegation "$CONTEXT_DELEGATION"` 后可从应用条目读取静态权限。该独立 Node 委托需要 `node.flatpak_context`、`task.submit` 和 `task.read`。所选应用的完整提交随请求核对。界面分别展示沙箱、会话总线和系统总线，动态 Portal 决策由桌面后端负责。[真实系统覆盖与撤权验收](../tests/test_shell.py)
+
 宽屏下可在标题栏选择“贴靠左侧”或“贴靠右侧”，其余窗口排列在下方。再次选中同一贴靠按钮可解除贴靠。两扇已贴靠窗口可以交换位置。最小化、最大化还原及切换屏幕宽度会保留本次会话的贴靠位置。可用键盘操作按钮，焦点顺序跟随显示顺序。
 
 宽屏下可拖动标题栏的“移动窗口”按钮或右下角的“调整窗口大小”按钮。聚焦到这些按钮后可用方向键移动或缩放，按住 Shift 可增大步幅，按 Home 恢复自动布局。最小化、贴靠、最大化和切换工作区后仍可还原本次会话的位置和大小。窄屏恢复上下排列，关闭窗口或结束配对会清除自定义布局。
+
+可在“工作区”选择“导出布局”，在下一次配对后选择“导入布局”。布局文件保存名称、窗口所属工作区、焦点、贴靠和位置尺寸，并绑定当前 Core 主体及节点。打开窗口时会按当次授权重新读取内容。会话中不可用的应用会跳过，任务与应用数据继续由 Core 管理。
 
 Shell 可以查看节点状态、调度开关、执行队列和权威存储余量，以及分页浏览当前主体可见的任务和最新状态。状态盘与见证盘分别显示字节和 inode 的可用量及预留值。低于阈值、已配置 inode 预留但文件系统无法计数，以及只读挂载均有相应提示。节点面板要求 `node.inventory`。列表要求 `resource.read` 和 `task.read`，详情按 `task.read` 及任务归属检查。任务列表使用 Core 签发的快照游标。返回首页或快照过期后重新刷新会读取新快照。Core 暂停服务后可在同一会话刷新。 任务详情可按固定引用预览不超过 64 KiB 的结果制品。Shell 在展示前向 Core 核对任务归属和制品权限，再校验完整 SHA-256。选择“下载”可保存不超过 8 MiB 的原始字节。Shell 逐块读取，核对完整摘要并复核任务引用后才发送附件。浏览器复核接收到的字节，文件名包含同一 SHA-256。超过界面上限时可将固定引用交给 `psiosctl artifact` 并显式指定字节上限。
 
@@ -103,11 +113,19 @@ Shell 可以查看节点状态、调度开关、执行队列和权威存储余�
 
 以 `ctl shell --application-actions-delegation "$DELEGATION_ID"` 启动时，可以为所见应用修订提交启动或停止申请。所选委托须覆盖相应应用的 `application.start` 或 `application.stop`，以及 `task.submit`。启动申请进入 Core 审批，停止申请按已有委托与策略调度。任务中心用当前主体的 `task.read` 权限查看原申请。回执丢失时，在同一详情视图重试会使用原请求键。应用安装、版本切换和退役继续使用现有 Core 入口。
 
-以 `ctl shell --pci-delegation "$delegation_id"` 启动，可在“节点管理”分页查看 PCI 设备地址、厂商和设备编号、类别、当前驱动及上级设备。委托须明确限定当前节点，并允许 `node.pci`、`task.submit` 和 `task.read`。每页执行一个 Core Task，返回前再次核对原委托。设备或驱动绑定发生变化时，从首页重新读取。最小化与退出时清除显示内容。[本机 PCI 观察](core-runtime.md#pci-设备与驱动观测) · [Shell 进程与浏览器验收](../tests/test_shell.py)
+以 `ctl shell --pci-delegation "$delegation_id"` 启动，可在“节点管理”分页查看 PCI 设备地址、厂商和设备编号、类别、当前驱动及上级设备。勾选“显示内核模块”后从首页读取，可查看当前驱动关联的模块。委托须明确限定当前节点，并允许 `node.pci`、`task.submit` 和 `task.read`。每页执行一个 Core Task，返回前再次核对原委托。设备、驱动绑定或关联模块发生变化时，从首页重新读取。最小化与退出时清除显示内容。[本机 PCI 观察](core-runtime.md#pci-设备与驱动观测) · [Shell 进程与浏览器验收](../tests/test_shell.py)
+
+以 `ctl shell --usb-delegation "$delegation_id"` 启动，可在同一窗口分页查看 USB 接入位置、总线与地址、设备类别、速率和内核授权状态。委托须明确限定当前节点，并允许 `node.usb`、`task.submit` 和 `task.read`。USB 读取与 PCI 读取分别授权，端口更换设备后重新读取首页。内核授权状态作为只读观察提供。[原生 USB 与 Shell 验收](../tests/native_usb_inventory.py)
 
 以 `ctl shell --files-volume "$volume_id" --files-delegation "$delegation_id"` 启动可打开“文件”窗口。当前主体需要对所选卷拥有资源读取权限，委托须允许 `volume.files`、`task.submit` 和 `task.read`。窗口提供目录导航、分页及普通文件大小。每次读取都使用 Core Task，翻页同时核对卷修订和目录修订。目录变动后从第一页重新读取。最小化和会话结束时清除已显示的内容，恢复时按当前委托重新读取。[卷读取规则](core-runtime.md) · [Shell 进程与浏览器验收](../tests/test_shell.py)
 
 加上 `--files-preview` 并为同一委托授予 `volume.read_chunk` 后，可以预览普通文件起始最多 6 KiB 的 UTF-8 文本。预览请求绑定目录列表所见的卷修订，并由 Core 固定这次文件观测。关闭或最小化时清除浏览器内的正文。[分块读取规则](core-runtime.md#卷文件与应用版本)
+
+加上 `--files-download` 可从同一获准卷下载不超过 384 KiB 的普通文件。此选项可和预览分别启用，读取需要同一委托的 `volume.read_chunk` 权限。Core 分块核对文件和卷修订，Shell 在发送完整文件前复核同一委托并计算 SHA-256，浏览器再次核对摘要后保存为以摘要命名的 `.bin` 文件。关闭、隐藏文件窗口或退出时会取消未完成的下载。[Shell 验收](../tests/test_shell.py)
+
+同时启用 `--files-preview --files-edit`，并向同一委托授予 `volume.write`，可在文件窗口编辑获准卷根目录中的短文本。编辑入口要求完整的 UTF-8 预览，支持最多 6 KiB 的文本、制表符和 LF 换行。保存申请绑定所见卷和文件的修订。Core 在获批后检查文件，并在原子发布前再次核对。文件已更改、被替换或移除时，申请以 `Conflict` 结束。可以在任务中心打开原申请。关闭或隐藏文件窗口时清除浏览器中的未提交正文。
+
+格式 156 开始支持 `volume.write` 的可选 `expected_file_revision`。条件写入同时检查原文件和新正文，每份最多 6 KiB。只接受完整 UTF-8、LF 和制表符，省略文件首位 BOM。现有普通写入请求仍可省略该字段，已登记的授权继续生效。
 
 在任务详情展开“执行历史”可读取截至当前详情修订的历史，每页最多三条。各条显示 Core 记录的时间、当时的生命周期、结果确认程度和关联的 Run 或 Operation。翻页期间任务即使继续运行，历史上界仍固定。刷新详情后可查看更晚的修订。每次翻页都重新检查当前 `task.read` 授权和任务归属。
 
@@ -116,6 +134,8 @@ Shell 可以查看节点状态、调度开关、执行队列和权威存储余�
 Agent Chat 使用当前配对主体的 `chat.read` 权限查看私聊及多人房间。会话目录和消息有独立分页。消息按成员可见范围和提交顺序展示，包括发送主体和权威接收时间。最小化、遮挡或关闭会清除显示的会话名称和正文，恢复时按当前成员关系重新读取。接受邀请和已读确认可通过当前 Core 接口完成。[本机会话协议](core-runtime.md#本机会话)
 
 在有权查看的根消息或线程回复上选择“打开线程”，可以单独读取该线程。选择“返回会话”可回到原来的会话页。启用 Shell 发送时，线程内的发送框将消息提交到当前线程，重试沿用带线程身份的原请求。读取线程沿用成员历史范围。[会话与线程验收](../tests/test_shell.py)
+
+使用“搜索消息”可查找当前会话或线程内有权阅读的正文。搜索按字面子串匹配，区分大小写。返回会话时会恢复进入线程前的会话页和搜索词。[浏览器搜索验收](../tests/test_shell.py)
 
 Agent Runtime 使用 `resource.read` 和 `task.read` 分页读取当前主体可见的运行会话。由 Core 快照游标固定分页范围，每页读取当前会话状态。详情用 `task.read` 和会话归属检查显示状态、轮次、模型、Skill、最近任务以及模型用量汇总。用量包括已签发调用次数、预扣和结算时长、结局未确认的保留时长，以及提供者报告的 Token 数。详情与用量需要对应同一会话修订。遇到会话变化可刷新后重读。默认通过此窗口读取状态和用量。
 
@@ -146,6 +166,10 @@ target/debug/psiosctl --socket "$workdir/core/api.sock" --token-file "$workdir/a
 `Client::execute_agent` 先通过 Tool Gateway 读取状态、发现已授权能力，再调用 `AgentProvider::propose`。Provider 返回工具名和结构化输入。随后 SDK 提交 Task、观察 Run 结果、按 ArtifactRef 取回正文。内置 `StatusProvider` 可以离线运行。第三方程序可以实现同一 trait 或直接使用本机协议。[Rust 客户端与 Provider 接口](../crates/psios-api/src/client.rs)
 
 在多用户部署中，把 socket 放在服务账户拥有的目录中，通过组开放连接。保持 state 和 witness 目录为服务账户独占的 0700 目录。用 `Agent.Register.peer_uid` 绑定 Agent 的 Linux UID，客户端用 `--service-uid` 或 `Client::with_service_uid` 固定服务 UID。能读取服务账户文件的进程属于同一信任边界。Docker socket 只交给可信宿主服务。
+
+本机所有者的令牌默认只接受服务 UID。需要把管理登录与 Core 服务分开时，由本机管理员在 root 所有且禁止组和其他用户写入的 Core 配置中设置 `owner_peer_uid`。该值使用服务所见的 Linux UID。重启 Core 后，只有该 UID 和当前所有者令牌同时匹配的连接才能作为 `local-owner`。服务仍以自己的 UID 读取数据库和见证，无需开放其目录，也无需把 Docker socket 交给管理账户。
+
+管理员通过受保护的本机路径向指定账户交付仅该账户可读的当前令牌文件。该账户调用 `psiosctl --config /etc/psios/core.json --service-uid SERVICE_UID --token-file OWNER_TOKEN_FILE whoami`。离线执行 `recover-owner` 后，管理员以同样的保护重新交付新令牌。更改配置会在下次启动生效，沿用已有节点、主体和任务。
 
 ## API 绑定
 

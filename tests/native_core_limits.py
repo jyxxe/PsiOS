@@ -54,14 +54,22 @@ def check_limits(console):
     assert report["status"] == "Observed", report
     group = report["value"]
     assert group["source"] == "LinuxCgroupV2" and group["inode"] == console.run(f"stat -c '%i' {GROUP}")
+    native = json.loads(console.run("psiosctl native-status"))["core_cgroup"]
+    assert native["status"] == "Observed" and native["expected_limits"] == LIMITS, native
+    assert native["value"]["inode"] == group["inode"], native
     assert group["cpu"]["configured_limit"]["value"] == {
         "period_us": 100000, "quota_us": {"kind": "Bounded", "value": 25000}}
+    assert native["value"]["cpu"]["configured_limit"] == group["cpu"]["configured_limit"], native
     for category, name, value in (("memory", "configured_max_bytes", 100663296),
                                    ("memory", "configured_swap_max_bytes", 0), ("pids", "configured_max", 24)):
         assert group[category][name] == {"status": "Observed", "value": {"kind": "Bounded", "value": value}}
+        assert native["value"][category][name] == group[category][name], native
 
 
 def load_core(console):
+    masked = json.loads(console.run("unshare -m sh -ec 'mount --make-rprivate /; "
+                                      "mount -t tmpfs tmpfs /sys/fs/cgroup; psiosctl native-status'"))
+    assert masked["core_cgroup"] == {"status": "Unavailable", "expected_limits": LIMITS}, masked
     before = counter(console, "cpu.stat", "nr_throttled")
     burner = enter("yes")
     console.run(f'{burner} >/dev/null & pid=$!; sleep 1; kill "$pid"; wait "$pid" || :')
@@ -117,6 +125,14 @@ def load_core(console):
     pending = EXIT_RECORD + ".pending"
     console.run(f"printf 'canary' > /var/lib/core-exit-canary && ln -s core-exit-canary {pending}")
     console.run(f"echo 'max 100000' > {GROUP}/cpu.max; kill -KILL {daemon}; sleep 4; ! pidof psiosd")
+    observed = json.loads(console.run("su -s /bin/sh psios -c 'psiosctl --token-file /run/missing native-status'"))
+    native = observed["core_cgroup"]
+    assert native["status"] == "Observed" and native["expected_limits"] == LIMITS, native
+    quota = native["value"]["cpu"]["configured_limit"]
+    assert quota == {"status": "Observed", "value": {"quota_us": {"kind": "Unbounded"},
+                                                        "period_us": 100000}}, quota
+    assert native["value"]["memory"]["local_events"]["value"]["oom_group_kill"] > 0, native
+    print("Observed the Core cgroup's changed controls and OOM counter while Core was down", flush=True)
     console.run(f"echo '25000 100000' > {GROUP}/cpu.max")
     wait_restart(console, daemon)
     assert json.loads(console.run(f"cat {EXIT_RECORD}")) == last_exit

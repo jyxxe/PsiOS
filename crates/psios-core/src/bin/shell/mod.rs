@@ -14,10 +14,14 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use psios_api::{ApiError, ApiResult, Client, DeviceInventoryCursor, ResourceRef, parse};
+use psios_api::{
+    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
+    ResourceRef, parse,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{Session, now};
+use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
     io::{self, Write},
@@ -39,6 +43,7 @@ const CONNECTIONS: usize = 12;
 const CORE_CALLS: usize = 4;
 const BODY_LIMIT: usize = 4 * 1024;
 const CHAT_BODY_LIMIT: usize = 12 * 1024;
+const FILE_EDIT_BODY_LIMIT: usize = 16 * 1024;
 const CHAT_TEXT_BYTES: usize = 4 * 1024;
 const HEADER_WAIT: Duration = Duration::from_secs(3);
 const BODY_WAIT: Duration = Duration::from_secs(2);
@@ -72,6 +77,7 @@ struct Shell {
     host: String,
     origin: String,
     principal: String,
+    layout_scope: Option<String>,
     options: Options,
     client: Client,
     session: Mutex<Session>,
@@ -86,6 +92,10 @@ pub(super) struct Options {
     pub files: Option<VolumeAccess>,
     pub resolver_delegation: Option<String>,
     pub pci_delegation: Option<String>,
+    pub usb_delegation: Option<String>,
+    pub flatpak_delegation: Option<String>,
+    pub flatpak_context_delegation: Option<String>,
+    pub flatpak_runtime_delegation: Option<String>,
     pub application_actions_delegation: Option<String>,
 }
 
@@ -97,12 +107,18 @@ enum Endpoint {
     Node,
     NodeResolver,
     NodePci,
+    NodeUsb,
+    NodeFlatpak,
+    NodeFlatpakContext,
+    NodeFlatpakRuntime,
     Tasks,
     Applications,
     ApplicationReleases,
     ApplicationAction,
     VolumeDirectory,
     VolumePreview,
+    VolumeDownload,
+    VolumeEdit,
     Conversations,
     ConversationMessages,
     AgentSessions,
@@ -139,7 +155,7 @@ struct Page {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PciPageRequest {
+struct InventoryPageRequest {
     cursor: Option<DeviceInventoryCursor>,
 }
 
@@ -196,6 +212,7 @@ struct ConversationMessages {
     id: String,
     cursor: Option<String>,
     thread_id: Option<String>,
+    contains: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -291,12 +308,18 @@ struct CancelPendingTask {
 enum CoreRequest {
     Call(&'static str, Value),
     NodeResolver(String),
-    NodePci(String, Option<DeviceInventoryCursor>),
+    NodePci(String, observations::PciPageRequest),
+    NodeUsb(String, Option<DeviceInventoryCursor>),
+    NodeFlatpak(String, DeviceInventoryQuery),
+    NodeFlatpakContext(String, FlatpakContextQuery),
+    NodeFlatpakRuntime(String, FlatpakContextQuery),
     Applications(Page),
     ApplicationReleases(ApplicationReleases),
     ApplicationAction(ApplicationActionRequest, String),
     VolumeDirectory(files::Directory, VolumeAccess),
     VolumePreview(files::Preview, VolumeAccess),
+    VolumeDownload(files::Download, VolumeAccess),
+    VolumeEdit(files::Edit, VolumeAccess),
     Conversations(DirectoryPage),
     ConversationMessages(ConversationMessages),
     AgentSessions(Page),
@@ -328,9 +351,25 @@ impl CoreRequest {
                 StatusCode::OK,
                 observations::resolver(client, &delegation, &check)?,
             )),
-            Self::NodePci(delegation, cursor) => Ok(json_response(
+            Self::NodePci(delegation, page) => Ok(json_response(
                 StatusCode::OK,
-                observations::pci(client, &delegation, cursor, &check)?,
+                observations::pci(client, &delegation, page, &check)?,
+            )),
+            Self::NodeUsb(delegation, cursor) => Ok(json_response(
+                StatusCode::OK,
+                observations::usb(client, &delegation, cursor, &check)?,
+            )),
+            Self::NodeFlatpak(delegation, query) => Ok(json_response(
+                StatusCode::OK,
+                observations::flatpak(client, &delegation, query, &check)?,
+            )),
+            Self::NodeFlatpakContext(delegation, query) => Ok(json_response(
+                StatusCode::OK,
+                observations::flatpak_context(client, &delegation, query, &check)?,
+            )),
+            Self::NodeFlatpakRuntime(delegation, query) => Ok(json_response(
+                StatusCode::OK,
+                observations::flatpak_runtime(client, &delegation, query, &check)?,
             )),
             Self::VolumeDirectory(directory, access) => Ok(json_response(
                 StatusCode::OK,
@@ -339,6 +378,19 @@ impl CoreRequest {
             Self::VolumePreview(preview, access) => Ok(json_response(
                 StatusCode::OK,
                 preview.read(access, client, &check)?,
+            )),
+            Self::VolumeDownload(download, access) => {
+                let bytes = download.read(access, client, &check)?;
+                let digest = HeaderValue::from_str(&psios_api::sha256(&bytes))
+                    .map_err(|_| ApiError::new("RecoveryRequired", "invalid file digest"))?;
+                check()?;
+                let mut file = attachment(bytes, "attachment; filename=\"psios-volume-file.bin\"");
+                file.headers_mut().insert("x-psios-digest", digest);
+                Ok(file)
+            }
+            Self::VolumeEdit(edit, access) => Ok(json_response(
+                StatusCode::ACCEPTED,
+                edit.submit(access, client, &check)?,
             )),
             Self::Applications(page) => {
                 let snapshot = client.call(
@@ -548,6 +600,9 @@ impl CoreRequest {
                 let mut query = json!({"id":request.id,"cursor":request.cursor,"limit":16});
                 if let Some(thread) = request.thread_id {
                     query["thread_id"] = json!(thread);
+                }
+                if let Some(term) = request.contains {
+                    query["contains"] = json!(term);
                 }
                 let page = client.call("Message.List", query)?;
                 let messages = page["items"].as_array().ok_or_else(|| {
@@ -840,16 +895,10 @@ fn bounded_artifact_response(
     check()?;
     confirm()?;
     if download {
-        let mut file = response(
-            StatusCode::OK,
-            "application/octet-stream",
-            Bytes::from(bytes),
-        );
-        file.headers_mut().insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment; filename=\"psios-artifact.bin\""),
-        );
-        return Ok(file);
+        return Ok(attachment(
+            bytes,
+            "attachment; filename=\"psios-artifact.bin\"",
+        ));
     }
     let content = String::from_utf8(bytes)
         .map_err(|_| ApiError::new("RecoveryRequired", "verified artifact is not UTF-8"))?;
@@ -857,6 +906,19 @@ fn bounded_artifact_response(
         StatusCode::OK,
         json!({"reference":reference,"content_json":content}),
     ))
+}
+
+fn attachment(bytes: Vec<u8>, disposition: &'static str) -> HttpResponse {
+    let mut file = response(
+        StatusCode::OK,
+        "application/octet-stream",
+        Bytes::from(bytes),
+    );
+    file.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(disposition),
+    );
+    file
 }
 
 fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> HttpResponse {
@@ -922,6 +984,10 @@ fn file(path: &str) -> Option<HttpResponse> {
             "text/javascript; charset=utf-8",
             include_bytes!("shell-files.js").as_slice(),
         ),
+        "/shell-layout.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("shell-layout.js").as_slice(),
+        ),
         "/shell.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("shell.js").as_slice(),
@@ -977,10 +1043,38 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
             ))
         }
         Endpoint::NodePci => {
-            let page: PciPageRequest = serde_json::from_value(data).map_err(|_| INVALID)?;
+            let page = serde_json::from_value(data).map_err(|_| INVALID)?;
             Ok(CoreRequest::NodePci(
                 options.pci_delegation.clone().ok_or(INVALID)?,
+                page,
+            ))
+        }
+        Endpoint::NodeUsb => {
+            let page: InventoryPageRequest = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodeUsb(
+                options.usb_delegation.clone().ok_or(INVALID)?,
                 page.cursor,
+            ))
+        }
+        Endpoint::NodeFlatpak => {
+            let query = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodeFlatpak(
+                options.flatpak_delegation.clone().ok_or(INVALID)?,
+                query,
+            ))
+        }
+        Endpoint::NodeFlatpakContext => {
+            let query = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodeFlatpakContext(
+                options.flatpak_context_delegation.clone().ok_or(INVALID)?,
+                query,
+            ))
+        }
+        Endpoint::NodeFlatpakRuntime => {
+            let query = serde_json::from_value(data).map_err(|_| INVALID)?;
+            Ok(CoreRequest::NodeFlatpakRuntime(
+                options.flatpak_runtime_delegation.clone().ok_or(INVALID)?,
+                query,
             ))
         }
         Endpoint::Tasks => {
@@ -1020,6 +1114,20 @@ fn rpc(endpoint: Endpoint, data: Value, options: &Options) -> Result<CoreRequest
             serde_json::from_value(data).map_err(|_| INVALID)?,
             options.files.clone().ok_or(INVALID)?,
         )),
+        Endpoint::VolumeDownload => Ok(CoreRequest::VolumeDownload(
+            serde_json::from_value(data).map_err(|_| INVALID)?,
+            options.files.clone().ok_or(INVALID)?,
+        )),
+        Endpoint::VolumeEdit => {
+            let edit: files::Edit = serde_json::from_value(data).map_err(|_| INVALID)?;
+            if !edit.valid() {
+                return Err(INVALID);
+            }
+            Ok(CoreRequest::VolumeEdit(
+                edit,
+                options.files.clone().ok_or(INVALID)?,
+            ))
+        }
         Endpoint::Conversations => Ok(CoreRequest::Conversations(
             serde_json::from_value(data).map_err(|_| INVALID)?,
         )),
@@ -1152,6 +1260,16 @@ impl Shell {
                 Endpoint::NodeResolver
             }
             "/api/node-pci" if self.options.pci_delegation.is_some() => Endpoint::NodePci,
+            "/api/node-usb" if self.options.usb_delegation.is_some() => Endpoint::NodeUsb,
+            "/api/node-flatpak" if self.options.flatpak_delegation.is_some() => {
+                Endpoint::NodeFlatpak
+            }
+            "/api/node-flatpak-context" if self.options.flatpak_context_delegation.is_some() => {
+                Endpoint::NodeFlatpakContext
+            }
+            "/api/node-flatpak-runtime" if self.options.flatpak_runtime_delegation.is_some() => {
+                Endpoint::NodeFlatpakRuntime
+            }
             "/api/tasks" => Endpoint::Tasks,
             "/api/applications" => Endpoint::Applications,
             "/api/application-releases" => Endpoint::ApplicationReleases,
@@ -1167,6 +1285,18 @@ impl Shell {
                     .is_some_and(|files| files.preview) =>
             {
                 Endpoint::VolumePreview
+            }
+            "/api/volume-download"
+                if self
+                    .options
+                    .files
+                    .as_ref()
+                    .is_some_and(|files| files.download) =>
+            {
+                Endpoint::VolumeDownload
+            }
+            "/api/volume-edit" if self.options.files.as_ref().is_some_and(|files| files.edit) => {
+                Endpoint::VolumeEdit
             }
             "/api/conversations" => Endpoint::Conversations,
             "/api/conversation-messages" => Endpoint::ConversationMessages,
@@ -1204,7 +1334,14 @@ impl Shell {
                 "manage_agent_sessions":self.options.manage_agent_sessions,
                 "observe_resolver":self.options.resolver_delegation.is_some(),
                 "observe_pci":self.options.pci_delegation.is_some(),
+                "observe_usb":self.options.usb_delegation.is_some(),
+                "observe_flatpak":self.options.flatpak_delegation.is_some(),
+                "observe_flatpak_context":self.options.flatpak_context_delegation.is_some(),
+                "observe_flatpak_runtime":self.options.flatpak_runtime_delegation.is_some(),
             });
+            if let Some(scope) = &self.layout_scope {
+                reply["layout_scope"] = json!(scope);
+            }
             if self.options.application_actions_delegation.is_some() {
                 reply["manage_applications"] = json!(true);
             }
@@ -1212,6 +1349,12 @@ impl Shell {
                 reply["browse_files"] = json!(true);
                 if files.preview {
                     reply["preview_files"] = json!(true);
+                }
+                if files.download {
+                    reply["download_files"] = json!(true);
+                }
+                if files.edit {
+                    reply["edit_files"] = json!(true);
                 }
             }
             return Ok(json_response(StatusCode::OK, reply));
@@ -1242,13 +1385,10 @@ impl Shell {
         if !self.authorized(&token) {
             return Err(UNAUTHENTICATED);
         }
-        let limit = if matches!(
-            endpoint,
-            Endpoint::PrepareChatMessage | Endpoint::SendChatMessage
-        ) {
-            CHAT_BODY_LIMIT
-        } else {
-            BODY_LIMIT
+        let limit = match endpoint {
+            Endpoint::PrepareChatMessage | Endpoint::SendChatMessage => CHAT_BODY_LIMIT,
+            Endpoint::VolumeEdit => FILE_EDIT_BODY_LIMIT,
+            _ => BODY_LIMIT,
         };
         let data = body(request, limit).await?;
         if endpoint == Endpoint::Logout {
@@ -1314,6 +1454,13 @@ pub(super) fn run(client: Client, options: Options) -> Result<(), Box<dyn std::e
         .as_str()
         .ok_or("Core did not report a principal")?
         .to_owned();
+    let layout_scope = identity["authority_id"]
+        .as_str()
+        .filter(|authority| !authority.is_empty())
+        .map(|authority| {
+            let binding = json!(["psios-shell-layout-v1", authority, principal.as_str()]);
+            format!("{:x}", Sha256::digest(binding.to_string()))
+        });
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, stop.clone())?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, stop.clone())?;
@@ -1321,7 +1468,7 @@ pub(super) fn run(client: Client, options: Options) -> Result<(), Box<dyn std::e
         .enable_all()
         .max_blocking_threads(CORE_CALLS)
         .build()?;
-    let result = runtime.block_on(serve(client, principal, options, stop));
+    let result = runtime.block_on(serve(client, principal, layout_scope, options, stop));
     runtime.shutdown_timeout(Duration::from_secs(1));
     result.map_err(Into::into)
 }
@@ -1329,6 +1476,7 @@ pub(super) fn run(client: Client, options: Options) -> Result<(), Box<dyn std::e
 async fn serve(
     client: Client,
     principal: String,
+    layout_scope: Option<String>,
     options: Options,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
@@ -1340,6 +1488,7 @@ async fn serve(
         host,
         origin: origin.clone(),
         principal,
+        layout_scope,
         options,
         client,
         session: Mutex::new(Session::new(&code, now())?),

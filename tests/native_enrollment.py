@@ -15,7 +15,7 @@ from native_disk import REPO, boot, check_clean_shutdown, extract_partition, pas
 
 
 CHECKPOINT = b"PSIOS-ENROLLMENT-POWER-CUT"
-PREPARE = "    chown 1000:1000 \"$work\"\n"
+PREPARE = '    chown "$core_uid:$core_uid" "$work"\n'
 PUBLISH = "        publish_authority_directory \"$work/psios\" \"$state\"\n"
 
 
@@ -39,7 +39,8 @@ def replace_loader(args, work, image, receipt):
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
     inputs = argparse.Namespace(kernel_iso=args.kernel_iso, core_archive=args.archive, core_sha256=sha(args.archive))
-    installer.ramfs(clean, inputs, receipt["state_uuid"], receipt["home_uuid"])
+    installer.ramfs(clean, inputs, receipt["state_uuid"], receipt["home_uuid"],
+                    separate_core_owner=args.separate_core_owner)
     efi = installer.boot_media.efi_application(clean, installer.CMDLINE)
     subprocess.run(["mcopy", "-o", "-i", f"{image}@@1048576", efi, "::/EFI/BOOT/BOOTX64.EFI"], check=True)
 
@@ -93,9 +94,10 @@ def exercise(args, work, hook):
     image = work / "installed.raw"
     partial = '    mkdir -m 0700 "$work/psios"\n    printf partial >"$work/psios/state.db"\n' if hook == PREPARE else ""
     variant = instrument_installer(args, work, hook, partial)
+    profile = ["--separate-core-owner"] if args.separate_core_owner else []
     receipt = json.loads(subprocess.check_output([sys.executable, variant, image, "--kernel-iso", args.kernel_iso,
         "--core-archive", args.archive, "--core-sha256", sha(args.archive),
-        "--console-hash", op_hash, "--root-console-hash", root_hash], timeout=150))
+        "--console-hash", op_hash, "--root-console-hash", root_hash, *profile], timeout=150))
     with boot(work, image) as c:
         c.until(CHECKPOINT)
         # The context manager kills the VM without a guest shutdown.
@@ -106,9 +108,15 @@ def exercise(args, work, hook):
         c.login("psios", operator)
         who = json.loads(c.run("psiosctl whoami"))
         assert who["principal_id"] == "local-owner"
+        token = "/var/lib/psios.witness/owner.token"
+        if args.separate_core_owner:
+            c.run(f"test ! -r {token}")
+            token = "/run/psios-owner/token"
+        expected_uid = "1001" if args.separate_core_owner else "1000"
+        assert c.run("awk '/^Uid:/ {print $2}' /proc/$(pidof psiosd)/status") == expected_uid
         if prior is not None:
             assert who["authority_id"] == prior[0]
-            assert c.run("sha256sum /var/lib/psios.witness/owner.token").split()[0] == prior[1]
+            assert c.run(f"sha256sum {token}").split()[0] == prior[1]
         c.run("test -f /var/lib/initialization-issued && test ! -e /var/lib/.core-enrollment && "
               "test ! -e /var/lib/enrollment-preparing && test ! -e /var/lib/enrollment-ready")
         c.send("exit")
@@ -126,6 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--installer", type=Path, default=REPO / "images/native/create.py")
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
+    parser.add_argument("--separate-core-owner", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="psios-native-enrollment-") as directory:
         work = Path(directory)

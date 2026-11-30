@@ -15,6 +15,8 @@ use std::collections::HashSet;
 
 pub(crate) const FORMAT: u32 = crate::schedule::event_workflow_overlap::FORMAT + 1;
 pub(crate) const SCHEMA: &str = include_str!("mcp_tasks.sql");
+pub(crate) const FLATPAK_BINDING_FORMAT: u32 = crate::node::flatpak::context::FORMAT + 1;
+pub(crate) const FLATPAK_RUNTIME_BINDING_FORMAT: u32 = crate::node::flatpak::runtime::FORMAT + 1;
 const ADAPTER: &str = "psios-mcp-stdio";
 const PROTOCOL: &str = "2026-07-28";
 const OWNER_LIMIT: u32 = 32;
@@ -200,12 +202,8 @@ impl Record {
             "MCP task delegation changed",
         )?;
         let target = &self.spec.target_ref.resource_id;
-        let explicit_scope = self.spec.tool.target().is_some()
-            || self
-                .spec
-                .tool
-                .unbound_tool()
-                .is_some_and(psios_api::LocalReadTool::requires_node_scope);
+        let explicit_scope =
+            self.spec.tool.target().is_some() || self.spec.tool.requires_node_scope();
         if explicit_scope && !local_read_tools::explicitly_scoped(db, &delegation, target)? {
             return Err(unavailable());
         }
@@ -508,8 +506,12 @@ pub(crate) fn access(db: &Db<'_>, actor: &str, method: &str, value: &Value) -> R
     let delegation = saved.authorize(db, actor, &request.delegation_id)?;
     require(
         request.bindings.iter().any(|configured| {
-            configured.name() == saved.spec.tool.name()
-                && configured.target() == saved.spec.tool.target()
+            if configured.requires_exact_deployment() {
+                configured == &saved.spec.tool
+            } else {
+                configured.name() == saved.spec.tool.name()
+                    && configured.target() == saved.spec.tool.target()
+            }
         }),
         "PermissionDenied",
         "MCP tool is outside this adapter's configuration",
@@ -638,10 +640,7 @@ fn verify_binding(conn: &Connection, authority: &str, saved: &Record) -> Result<
                 .tool
                 .target()
                 .is_none_or(|(id, kind)| target.id == id && target.kind == kind)
-            && (!spec
-                .tool
-                .unbound_tool()
-                .is_some_and(psios_api::LocalReadTool::requires_node_scope)
+            && (!spec.tool.requires_node_scope()
                 || target.kind == "Node" && target.id == authority)
             && delegation.owner == saved.owner
             && delegation.kind == "Delegation"

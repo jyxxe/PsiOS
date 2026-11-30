@@ -1,7 +1,9 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use psios_api::{
-    Client, LocalInventoryModel, MAX_SECRET_BYTES, OciImageCaptureRequest, OciPublisherSignature,
-    ResourceRef, SessionModel, StatusProvider, TaskOutputRequirement, WorkAdmissionMode,
+    Client, ClusterController, FlatpakContextQuery, LocalInventoryModel, MAX_SECRET_BYTES,
+    NodeCredential, NodeJoinChallengeInput, OciImageCaptureRequest, OciPublisherSignature,
+    ResourceRef, SessionModel, SignedClusterJoinOffer, SignedNodeClusterProfile,
+    SignedNodeJoinProof, StatusProvider, TaskOutputRequirement, WorkAdmissionMode,
     WorkItemPriority, parse,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
@@ -20,6 +22,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[path = "psiosctl/conversation.rs"]
+mod conversation;
 #[path = "shell/mod.rs"]
 mod shell;
 
@@ -70,12 +74,30 @@ enum Cmd {
         /// Allow bounded UTF-8 text previews with a volume.read_chunk delegation.
         #[arg(long, requires = "files_volume")]
         files_preview: bool,
+        /// Allow verified downloads from the configured Volume with a volume.read_chunk delegation.
+        #[arg(long, requires = "files_volume")]
+        files_download: bool,
+        /// Allow paired browser submissions for bounded root text edits with volume.write.
+        #[arg(long, requires = "files_preview")]
+        files_edit: bool,
         /// Allow the paired browser to observe the local resolver with this exact delegation.
         #[arg(long)]
         resolver_delegation: Option<String>,
         /// Allow the paired browser to observe PCI devices with this exact Node delegation.
         #[arg(long, value_name = "DELEGATION_ID")]
         pci_delegation: Option<String>,
+        /// Allow the paired browser to observe USB devices with this exact Node delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        usb_delegation: Option<String>,
+        /// Allow the paired browser to read system Flatpak apps through this Node delegation.
+        #[arg(long, value_name = "DELEGATION_ID")]
+        flatpak_delegation: Option<String>,
+        /// Read the static permissions of listed Flatpak apps through a separate Node delegation.
+        #[arg(long, requires = "flatpak_delegation", value_name = "DELEGATION_ID")]
+        flatpak_context_delegation: Option<String>,
+        /// Inspect the installed runtime of a listed Flatpak deployment through a separate Node delegation.
+        #[arg(long, requires = "flatpak_delegation", value_name = "DELEGATION_ID")]
+        flatpak_runtime_delegation: Option<String>,
         /// Let the paired browser submit application start and stop Tasks with this delegation.
         #[arg(long, value_name = "DELEGATION_ID")]
         application_actions_delegation: Option<String>,
@@ -83,6 +105,18 @@ enum Cmd {
     Status {
         #[arg(long, default_value = "owner-delegation")]
         delegation: String,
+    },
+    /// Observe the installed runtime of a pinned system Flatpak application.
+    FlatpakRuntime {
+        #[arg(value_name = "APP_REF")]
+        reference: String,
+        #[arg(value_name = "COMMIT")]
+        expected_commit: String,
+        #[arg(long, value_name = "DELEGATION_ID")]
+        delegation: String,
+        /// Reuse this key to retrieve the result of the same accepted Task.
+        #[arg(long)]
+        key: Option<String>,
     },
     /// JSON from a file or stdin (-). Credentials and secrets need not enter shell history.
     Call {
@@ -105,6 +139,14 @@ enum Cmd {
     },
     Get {
         id: String,
+    },
+    /// Export the visible history of one conversation into a new private JSON file.
+    ConversationExport {
+        id: String,
+        #[arg(long)]
+        delegation: String,
+        #[arg(long)]
+        output: PathBuf,
     },
     List {
         kind: Option<String>,
@@ -541,6 +583,26 @@ enum Cmd {
         wait_ms: u32,
     },
     Node,
+    /// Manage this Node's local signing credential.
+    NodeCredential {
+        #[command(subcommand)]
+        command: NodeCredentialCommand,
+    },
+    /// Verify a peer Node's signature against an independently pinned credential.
+    ClusterJoinChallenge {
+        #[command(subcommand)]
+        command: JoinChallengeCommand,
+    },
+    /// Manage the local opt-in Cluster controller and its Node key binding.
+    ClusterController {
+        #[command(subcommand)]
+        command: ClusterControllerCommand,
+    },
+    /// Enroll or withdraw a locally recorded Cluster member.
+    ClusterMember {
+        #[command(subcommand)]
+        command: ClusterMemberCommand,
+    },
     /// Read the state of a specifically authorized enrolled block device.
     BlockDevice {
         id: String,
@@ -584,6 +646,168 @@ enum Cmd {
 enum WorkAdmissionCommandMode {
     Open,
     Draining,
+}
+
+#[derive(Subcommand)]
+enum NodeCredentialCommand {
+    Get,
+    /// Generate the first key or replace the exact current revision.
+    Rotate {
+        #[arg(long)]
+        revision: Option<String>,
+    },
+    Revoke {
+        #[arg(long)]
+        revision: String,
+    },
+    /// Sign a challenge JSON received from the controller.
+    Prove {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Verify the pinned controller before signing the offer as this Node.
+    ProveFromCluster(ClusterOfferFiles),
+    /// Sign the Node API and platform profile after verifying a Cluster offer.
+    ProfileFromCluster(ClusterOfferFiles),
+}
+
+#[derive(Args)]
+struct ClusterOfferFiles {
+    #[arg(default_value = "-")]
+    file: String,
+    #[arg(long)]
+    cluster: String,
+    #[arg(long)]
+    controller_key: String,
+}
+
+impl ClusterOfferFiles {
+    fn read(
+        &self,
+    ) -> Result<
+        (SignedClusterJoinOffer, ClusterController, NodeCredential),
+        Box<dyn std::error::Error>,
+    > {
+        let paths = [&self.file, &self.cluster, &self.controller_key];
+        if paths
+            .into_iter()
+            .filter(|value| value.as_str() == "-")
+            .count()
+            > 1
+        {
+            return Err("only one Cluster offer input can read standard input".into());
+        }
+        Ok((
+            serde_json::from_value(input(&self.file)?)?,
+            serde_json::from_value(input(&self.cluster)?)?,
+            serde_json::from_value(input(&self.controller_key)?)?,
+        ))
+    }
+}
+
+#[derive(Subcommand)]
+enum JoinChallengeCommand {
+    /// Read the trusted public credential JSON and issue a scoped challenge.
+    Prepare {
+        #[arg(default_value = "-")]
+        file: String,
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
+        ttl_seconds: u32,
+        /// Scope the challenge to this exact controller response JSON.
+        #[arg(long, value_name = "CONTROLLER_JSON")]
+        controller: Option<String>,
+    },
+    Get {
+        id: String,
+    },
+    /// Verify a signed response against the original challenge JSON.
+    Confirm {
+        #[arg(long)]
+        challenge: String,
+        #[arg(long, default_value = "-")]
+        proof: String,
+    },
+    /// Cancel the exact pending challenge from its original JSON.
+    Cancel {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Sign the exact pending challenge with the controller's current key.
+    Attest {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Validate both signatures and persist an authenticated join receipt.
+    ConfirmOffer {
+        #[arg(long)]
+        offer: String,
+        #[arg(long, default_value = "-")]
+        proof: String,
+    },
+    /// Export both signatures and their historical credential bindings.
+    Evidence {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClusterControllerCommand {
+    Get,
+    /// Initialize with the current local Node credential JSON.
+    Initialize {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Replace the binding using its current response and the new Node credential.
+    Rebind {
+        #[arg(long)]
+        controller: String,
+        #[arg(long, default_value = "-")]
+        credential: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClusterMemberCommand {
+    /// Enroll using the active controller and an authenticated confirmation receipt.
+    Enroll {
+        #[arg(long)]
+        controller: String,
+        #[arg(long, default_value = "-")]
+        confirmation: String,
+    },
+    Get {
+        id: String,
+    },
+    /// List visible membership records with an optional page position.
+    List {
+        #[arg(long)]
+        after_id: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
+        limit: Option<u32>,
+    },
+    /// Withdraw the exact joining Member revision.
+    Withdraw {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Export the retained signature and join evidence for the exact Member revision.
+    CompatibilityEvidence {
+        #[arg(default_value = "-")]
+        file: String,
+    },
+    /// Verify and record the signed API and platform observation.
+    RecordCompatibility {
+        #[arg(long)]
+        member: String,
+        #[arg(long)]
+        controller: String,
+        #[arg(long)]
+        confirmation: String,
+        #[arg(long, default_value = "-")]
+        profile: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -936,6 +1160,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let socket = o.socket.unwrap_or(cfg.socket);
     let token_file = o
         .token_file
+        .or_else(|| {
+            cfg.owner_client
+                .as_ref()
+                .map(|local| local.credential_file.clone())
+        })
         .unwrap_or_else(|| cfg.witness_dir.join("owner.token"));
     let f = fs::OpenOptions::new()
         .read(true)
@@ -949,6 +1178,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     f.take(129).read_to_string(&mut token)?;
     let c = Client::new(socket, token.trim()).with_service_uid(
         o.service_uid
+            .or(cfg.owner_client.map(|local| local.service_uid))
             .unwrap_or_else(|| rustix::process::geteuid().as_raw()),
     );
     let v = match o.cmd {
@@ -960,8 +1190,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             files_volume,
             files_delegation,
             files_preview,
+            files_download,
+            files_edit,
             resolver_delegation,
             pci_delegation,
+            usb_delegation,
+            flatpak_delegation,
+            flatpak_context_delegation,
+            flatpak_runtime_delegation,
             application_actions_delegation,
         } => {
             return shell::run(
@@ -977,9 +1213,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             volume,
                             delegation,
                             preview: files_preview,
+                            download: files_download,
+                            edit: files_edit,
                         }),
                     resolver_delegation,
                     pci_delegation,
+                    usb_delegation,
+                    flatpak_delegation,
+                    flatpak_context_delegation,
+                    flatpak_runtime_delegation,
                     application_actions_delegation,
                 },
             );
@@ -1015,6 +1257,163 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Cmd::Node => c.call("Node.Get", json!({}))?,
+        Cmd::NodeCredential { command } => match command {
+            NodeCredentialCommand::Get => serde_json::to_value(c.node_credential()?)?,
+            NodeCredentialCommand::Rotate { revision } => {
+                serde_json::to_value(c.rotate_node_credential(revision.as_deref())?)?
+            }
+            NodeCredentialCommand::Revoke { revision } => {
+                serde_json::to_value(c.revoke_node_credential(&revision)?)?
+            }
+            NodeCredentialCommand::Prove { file } => {
+                let challenge: NodeJoinChallengeInput = serde_json::from_value(input(&file)?)?;
+                serde_json::to_value(c.prove_node_credential(&challenge)?)?
+            }
+            NodeCredentialCommand::ProveFromCluster(files) => {
+                let (offer, cluster, controller) = files.read()?;
+                serde_json::to_value(c.prove_cluster_join_offer(&offer, &cluster, &controller)?)?
+            }
+            NodeCredentialCommand::ProfileFromCluster(files) => {
+                let (offer, cluster, controller) = files.read()?;
+                serde_json::to_value(c.profile_for_cluster(&offer, &cluster, &controller)?)?
+            }
+        },
+        Cmd::ClusterController { command } => serde_json::to_value(match command {
+            ClusterControllerCommand::Get => c.cluster_controller()?,
+            ClusterControllerCommand::Initialize { file } => {
+                let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
+                c.initialize_cluster_controller(&credential.reference)?
+            }
+            ClusterControllerCommand::Rebind {
+                controller,
+                credential,
+            } => {
+                if controller == "-" && credential == "-" {
+                    return Err("controller and credential cannot both read standard input".into());
+                }
+                let controller: ResourceRef =
+                    serde_json::from_value(input(&controller)?["reference"].clone())?;
+                let credential: NodeCredential = serde_json::from_value(input(&credential)?)?;
+                c.rebind_cluster_controller(&controller, &credential.reference)?
+            }
+        })?,
+        Cmd::ClusterMember { command } => match command {
+            ClusterMemberCommand::Enroll {
+                controller,
+                confirmation,
+            } => {
+                if controller == "-" && confirmation == "-" {
+                    return Err(
+                        "controller and confirmation cannot both read standard input".into(),
+                    );
+                }
+                let controller: ResourceRef =
+                    serde_json::from_value(input(&controller)?["reference"].clone())?;
+                let confirmation: ResourceRef =
+                    serde_json::from_value(input(&confirmation)?["reference"].clone())?;
+                serde_json::to_value(c.enroll_cluster_member(&controller, &confirmation)?)?
+            }
+            ClusterMemberCommand::Get { id } => serde_json::to_value(c.cluster_member(&id)?)?,
+            ClusterMemberCommand::List { after_id, limit } => {
+                serde_json::to_value(c.cluster_members(after_id.as_deref(), limit)?)?
+            }
+            ClusterMemberCommand::Withdraw { file } => {
+                let member: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.withdraw_cluster_member(&member)?)?
+            }
+            ClusterMemberCommand::CompatibilityEvidence { file } => {
+                let member: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.cluster_member_compatibility_evidence(&member)?)?
+            }
+            ClusterMemberCommand::RecordCompatibility {
+                member,
+                controller,
+                confirmation,
+                profile,
+            } => {
+                let paths = [&member, &controller, &confirmation, &profile];
+                if paths
+                    .into_iter()
+                    .filter(|value| value.as_str() == "-")
+                    .count()
+                    > 1
+                {
+                    return Err("only one compatibility input can read standard input".into());
+                }
+                let reference = |file: &str| -> Result<ResourceRef, Box<dyn std::error::Error>> {
+                    Ok(serde_json::from_value(input(file)?["reference"].clone())?)
+                };
+                let signed: SignedNodeClusterProfile = serde_json::from_value(input(&profile)?)?;
+                serde_json::to_value(c.record_cluster_member_compatibility(
+                    &reference(&member)?,
+                    &reference(&controller)?,
+                    &reference(&confirmation)?,
+                    &signed,
+                )?)?
+            }
+        },
+        Cmd::ClusterJoinChallenge { command } => match command {
+            JoinChallengeCommand::Prepare {
+                file,
+                ttl_seconds,
+                controller,
+            } => {
+                if controller.as_deref() == Some("-") && file == "-" {
+                    return Err(
+                        "controller and peer credential cannot both read standard input".into(),
+                    );
+                }
+                let credential: NodeCredential = serde_json::from_value(input(&file)?)?;
+                let challenge = match controller {
+                    Some(controller) => {
+                        let controller: ResourceRef =
+                            serde_json::from_value(input(&controller)?["reference"].clone())?;
+                        c.prepare_cluster_scoped_join_challenge(
+                            &controller,
+                            &credential,
+                            ttl_seconds,
+                        )?
+                    }
+                    None => c.prepare_node_join_challenge(&credential, ttl_seconds)?,
+                };
+                serde_json::to_value(challenge)?
+            }
+            JoinChallengeCommand::Get { id } => serde_json::to_value(c.node_join_challenge(&id)?)?,
+            JoinChallengeCommand::Confirm { challenge, proof } => {
+                if challenge == "-" && proof == "-" {
+                    return Err("challenge and proof cannot both read standard input".into());
+                }
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&challenge)?["reference"].clone())?;
+                let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
+                serde_json::to_value(c.confirm_node_join_challenge(&challenge, &signed)?)?
+            }
+            JoinChallengeCommand::Cancel { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.cancel_node_join_challenge(&challenge)?)?
+            }
+            JoinChallengeCommand::Attest { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.attest_cluster_join_challenge(&challenge)?)?
+            }
+            JoinChallengeCommand::ConfirmOffer { offer, proof } => {
+                if offer == "-" && proof == "-" {
+                    return Err("offer and proof cannot both read standard input".into());
+                }
+                let offer: SignedClusterJoinOffer = serde_json::from_value(input(&offer)?)?;
+                let signed: SignedNodeJoinProof = serde_json::from_value(input(&proof)?)?;
+                serde_json::to_value(c.confirm_cluster_join_offer(&offer, &signed)?)?
+            }
+            JoinChallengeCommand::Evidence { file } => {
+                let challenge: ResourceRef =
+                    serde_json::from_value(input(&file)?["reference"].clone())?;
+                serde_json::to_value(c.export_cluster_join_evidence(&challenge)?)?
+            }
+        },
         Cmd::BlockDevice { id } => c.block_device(&id)?,
         Cmd::BlockDeviceRetire { id, revision } => c.retire_block_device(&id, &revision)?,
         Cmd::NodeWorkAdmission => serde_json::to_value(c.node_work_admission()?)?,
@@ -1046,6 +1445,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "Tool.Call",
             json!({"tool": "system.status", "input": {}, "delegation_id": delegation}),
         )?,
+        Cmd::FlatpakRuntime {
+            reference,
+            expected_commit,
+            delegation,
+            key,
+        } => serde_json::to_value(c.observe_flatpak_runtime(
+            &FlatpakContextQuery {
+                reference,
+                expected_commit,
+            },
+            &key.unwrap_or_else(|| psios_api::id("flatpak-runtime")),
+            &delegation,
+        )?)?,
         Cmd::Call { method, file } => c.call(&method, input(&file)?)?,
         Cmd::Secret {
             idempotency_key,
@@ -1072,6 +1484,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })?,
         Cmd::ScheduleRenew { file } => c.renew_schedule(&serde_json::from_value(input(&file)?)?)?,
         Cmd::Get { id } => c.call("Resource.Get", json!({"id": id}))?,
+        Cmd::ConversationExport {
+            id,
+            delegation,
+            output,
+        } => conversation::export(&c, id, delegation, &output)?,
         Cmd::List { kind, id } => {
             c.resource_snapshot(kind.as_deref(), id.as_deref(), None, None)?
         }

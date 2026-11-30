@@ -46,6 +46,42 @@ class CliPaths(unittest.TestCase):
                     os.close(write)
                 self.assert_stdout_failure_contract(result)
 
+    def test_error_reporting_survives_an_unwritable_stderr(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            commands = (
+                [binaries / "psiosctl", "validate", "bogus", str(base / "absent.json")],
+                [binaries / "psiosd", "--state", str(base / "state"), "check"],
+            )
+            for command in commands:
+                with self.subTest(binary=command[0].name, sink="/dev/full"):
+                    with open("/dev/full", "wb") as sink:
+                        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                                stderr=sink, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                with self.subTest(binary=command[0].name, sink="closed pipe"):
+                    read, write = os.pipe()
+                    os.close(read)
+                    try:
+                        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                                stderr=write, timeout=2)
+                    finally:
+                        os.close(write)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+
+    def test_successful_command_is_unaffected_by_an_unwritable_stderr(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp, open("/dev/full", "wb") as sink:
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "error",
+                 self.error_contract_document(Path(temp))],
+                stdout=subprocess.PIPE, stderr=sink, timeout=2)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout, b"valid\n")
+
     def test_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

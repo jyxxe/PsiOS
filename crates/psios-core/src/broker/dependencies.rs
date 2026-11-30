@@ -130,7 +130,7 @@ pub(super) fn ready(
     let mut remaining = VERIFY_BYTES;
     for output in &outputs {
         artifact::retention::require_content(db.c, output)?;
-        artifact::availability::verify_bytes(db, output, &mut remaining)
+        artifact::availability::verify_bytes(db, output, &mut remaining, VERIFY_BYTES)
             .map_err(artifact::dependency_error)?;
     }
     Ok(Some(outputs.iter().map(Doc::reference).collect()))

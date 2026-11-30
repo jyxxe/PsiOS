@@ -59,6 +59,13 @@ def boot_operator(console, operator, admin, build, *, check_native_status=True):
     assert console.run("cat /psios-source") == build["source_commit"]
     assert console.run("sha256sum /psios-deployment.json").split()[0] == build["deployment_manifest_sha256"]
     if build.get("secure_boot_enforcement_required"):
+        assert manifest["secure_boot_enforcement_required"] is True, manifest
+        record = json.loads(console.run("cat /run/psios-boot.json"))
+        assert record["format"] == 1 and record["secure_boot"] == "Enforced", record
+        assert record["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id"), record
+        assert record["deployment_manifest_sha256"] == "sha256:" + build["deployment_manifest_sha256"], record
+        if entries is not None:
+            assert record["uefi_boot_entries"] == entries, record
         if check_native_status:
             status = json.loads(console.run("psiosctl native-status"))
             assert status["secure_boot_required"] is True and status["secure_boot_observation"] == "Enforced", status

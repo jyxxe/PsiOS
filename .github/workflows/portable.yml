@@ -235,7 +235,7 @@ jobs:
             --previous-archive "$RUNNER_TEMP/native-format5/core.tar.gz" \
             --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
             --efi-stub "$secure_tools/root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-            --expected-source-format 5
+            --expected-source-format 5 --previous-without-native-status
 
       - name: Activate and boot the selected signed disk and refuse setup-mode firmware
         run: |
@@ -251,7 +251,7 @@ jobs:
             --previous-archive "$RUNNER_TEMP/native-format5/core.tar.gz" \
             --archive "$RUNNER_TEMP/rescue-core/psios-core-linux-amd64.tar.gz" \
             --efi-stub "$secure_tools/root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-            --expected-source-format 5
+            --expected-source-format 5 --previous-without-native-status
 
       - name: Boot independently exported signed rescue media and enforce read-only inspection
         run: |

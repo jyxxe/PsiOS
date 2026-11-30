@@ -20,6 +20,18 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// `println!` panics when stdout is a closed pipe or a full device, which turns an already
+/// produced result into exit 101 plus a panic dump. Every other byte this binary writes out
+/// goes through `write_all`, so stdout failures now share that one-line-error/exit-1 contract.
+macro_rules! emit {
+    ($($arg:tt)*) => {{
+        let mut out = std::io::stdout().lock();
+        out.write_fmt(format_args!($($arg)*))
+            .and_then(|()| out.write_all(b"\n"))
+            .map_err(|e| format!("cannot write result to stdout: {e}"))
+    }};
+}
+
 #[path = "shell/mod.rs"]
 mod shell;
 
@@ -895,7 +907,7 @@ fn model_worker(
         let key = psios_api::id("provider");
         let result = client.model_next_durable(model, &key, provider, dir, wait);
         if once {
-            println!("{}", result?.unwrap_or_else(|| json!({"available":false})));
+            emit!("{}", result?.unwrap_or_else(|| json!({"available":false})))?;
             break;
         }
         match result {
@@ -922,14 +934,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match &o.cmd {
         Cmd::Validate { contract, file } => {
             psios_api::contract(contract, &input(file)?)?;
-            println!("valid");
+            emit!("valid")?;
             return Ok(());
         }
         Cmd::NativeStatus => {
-            println!(
+            emit!(
                 "{}",
                 serde_json::to_string_pretty(&psios_core::native_status()?)?
-            );
+            )?;
             return Ok(());
         }
         _ => {}
@@ -1136,7 +1148,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ProjectCommand::Get { id } => c.project(&id)?,
                 ProjectCommand::List { after_id, limit } => {
                     let page = c.projects(after_id.as_deref(), limit)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 ProjectCommand::SetMember { file } => {
@@ -1157,7 +1169,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     limit,
                 } => {
                     let page = c.milestones(&project_id, after_id.as_deref(), limit)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 MilestoneCommand::Close { id, revision } => c.close_milestone(&id, &revision)?,
@@ -1177,7 +1189,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 WorkItemCommand::Get { id } => c.work_item(&id)?,
                 WorkItemCommand::History { id, cursor, limit } => {
                     let page = c.work_item_history(&id, cursor.as_deref(), limit)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::Revision { file } => {
@@ -1189,12 +1201,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     limit,
                 } => {
                     let page = c.work_item_children(&id, after_id.as_deref(), limit)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::Assigned { file } => {
                     let page = c.assigned_work(&serde_json::from_value(input(&file)?)?)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::List {
@@ -1203,7 +1215,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     limit,
                 } => {
                     let page = c.work_items(&project_id, after_id.as_deref(), limit)?;
-                    println!("{}", serde_json::to_string_pretty(&page)?);
+                    emit!("{}", serde_json::to_string_pretty(&page)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::SubmitEvidence { file } => {
@@ -1220,7 +1232,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let signal = serde_json::from_value(input(&file)?)?;
                         let reply =
                             c.review_work_item_from_signal(&id, &revision, accept, &signal)?;
-                        println!("{}", serde_json::to_string_pretty(&reply)?);
+                        emit!("{}", serde_json::to_string_pretty(&reply)?)?;
                         return Ok(());
                     }
                     c.review_work_item(&id, &revision, accept)?
@@ -1231,13 +1243,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &key,
                         &serde_json::from_value(input(&file)?)?,
                     )?;
-                    println!("{}", serde_json::to_string_pretty(&reply)?);
+                    emit!("{}", serde_json::to_string_pretty(&reply)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::ReviewReceipt { file } => {
                     let reply =
                         c.work_item_review_receipt(&serde_json::from_value(input(&file)?)?)?;
-                    println!("{}", serde_json::to_string_pretty(&reply)?);
+                    emit!("{}", serde_json::to_string_pretty(&reply)?)?;
                     return Ok(());
                 }
                 WorkItemCommand::Close { id, revision } => c.close_work_item(&id, &revision)?,
@@ -1523,7 +1535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Agent { key, delegation } => c.execute_agent(&StatusProvider, &key, &delegation)?,
         Cmd::Validate { .. } | Cmd::NativeStatus => unreachable!(),
     };
-    println!("{}", serde_json::to_string_pretty(&v)?);
+    emit!("{}", serde_json::to_string_pretty(&v)?)?;
     Ok(())
 }
 fn main() {

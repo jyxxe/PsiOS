@@ -5,7 +5,7 @@ use crate::{
     db::{Db, Doc},
     policy, storage, *,
 };
-use psios_api::{BlockInventoryQuery, DeviceInventoryQuery, VERSION};
+use psios_api::{BlockInventoryQuery, DeviceInventoryQuery, PciInventoryQuery, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs::File, path::PathBuf};
@@ -51,6 +51,7 @@ pub struct FileWrite {
     pub id: String,
     pub expected_resource_version: String,
     pub name: String,
+    pub expected_file_revision: Option<String>,
     pub content: String,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -80,6 +81,7 @@ pub struct Install {
     pub memory_max_bytes: u64,
     pub pids_max: u32,
     pub ephemeral_max_bytes: u64,
+    pub run_max_bytes: Option<u64>,
     pub volume: Option<Target>,
     pub(crate) volume_access: Option<VolumeAccess>,
     pub(crate) health_check: Option<apps::health::Probe>,
@@ -116,9 +118,19 @@ pub enum Action {
     #[serde(rename = "node.resolver")]
     Resolver {},
     #[serde(rename = "node.pci")]
-    Pci(DeviceInventoryQuery),
+    Pci(PciInventoryQuery),
     #[serde(rename = "node.usb")]
     Usb(DeviceInventoryQuery),
+    #[serde(rename = "node.oci_runtime")]
+    OciRuntime {},
+    #[serde(rename = "node.kernel_modules")]
+    KernelModules(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_apps")]
+    FlatpakApplications(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_context")]
+    FlatpakContext(psios_api::FlatpakContextQuery),
+    #[serde(rename = "node.flatpak_runtime")]
+    FlatpakRuntime(psios_api::FlatpakContextQuery),
     #[serde(rename = "node.routing_rules")]
     RoutingRules(node::network::RuleQuery),
     #[serde(rename = "node.network_probe")]
@@ -280,6 +292,11 @@ impl Action {
             Self::Devices(q) => node::block::validate_inventory(q)?,
             Self::Pci(q) => node::pci::validate_inventory(q)?,
             Self::Usb(q) => node::usb::validate_inventory(q)?,
+            Self::KernelModules(q) => node::modules::validate_inventory(q)?,
+            Self::FlatpakApplications(q) => node::flatpak::validate(q)?,
+            Self::FlatpakContext(q) | Self::FlatpakRuntime(q) => {
+                node::flatpak::validate_deployment(q)?
+            }
             Self::BlockLayout(q) => q.validate()?,
             Self::TrackBlockDevice(q) => q.validate()?,
             Self::ServiceLogs(q) => q.validate()?,
@@ -293,6 +310,19 @@ impl Action {
             Self::VolumeUsage(query) => query.validate()?,
             Self::Write(f) => {
                 storage::filename(&f.name)?;
+                require(
+                    f.expected_file_revision
+                        .as_deref()
+                        .is_none_or(psios_api::VolumeFileChunkQuery::valid_file_revision),
+                    "InvalidArgument",
+                    "invalid volume file revision",
+                )?;
+                require(
+                    f.expected_file_revision.is_none()
+                        || psios_api::valid_volume_edit_text(&f.content),
+                    "InvalidArgument",
+                    "conditional volume writes require bounded UTF-8 text",
+                )?;
                 require(
                     f.content.len() <= 64 * 1024,
                     "QuotaExceeded",
@@ -484,6 +514,11 @@ impl Action {
             | Self::Resolver {}
             | Self::Pci(_)
             | Self::Usb(_)
+            | Self::OciRuntime {}
+            | Self::KernelModules(_)
+            | Self::FlatpakApplications(_)
+            | Self::FlatpakContext(_)
+            | Self::FlatpakRuntime(_)
             | Self::RoutingRules(_)
             | Self::Inventory {}
             | Self::Pressure {}
@@ -1003,6 +1038,11 @@ impl Work {
             | Action::Resolver {}
             | Action::Pci(_)
             | Action::Usb(_)
+            | Action::OciRuntime {}
+            | Action::KernelModules(_)
+            | Action::FlatpakApplications(_)
+            | Action::FlatpakContext(_)
+            | Action::FlatpakRuntime(_)
             | Action::RoutingRules(_)
             | Action::Mounts {}
             | Action::BlockLayout(_)

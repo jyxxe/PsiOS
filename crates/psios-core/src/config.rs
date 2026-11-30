@@ -33,6 +33,10 @@ pub struct Config {
     pub state_dir: PathBuf,
     pub witness_dir: PathBuf,
     pub socket: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_peer_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_client: Option<OwnerClientConfig>,
     #[serde(default = "default_queue")]
     pub queue_limit: u32,
     #[serde(default)]
@@ -76,6 +80,14 @@ pub struct Config {
     #[serde(default = "default_backup_capture_timeout_seconds")]
     pub backup_capture_timeout_seconds: u32,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerClientConfig {
+    pub service_uid: u32,
+    pub credential_file: PathBuf,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthorityReserve {
@@ -245,12 +257,16 @@ impl Config {
     }
 
     pub fn local(path: &Path) -> Self {
-        let mut witness = path.as_os_str().to_owned();
-        witness.push(".witness");
+        // file_name ignores trailing separators, so the witness remains a sibling.
+        let mut witness_name = path.file_name().unwrap_or_default().to_os_string();
+        witness_name.push(".witness");
+        let witness = path.with_file_name(witness_name);
         Self {
             state_dir: path.into(),
-            witness_dir: witness.into(),
+            witness_dir: witness,
             socket: path.join("api.sock"),
+            owner_peer_uid: None,
+            owner_client: None,
             queue_limit: default_queue(),
             principal_queue_limit: None,
             read_result_bytes_per_principal: None,
@@ -286,11 +302,26 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let mut source = File::open(path)?;
+        let mut source = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?;
+        require(
+            source.metadata()?.is_file(),
+            "InvalidArgument",
+            "configuration must be a regular file",
+        )?;
         let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes)?;
+        (&mut source)
+            .take(psios_api::MAX_FRAME as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        require(
+            bytes.len() <= psios_api::MAX_FRAME,
+            "InvalidArgument",
+            "configuration exceeds frame limit",
+        )?;
         let c: Self = decode(&psios_api::parse(&bytes)?)?;
-        if c.network_link.is_some() {
+        if c.network_link.is_some() || c.owner_peer_uid.is_some() {
             let opened = source.metadata()?;
             let current = fs::symlink_metadata(path)?;
             require(
@@ -300,19 +331,55 @@ impl Config {
                     && opened.uid() == 0
                     && opened.mode() & 0o022 == 0,
                 "PermissionDenied",
-                "network link enrollment requires a root-owned configuration file protected from writes",
+                if c.owner_peer_uid.is_some() {
+                    "owner UID binding requires a root-owned configuration file protected from writes"
+                } else {
+                    "network link enrollment requires a root-owned configuration file protected from writes"
+                },
             )?;
         }
         c.validate()?;
         Ok(c)
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(uid) = self.owner_peer_uid {
+            let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid")?
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| err("DependencyUnavailable", "kernel overflow UID unavailable"))?;
+            require(
+                uid != u32::MAX && uid != overflow,
+                "InvalidArgument",
+                "owner peer UID cannot be an invalid or overflow UID",
+            )?;
+            if let Some(client) = &self.owner_client {
+                require(
+                    client.service_uid != uid
+                        && client.service_uid != u32::MAX
+                        && client.service_uid != overflow,
+                    "InvalidArgument",
+                    "owner client requires a separate valid service UID",
+                )?;
+            }
+        } else {
+            require(
+                self.owner_client.is_none(),
+                "InvalidArgument",
+                "owner client settings require an explicit owner peer UID",
+            )?;
+        }
         for p in [
             &self.state_dir,
             &self.witness_dir,
             &self.socket,
             &self.docker_socket,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            self.owner_client
+                .iter()
+                .map(|client| &client.credential_file),
+        ) {
             require(
                 p.is_absolute()
                     && p.components().all(|c| {
@@ -331,6 +398,14 @@ impl Config {
                 && !self.witness_dir.starts_with(&self.state_dir),
             "InvalidArgument",
             "witness must be outside state directory",
+        )?;
+        require(
+            self.owner_client.as_ref().is_none_or(|client| {
+                !client.credential_file.starts_with(&self.state_dir)
+                    && !client.credential_file.starts_with(&self.witness_dir)
+            }),
+            "InvalidArgument",
+            "owner client credential must be outside the service state and witness",
         )?;
         let mut units = std::collections::HashSet::new();
         require(
@@ -459,10 +534,19 @@ pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub(crate) fn replace(p: &Path, bytes: &[u8]) -> Result<()> {
+    replace_checked(p, bytes, || Ok(()))
+}
+
+pub(crate) fn replace_checked(
+    p: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let dir = p.parent().unwrap();
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     f.write_all(bytes)?;
     f.as_file().sync_all()?;
+    check()?;
     f.persist(p).map_err(|e| e.error)?;
     File::open(dir)?.sync_all()?;
     Ok(())

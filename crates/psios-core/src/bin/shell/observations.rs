@@ -1,14 +1,16 @@
 use psios_api::{
-    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, LocalReadTool,
-    ResourceRef, id, parse,
+    ApiError, ApiResult, Client, DeviceInventoryCursor, DeviceInventoryQuery, FlatpakContextQuery,
+    FlatpakRuntimeObservation, FlatpakScope, LocalReadTool, MAX_FLATPAK_RUNTIME_RESULT_BYTES,
+    NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, PciInventoryQuery, ResourceRef, id,
+    parse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 const RESOLVER_RESULT_BYTES: usize = 8 * 1024;
-const PCI_RESULT_BYTES: usize = 16 * 1024;
-const PCI_PAGE_SIZE: u16 = 6;
+const INVENTORY_RESULT_BYTES: usize = 16 * 1024;
+const INVENTORY_PAGE_SIZE: u16 = 6;
 
 #[derive(Deserialize, Serialize)]
 struct NameServer {
@@ -34,21 +36,101 @@ struct PciDevice {
     class_code: String,
     revision: String,
     driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    driver_module: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PciPageRequest {
+    cursor: Option<DeviceInventoryCursor>,
+    #[serde(default)]
+    include_driver_module: bool,
 }
 
 #[derive(Deserialize, Serialize)]
-struct PciPage {
-    devices: Vec<PciDevice>,
+struct UsbDevice {
+    location: String,
+    parent_location: Option<String>,
+    bus_number: u16,
+    device_address: u16,
+    vendor_id: String,
+    product_id: String,
+    class_code: String,
+    speed_mbps: Option<String>,
+    authorized: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct InventoryPage<Device> {
+    devices: Vec<Device>,
     next_cursor: Option<DeviceInventoryCursor>,
     boot_id: String,
     observed_at: String,
 }
 
-fn check_scope(client: &Client, delegation: &str, tool: LocalReadTool) -> ApiResult<()> {
-    let response = client.call(
-        "Capability.CheckLocalReadTool",
-        json!({"delegation_id":delegation,"tool":tool}),
-    )?;
+#[derive(Deserialize, Serialize)]
+struct FlatpakApplication {
+    reference: String,
+    origin: Option<String>,
+    commit: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FlatpakPage {
+    applications: Vec<FlatpakApplication>,
+    scope: FlatpakScope,
+    boot_id: String,
+    mount_namespace_inode: String,
+    observed_at: String,
+    snapshot_digest: String,
+    next_cursor: Option<DeviceInventoryCursor>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StaticPermissions {
+    context: BTreeMap<String, String>,
+    session_bus_policy: BTreeMap<String, String>,
+    system_bus_policy: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ContextObservation {
+    reference: String,
+    commit: String,
+    scope: FlatpakScope,
+    boot_id: String,
+    mount_namespace_inode: String,
+    observed_at: String,
+    permissions: StaticPermissions,
+}
+
+#[derive(Clone, Copy)]
+enum ObservationTool {
+    Standard(LocalReadTool),
+    ExactFlatpak(&'static str),
+}
+
+impl ObservationTool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard(tool) => tool.name(),
+            Self::ExactFlatpak(tool) => tool,
+        }
+    }
+}
+
+fn check_scope(
+    client: &Client,
+    delegation: &str,
+    tool: ObservationTool,
+    input: &Value,
+) -> ApiResult<()> {
+    let mut params = json!({"delegation_id":delegation,"tool":tool.name()});
+    if matches!(tool, ObservationTool::ExactFlatpak(_)) {
+        params["input"] = input.clone();
+    }
+    let response = client.call("Capability.CheckLocalReadTool", params)?;
     match response["allowed"].as_bool() {
         Some(true) => Ok(()),
         Some(false) => Err(ApiError::new(
@@ -63,12 +145,13 @@ fn check_scope(client: &Client, delegation: &str, tool: LocalReadTool) -> ApiRes
 fn read<T: DeserializeOwned>(
     client: &Client,
     delegation: &str,
-    tool: LocalReadTool,
+    tool: ObservationTool,
     input: Value,
-    maximum: usize,
+    limits: (usize, Duration),
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<T> {
-    check_scope(client, delegation, tool)?;
+    let (maximum, wait) = limits;
+    check_scope(client, delegation, tool, &input)?;
     check()?;
     let prepared = client.call(
         "Task.Prepare",
@@ -80,7 +163,7 @@ fn read<T: DeserializeOwned>(
         ApiError::new("RecoveryRequired", "invalid local observation Task receipt")
     })?;
     check()?;
-    let settled = client.wait(task, Duration::from_secs(6))?;
+    let settled = client.wait(task, wait)?;
     if settled["lifecycle"] != "Succeeded" || settled["outcome_knowledge"] != "Known" {
         let code = settled["conditions"][0]["type"]
             .as_str()
@@ -107,7 +190,7 @@ fn read<T: DeserializeOwned>(
     let report = serde_json::from_value(parse(&bytes)?)
         .map_err(|_| ApiError::new("RecoveryRequired", "invalid local observation result"))?;
     check()?;
-    check_scope(client, delegation, tool)?;
+    check_scope(client, delegation, tool, &input)?;
     Ok(report)
 }
 
@@ -119,9 +202,9 @@ pub(super) fn resolver(
     let report: Resolver = read(
         client,
         delegation,
-        LocalReadTool::NodeResolver,
+        ObservationTool::Standard(LocalReadTool::NodeResolver),
         json!({}),
-        RESOLVER_RESULT_BYTES,
+        (RESOLVER_RESULT_BYTES, Duration::from_secs(6)),
         check,
     )?;
     Ok(json!(report))
@@ -130,20 +213,102 @@ pub(super) fn resolver(
 pub(super) fn pci(
     client: &Client,
     delegation: &str,
+    page: PciPageRequest,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let query = PciInventoryQuery {
+        limit: Some(INVENTORY_PAGE_SIZE),
+        cursor: page.cursor,
+        include_driver_module: page.include_driver_module,
+    };
+    let report: InventoryPage<PciDevice> = read(
+        client,
+        delegation,
+        ObservationTool::Standard(LocalReadTool::NodePci),
+        json!(query),
+        (INVENTORY_RESULT_BYTES, Duration::from_secs(6)),
+        check,
+    )?;
+    Ok(json!(report))
+}
+
+pub(super) fn usb(
+    client: &Client,
+    delegation: &str,
     cursor: Option<DeviceInventoryCursor>,
     check: &impl Fn() -> ApiResult<()>,
 ) -> ApiResult<Value> {
     let query = DeviceInventoryQuery {
-        limit: Some(PCI_PAGE_SIZE),
+        limit: Some(INVENTORY_PAGE_SIZE),
         cursor,
     };
-    let report: PciPage = read(
+    let report: InventoryPage<UsbDevice> = read(
         client,
         delegation,
-        LocalReadTool::NodePci,
+        ObservationTool::Standard(LocalReadTool::NodeUsb),
         json!(query),
-        PCI_RESULT_BYTES,
+        (INVENTORY_RESULT_BYTES, Duration::from_secs(6)),
         check,
     )?;
+    Ok(json!(report))
+}
+
+pub(super) fn flatpak(
+    client: &Client,
+    delegation: &str,
+    mut query: DeviceInventoryQuery,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    query.limit.get_or_insert(16);
+    let report: FlatpakPage = read(
+        client,
+        delegation,
+        ObservationTool::Standard(LocalReadTool::NodeFlatpakApplications),
+        json!(query),
+        (16 * 1024, Duration::from_secs(10)),
+        check,
+    )?;
+    Ok(json!(report))
+}
+
+pub(super) fn flatpak_context(
+    client: &Client,
+    delegation: &str,
+    query: FlatpakContextQuery,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let report: ContextObservation = read(
+        client,
+        delegation,
+        ObservationTool::ExactFlatpak(NODE_FLATPAK_CONTEXT_TOOL),
+        json!(query),
+        (32 * 1024, Duration::from_secs(8)),
+        check,
+    )?;
+    if report.reference != query.reference || report.commit != query.expected_commit {
+        return Err(ApiError::new(
+            "RecoveryRequired",
+            "the Flatpak permission report has a different deployment",
+        )
+        .into());
+    }
+    Ok(json!(report))
+}
+
+pub(super) fn flatpak_runtime(
+    client: &Client,
+    delegation: &str,
+    query: FlatpakContextQuery,
+    check: &impl Fn() -> ApiResult<()>,
+) -> ApiResult<Value> {
+    let report: FlatpakRuntimeObservation = read(
+        client,
+        delegation,
+        ObservationTool::ExactFlatpak(NODE_FLATPAK_RUNTIME_TOOL),
+        json!(query),
+        (MAX_FLATPAK_RUNTIME_RESULT_BYTES, Duration::from_secs(8)),
+        check,
+    )?;
+    report.check_application(&query)?;
     Ok(json!(report))
 }

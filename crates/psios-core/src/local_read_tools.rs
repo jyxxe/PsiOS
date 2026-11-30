@@ -6,7 +6,8 @@ use crate::{
     label, policy, require,
 };
 use psios_api::{
-    LocalReadBinding, LocalReadTool, LocalReadToolsRequest, MAX_LOCAL_READ_BINDINGS,
+    FlatpakContextQuery, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
+    MAX_LOCAL_READ_BINDINGS, NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL,
     ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef,
 };
 use serde::Deserialize;
@@ -55,14 +56,31 @@ fn read_only(db: &Db<'_>, name: &str) -> Result<()> {
 }
 
 fn available(db: &Db<'_>, actor: &str, delegation_id: &str, tool: LocalReadTool) -> Result<bool> {
-    let name = tool.name();
+    authorized(
+        db,
+        actor,
+        delegation_id,
+        tool.name(),
+        &json!({}),
+        tool.requires_node_scope(),
+    )
+}
+
+fn authorized(
+    db: &Db<'_>,
+    actor: &str,
+    delegation_id: &str,
+    name: &str,
+    input: &Value,
+    requires_node_scope: bool,
+) -> Result<bool> {
     let checked = (|| -> Result<()> {
         let delegation = policy::delegation(db, actor, delegation_id, name)?;
         read_only(db, name)?;
-        let action = Action::parse(name, &json!({}))?;
+        let action = Action::parse(name, input)?;
         let target = action.target(db, actor)?;
         require(
-            !tool.requires_node_scope() || explicitly_scoped(db, &delegation, &target.id)?,
+            !requires_node_scope || explicitly_scoped(db, &delegation, &target.id)?,
             "PermissionDenied",
             "this diagnostic requires an explicit Node scope",
         )?;
@@ -77,17 +95,60 @@ fn available(db: &Db<'_>, actor: &str, delegation_id: &str, tool: LocalReadTool)
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CheckLocalReadTool {
-    delegation_id: String,
-    tool: LocalReadTool,
+enum FlatpakDeploymentCheck {
+    #[serde(rename = "node.flatpak_context")]
+    Context,
+    #[serde(rename = "node.flatpak_runtime")]
+    Runtime,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum CheckLocalReadTool {
+    Unbound {
+        delegation_id: String,
+        tool: LocalReadTool,
+    },
+    VolumeFile {
+        delegation_id: String,
+        volume_file: Value,
+    },
+    FlatpakDeployment {
+        delegation_id: String,
+        tool: FlatpakDeploymentCheck,
+        input: FlatpakContextQuery,
+    },
 }
 
 pub(crate) fn check(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let request: CheckLocalReadTool = decode(params)?;
-    label(&request.delegation_id)?;
-    let allowed = task_authority(db, actor, &request.delegation_id)?
-        && available(db, actor, &request.delegation_id, request.tool)?;
+    let delegation = match &request {
+        CheckLocalReadTool::Unbound { delegation_id, .. }
+        | CheckLocalReadTool::VolumeFile { delegation_id, .. }
+        | CheckLocalReadTool::FlatpakDeployment { delegation_id, .. } => delegation_id,
+    };
+    label(delegation)?;
+    if !task_authority(db, actor, delegation)? {
+        return Ok(json!({"allowed":false}));
+    }
+    let allowed = match &request {
+        CheckLocalReadTool::Unbound { tool, .. } => available(db, actor, delegation, *tool)?,
+        CheckLocalReadTool::FlatpakDeployment { tool, input, .. } => {
+            let name = match tool {
+                FlatpakDeploymentCheck::Context => NODE_FLATPAK_CONTEXT_TOOL,
+                FlatpakDeploymentCheck::Runtime => NODE_FLATPAK_RUNTIME_TOOL,
+            };
+            authorized(db, actor, delegation, name, &json!(input), true)?
+        }
+        CheckLocalReadTool::VolumeFile { volume_file, .. } => authorized(
+            db,
+            actor,
+            delegation,
+            "volume.read_chunk",
+            volume_file,
+            false,
+        )?,
+    };
     Ok(json!({"allowed":allowed}))
 }
 
@@ -179,11 +240,7 @@ pub(crate) fn resolve_binding(
         .ok_or_else(|| err("RecoveryRequired", "local read tool target is inconsistent"))?;
     let action = Action::parse(name, &input)?;
     let target = action.target(db, actor)?;
-    if binding
-        .unbound_tool()
-        .is_some_and(LocalReadTool::requires_node_scope)
-        && !explicitly_scoped(db, delegation, &target.id)?
-    {
+    if binding.requires_node_scope() && !explicitly_scoped(db, delegation, &target.id)? {
         return Ok(None);
     }
     let audience = action.audience(db, actor, &delegation.reference(), &target)?;

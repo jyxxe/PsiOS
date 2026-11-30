@@ -1,6 +1,8 @@
 """The client follows the daemon's endpoint configuration and keeps explicit overrides."""
 import json
+import os
 from pathlib import Path
+import resource
 import subprocess
 import tempfile
 import time
@@ -10,6 +12,240 @@ from support import Node
 
 
 class CliPaths(unittest.TestCase):
+    def error_contract_document(self, base):
+        document = base / "error.json"
+        document.write_text(json.dumps({
+            "schema_version": "1.0.0", "code": "InvalidArgument", "message": "issue70",
+            "request_id": "r-issue70", "retryable": False, "retry_condition": "Never"}) + "\n")
+        return document
+
+    def assert_stdout_failure_contract(self, result):
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn(b"cannot write result to stdout", result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result)
+        for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE", b"StorageFull", b"BrokenPipe"):
+            self.assertNotIn(leak, result.stderr)
+
+    def test_stdout_write_failure_reports_one_line_error_without_a_panic(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            command = [binaries / "psiosctl", "validate", "error",
+                       self.error_contract_document(Path(temp))]
+            with self.subTest(sink="/dev/full"):
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(command, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=2)
+                self.assert_stdout_failure_contract(result)
+            with self.subTest(sink="closed pipe"):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    result = subprocess.run(command, stdout=write,
+                                            stderr=subprocess.PIPE, timeout=2)
+                finally:
+                    os.close(write)
+                self.assert_stdout_failure_contract(result)
+
+    def test_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "error", self.error_contract_document(Path(temp))],
+                capture_output=True, timeout=2)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout, b"valid\n")
+            self.assertEqual(result.stderr, b"")
+
+    def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            fifo = base / "input.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            commands = (
+                [binaries / "psiosctl", "validate", "task-submit", fifo],
+                [binaries / "psiosd", "inspect-retained-inputs",
+                 "--references-file", fifo, "--scratch-dir", base],
+            )
+            for command in commands:
+                with self.subTest(command=command[0].name):
+                    result = subprocess.run(command, capture_output=True, timeout=2)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(result.stdout, result)
+                    self.assertIn(b"must be a regular file", result.stderr)
+
+    def test_named_json_refuses_devices_and_directories(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            for path in (Path("/dev/zero"), base):
+                commands = (
+                    [binaries / "psiosctl", "validate", "task-submit", path],
+                    [binaries / "psiosd", "inspect-retained-inputs",
+                     "--references-file", path, "--scratch-dir", base],
+                )
+                for command in commands:
+                    with self.subTest(command=command[0].name, path=path):
+                        result = subprocess.run(command, capture_output=True, timeout=2)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(result.stdout, result)
+                        self.assertIn(b"must be a regular file", result.stderr)
+
+    def test_named_json_regular_file_symlink_and_stdin_remain_supported(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            regular = base / "input.json"
+            regular.write_text("{}\n")
+            link = base / "input-link.json"
+            link.symlink_to(regular)
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            for path in (regular, link, "-"):
+                with self.subTest(binary="psiosctl", path=path):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "validate", "task-submit", path],
+                        input=b"{}\n", capture_output=True, timeout=2,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b"invalid task-submit", result.stderr)
+                    self.assertNotIn(b"must be a regular file", result.stderr)
+                with self.subTest(binary="psiosd", path=path):
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", state, "inspect-retained-inputs",
+                         "--references-file", path, "--scratch-dir", base],
+                        input=b"{}\n", capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b"provide 1 to 16 exact legacy input references", result.stderr)
+                    self.assertNotIn(b"must be a regular file", result.stderr)
+
+    def test_token_file_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            fifo = base / "token.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            result = subprocess.run(
+                [binaries / "psiosctl", "--socket", base / "absent.sock",
+                 "--token-file", fifo, "whoami"],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"expected a private credential file", result.stderr)
+
+    def test_config_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            fifo = Path(temp) / "config.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", fifo, command],
+                    capture_output=True, timeout=2,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"configuration must be a regular file", result.stderr)
+
+    def test_config_refuses_a_device_without_unbounded_reads(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (64 * 1024 * 1024, 64 * 1024 * 1024))
+
+        for binary, command in ((binaries / "psiosd", "check"),
+                                (binaries / "psiosctl", "whoami")):
+            result = subprocess.run(
+                [binary, "--config", "/dev/zero", command],
+                capture_output=True, timeout=2, preexec_fn=limit_memory,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"configuration must be a regular file", result.stderr)
+            self.assertNotIn(b"out of memory", result.stderr)
+
+    def test_config_rejects_input_over_the_frame_limit_before_parsing(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "oversized.json"
+            with config.open("wb") as output:
+                output.truncate(512 * 1024 + 1)
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", config, command],
+                    capture_output=True, timeout=2,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"configuration exceeds frame limit", result.stderr)
+
+    def test_psiosd_reports_api_errors_without_a_debug_dump(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            bad = base / "bad.json"
+            bad.write_text("not json\n")
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", bad, "--scratch-dir", base],
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 1, result)
+            self.assertFalse(result.stdout, result)
+            self.assertIn(b"InvalidArgument: malformed or ambiguous JSON", result.stderr)
+            self.assertNotIn(b"ApiError {", result.stderr)
+
+    def test_named_json_file_rejects_input_over_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            oversized = base / "oversized.json"
+            with oversized.open("wb") as output:
+                output.truncate(512 * 1024 + 1)
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "task-submit", oversized],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout, result)
+            self.assertIn(b"input exceeds frame limit", result.stderr)
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", oversized, "--scratch-dir", base],
+                capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"exceeds size limit", result.stderr)
+
+    def test_named_json_file_reads_no_more_than_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (64 * 1024 * 1024, 64 * 1024 * 1024))
+
+        with tempfile.TemporaryDirectory() as temp:
+            huge = Path(temp) / "huge-sparse.json"
+            with huge.open("wb") as output:
+                output.truncate(1024 * 1024 * 1024)
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "task-submit", huge],
+                capture_output=True, timeout=2, preexec_fn=limit_memory,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"input exceeds frame limit", result.stderr)
+            self.assertNotIn(b"memory allocation", result.stderr)
+
+    def test_stdin_json_rejects_input_over_the_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        payload = b"a" * (512 * 1024 + 1)
+        result = subprocess.run(
+            [binaries / "psiosctl", "validate", "task-submit", "-"],
+            input=payload, capture_output=True, timeout=2,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"input exceeds frame limit", result.stderr)
+
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")
         self.addCleanup(n.close)
@@ -40,6 +276,30 @@ class CliPaths(unittest.TestCase):
                         if (Path(state[1]) / "api.sock").exists():
                             break
                         time.sleep(0.025)
+                    result = json.loads(subprocess.check_output(client + ["node"]))
+                    self.assertEqual(result["state"]["lifecycle"], "Ready")
+                finally:
+                    process.terminate()
+                    self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_explicit_local_state_layout_with_trailing_slash(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state_path = Path(temp) / "local"
+            state = ["--state", str(state_path) + "/"]
+            daemon = [binaries / "psiosd", *state]
+            client = [binaries / "psiosctl", *state]
+            initialized = subprocess.run(daemon + ["init"], capture_output=True)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr.decode())
+            self.assertTrue((Path(temp) / "local.witness" / "owner.token").is_file())
+            self.assertFalse((state_path / ".witness").exists())
+            with subprocess.Popen(daemon + ["serve"]) as process:
+                try:
+                    for _ in range(100):
+                        if (state_path / "api.sock").exists():
+                            break
+                        time.sleep(0.025)
+                    self.assertTrue((state_path / "api.sock").exists())
                     result = json.loads(subprocess.check_output(client + ["node"]))
                     self.assertEqual(result["state"]["lifecycle"], "Ready")
                 finally:

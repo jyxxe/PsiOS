@@ -144,7 +144,8 @@ def exercise(args, work):
     assert sha(old) == original["initial_image_sha256"]
     token = secrets.token_hex(12)
     with secure_vm(work, old, vars_file=old_vars.name) as console:
-        baseline = boot_operator(console, operator, admin, original)
+        baseline = boot_operator(console, operator, admin, original,
+                                 check_native_status=not args.previous_without_native_status)
         console.run(f"printf '%s\\n' {shlex.quote(token)} > $HOME/signed-staged-update-fact; sync")
         shutdown(console, admin)
 
@@ -178,7 +179,8 @@ def exercise(args, work):
     new_boot = isolated_boot(work, selected_dir / "managed.raw", selected_dir / "managed-ovmf-code.fd",
                              selected_dir / "managed-efi-vars.fd", credentials, candidate, baseline, token,
                              pace_commands=True)
-    old_boot = isolated_boot(work, old, code, old_vars, credentials, original, baseline, token)
+    old_boot = isolated_boot(work, old, code, old_vars, credentials, original, baseline, token,
+                             check_native_status=not args.previous_without_native_status)
     assert len({baseline[3], activated_boot, selected["proof"]["boot_id"], new_boot, old_boot}) == 5
     assert digest_map(frozen) == frozen and digest_map(bundle) == bundle
     assert managed_bytes(state) == managed
@@ -196,6 +198,8 @@ def main():
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
     parser.add_argument("--work-parent", type=Path)
     parser.add_argument("--expected-source-format", type=int)
+    parser.add_argument("--previous-without-native-status", action="store_true",
+                        help="use firmware evidence for an original Core predating native-status")
     parser.add_argument("--expected-target-format", type=int)
     args = parser.parse_args()
     if os.geteuid() == 0:

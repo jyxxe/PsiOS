@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 import time
 
+from native_core_identity import PROFILE, check_owner
 from native_disk import REPO, boot as boot_native, check_clean_shutdown, check_state, password, sha
 from native_install import sparse
 from qemu_boot import boot as boot_ubuntu, identity
@@ -26,6 +27,8 @@ TARGET_SERIAL = "PSIOS-INSTALL-001"
 REPLACEMENT_SERIAL = "PSIOS-REPLACE-002"
 BAD_SERIAL = {"virtio": "PSIOS BAD SERIAL", "nvme": "  ", "ahci": "PSIOS-NO-WWN"}
 COLLISION_SERIAL = "PSIOS-COLLISION-"
+NVME_WEAK_SERIAL = "PSIOS-WEAK-NVME-001"
+NVME_RECOVERY_EUI = "5254001234567890"
 GUEST = Path("/var/lib/psios-virtio-acceptance")
 OPERATION = GUEST / "operation"
 BAD_OPERATION = GUEST / "bad-operation"
@@ -33,9 +36,9 @@ REPLACEMENT_OPERATION = GUEST / "replacement-operation"
 INSTALLER = GUEST / "native/install.py"
 MIB = 1024 * 1024
 TOOLS = {
-    "native/core-cgroup", "native/create.py", "native/dhcp", "native/dhcp-event",
-    "native/enroll", "native/init", "native/install.py", "native/install_source.py",
-    "native/install_target.py", "native/ipv4", "native/ipv6", "native/shutdown",
+    "native/ca-certificates.LICENSE", "native/core-cgroup", "native/create.py", "native/dhcp", "native/dhcp-event",
+    "native/enroll", "native/init", "native/inspect_gpt.py", "native/install.py", "native/install_source.py",
+    "native/install_target.py", "native/ipv4", "native/ipv6", "native/maintenance", "native/shutdown",
     "native/static", "native/storage", "rescue/base.json", "rescue/boot_media.py",
 }
 BOOT_ASSET_DIRS = ("native", "rescue")
@@ -88,6 +91,80 @@ print(json.dumps(dict(
     read_only=bool(int(read(disk / "ro"))),
     transport=transport,
 )))
+"""
+
+# Linux normally discards namespace identifiers exposed by QEMU's emulated
+# controller. Reprobe only the identified disposable fixture controller with
+# generic PCI properties so the installed kernel can read the configured EUI.
+REPROBE_NVME_FIXTURE = """
+from pathlib import Path
+import sys
+import time
+
+bdf, serial, eui = sys.argv[1:]
+driver = Path("/sys/bus/pci/drivers/nvme")
+device = (driver / bdf).resolve(strict=True)
+assert bdf in ("0000:00:07.0", "0000:00:08.0")
+assert (device / "driver").resolve(strict=True) == driver
+assert (device / "vendor").read_text().strip() == "0x1b36"
+assert (device / "device").read_text().strip() == "0x0010"
+
+def identity():
+    controller, = (device / "nvme").glob("nvme[0-9]*")
+    assert (controller / "serial").read_text().strip() == serial
+    assert (controller / "model").read_text().strip() == "QEMU NVMe Ctrl"
+    return (controller / (controller.name + "n1") / "wwid").read_text().strip()
+
+old = identity()
+if old != eui:
+    assert old.startswith("nvme."), old
+    (driver / "new_id").write_text("1b36 0010 ffffffff ffffffff 0 0 0\\n")
+    (driver / "unbind").write_text(bdf + "\\n")
+    (driver / "bind").write_text(bdf + "\\n")
+    for _ in range(100):
+        try:
+            if identity() == eui:
+                break
+        except (FileNotFoundError, ValueError):
+            pass
+        time.sleep(.1)
+    else:
+        raise AssertionError("Linux did not expose the configured fixture EUI")
+print(eui)
+"""
+
+
+PROBE_GPT_CHANGE = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import inspect_gpt
+
+device, receipt = map(Path, sys.argv[2:4])
+collect = inspect_gpt.inspect_gpt
+position = 2 * 512 + 16383
+with os.fdopen(os.open(device, os.O_RDWR | os.O_NOFOLLOW), "rb+", buffering=0) as writer:
+    original = os.pread(writer.fileno(), 1, position)
+    assert len(original) == 1
+
+    def collect_and_change(*args):
+        assert os.pwrite(writer.fileno(), bytes([original[0] ^ 1]), position) == 1
+        os.fsync(writer.fileno())
+        report = collect(*args)
+        assert report["status"] == "Matched", report
+        return report
+
+    inspect_gpt.inspect_gpt = collect_and_change
+    try:
+        try:
+            inspect_gpt.inspect(device, receipt, sys.argv[4], block_device=True)
+        except ValueError as error:
+            assert str(error) == "block device GPT bytes changed during native inspection", error
+        else:
+            raise AssertionError("concurrent GPT change was accepted")
+    finally:
+        assert os.pwrite(writer.fileno(), original, position) == 1
+        os.fsync(writer.fileno())
 """
 
 
@@ -157,20 +234,21 @@ def make_source(args, work):
     admin, admin_hash = password(work, "admin.hash")
     image = work / "factory.raw"
     receipt = work / "factory.json"
+    profile_args = ["--separate-core-owner"] if args.separate_core_owner else []
     with receipt.open("xb") as output:
         subprocess.run([sys.executable, "-B", work / "native/create.py", image,
                         "--kernel-iso", args.kernel_iso, "--core-archive", args.archive,
                         "--core-sha256", args.archive_sha256, "--console-hash", operator_hash,
-                        "--root-console-hash", admin_hash], check=True, stdout=output, timeout=240)
+                        "--root-console-hash", admin_hash, *profile_args], check=True, stdout=output, timeout=240)
     return image, receipt, operator, admin
 
 
-def ubuntu_command(instance, target, rejected, port, serial_log, bus="virtio", collisions=(), replacement=None):
+def ubuntu_command(instance, target, rejected, port, serial_log, bus="virtio", collisions=(), replacement=None,
+                   *, move_target=False, recovery_fallback=None):
     accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
     manifest = json.loads((instance / "manifest.json").read_bytes())
     assert manifest["firmware"] == "OVMF" and manifest["architecture"] == "amd64"
     assert sha(instance / "uefi-code.fd") == manifest["ovmf"]["code_sha256"]
-    assert sha(instance / "uefi-vars.fd") == manifest["ovmf"]["initial_vars_sha256"]
     cmd = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
            "-machine", "q35", "-accel", accel, "-cpu", "host" if accel == "kvm" else "max",
            "-smp", "1", "-m", "1024", "-display", "none", "-monitor", "none",
@@ -190,6 +268,13 @@ def ubuntu_command(instance, target, rejected, port, serial_log, bus="virtio", c
         ("installed", f"../{target.name}", "raw", TARGET_SERIAL, ""),
         ("rejected", f"../{rejected.name}", "raw", BAD_SERIAL[bus], ""),
     ):
+        if name == "installed" and recovery_fallback is not None:
+            address = "0x08" if move_target else "0x07"
+            cmd += ["-drive", f"if=none,id={name},format={fmt},file={path}",
+                    "-device", f"nvme,id=recovery-nvme,serial={serial},addr={address}",
+                    "-device", f"nvme-ns,bus=recovery-nvme,drive={name},nsid=1,eui64=0x{NVME_RECOVERY_EUI},"
+                               "uuid=00000000-0000-0000-0000-000000000000"]
+            continue
         read_only = ",readonly=on" if name == "seed" else ""
         device = "virtio-blk-pci"
         if name in ("installed", "rejected"):
@@ -199,6 +284,8 @@ def ubuntu_command(instance, target, rejected, port, serial_log, bus="virtio", c
                     options += ",id=planned-disk,bus=install-port"
             elif bus == "ahci":
                 port = 0 if name == "installed" else 1
+                if move_target:
+                    port = 1 - port
                 device = f"ide-hd,bus=ide.{port}"
                 if name == "installed":
                     options += ",wwn=0x5000c500f0120001"
@@ -208,6 +295,9 @@ def ubuntu_command(instance, target, rejected, port, serial_log, bus="virtio", c
         cmd += ["-drive", f"if=none,id=collision{index},format=raw,file=../{collision.name}",
                 "-device", f"ide-hd,bus=ide.{index + 2},drive=collision{index},"
                            f"serial={COLLISION_SERIAL}{index},wwn=0x5000c500f0120002"]
+    if recovery_fallback is not None:
+        cmd += ["-drive", f"if=none,id=weak,format=raw,file=../{recovery_fallback.name}",
+                "-device", f"nvme,drive=weak,serial={NVME_WEAK_SERIAL}"]
     return cmd
 
 
@@ -263,7 +353,41 @@ def replace_nvme(run, control, original):
     return observed
 
 
-def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None):
+def inspect_block_gpt(run, path, receipt, receipt_digest, **options):
+    return remote(run, "sudo", "-n", "python3", "-B", GUEST / "native/inspect_gpt.py", path, "--block-device",
+                  "--receipt", receipt, "--receipt-sha256", receipt_digest, timeout=30, **options)
+
+
+def check_installed_gpt(run, target, receipt, receipt_digest, expected):
+    device = target["path"]
+    for readonly in (False, True):
+        if readonly:
+            remote(run, "sudo", "-n", "blockdev", "--setro", device)
+        try:
+            report = json.loads(inspect_block_gpt(run, device, receipt, receipt_digest).stdout)
+            assert report["status"] == "Matched" and report["expected"] == expected, report
+            assert report["target"] == {**target, "read_only": readonly}, report
+            assert report["primary"]["status"] == report["backup"]["status"] == "Matched", report
+        finally:
+            if readonly:
+                remote(run, "sudo", "-n", "blockdev", "--setrw", device)
+    remote(run, "sudo", "-n", "blockdev", "--rereadpt", device)
+    partition = device + ("p2" if device.startswith("/dev/nvme") else "2")
+    remote(run, "sudo", "-n", "udevadm", "settle", "--timeout=15")
+    mount = GUEST / "mounted-state"
+    remote(run, "sudo", "-n", "mkdir", "-m", "0700", mount)
+    remote(run, "sudo", "-n", "mount", "-t", "ext4", "-o", "ro,noload", partition, mount)
+    try:
+        busy = inspect_block_gpt(run, device, receipt, receipt_digest, check=False)
+        assert busy.returncode == 1 and "Device or resource busy" in busy.stderr and not busy.stdout, busy.stderr
+    finally:
+        remote(run, "sudo", "-n", "umount", mount)
+    remote(run, "sudo", "-n", "python3", "-B", "-c", PROBE_GPT_CHANGE, GUEST / "native", device,
+           receipt, receipt_digest, timeout=30)
+
+
+def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank_digest, bus, target_size, control=None,
+                     *, interrupt_receipt=False, core_identity=None):
     remote(run, "sudo", "-n", "install", "-d", "-m", "0700",
            GUEST, GUEST / "native", GUEST / "rescue", OPERATION, BAD_OPERATION)
     if control is not None:
@@ -275,8 +399,10 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
         packages.append(path)
     if packages:
         remote(run, "sudo", "-n", "dpkg", "-i", *packages, timeout=120)
-    remote(run, "sudo", "-n", "sh", "-c", "for tool in python3 sfdisk mcopy e2fsck debugfs blkid; do "
+    remote(run, "sudo", "-n", "sh", "-c", "for tool in python3 sfdisk mcopy e2fsck debugfs blkid blockdev udevadm; do "
            "command -v \"$tool\" >/dev/null || { echo \"missing offline installer tool: $tool\" >&2; exit 1; }; done")
+    if interrupt_receipt:
+        remote(run, "sudo", "-n", "strace", "--version")
     upload_tools(run, work)
     guest_image, guest_receipt = GUEST / source.name, GUEST / receipt.name
     uploaded_image = upload(run, source, guest_image, sparse_image=True)
@@ -293,8 +419,17 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert evidence["size_bytes"] == bad_evidence["size_bytes"] == target_size
     assert evidence["disk_sequence"] > 0 and evidence["disk_sequence"] != bad_evidence["disk_sequence"]
     assert evidence["logical_block_bytes"] == 512 and not evidence["read_only"]
+    no_gpt = inspect_block_gpt(run, evidence["path"], guest_receipt, receipt_digest, check=False)
+    assert no_gpt.returncode == 1 and json.loads(no_gpt.stdout)["status"] == "RecoveryRequired"
     plan_options = ("--source-image", guest_image, "--receipt", guest_receipt,
                     "--receipt-sha256", receipt_digest, "--target")
+    remote(run, "sudo", "-n", "blockdev", "--setro", evidence["path"])
+    try:
+        protected = install(BAD_OPERATION, "plan", *plan_options, evidence["path"], check=False)
+        assert protected.returncode == 1 and "installation target is read-only" in protected.stderr
+        remote(run, "sudo", "-n", "test", "!", "-e", BAD_OPERATION / "operation.json")
+    finally:
+        remote(run, "sudo", "-n", "blockdev", "--setrw", evidence["path"])
     probe = ("sudo", "-n", "python3", "-B", INSTALLER, "inspect-target", "--target")
     observed = json.loads(remote(run, *probe, evidence["path"]).stdout)
     canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
@@ -336,6 +471,7 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
     assert planned["plan"]["blank_sha256"] == blank_digest, planned
     assert planned["plan"]["source"]["image_sha256"] == source_digest, planned
     assert planned["plan"]["source"]["receipt_sha256"] == receipt_digest, planned
+    assert planned["plan"]["source"].get("core_service_identity") == core_identity, planned
     expected_image = source_digest
     if larger:
         deployment = planned["plan"]["deployment_image"]
@@ -377,13 +513,139 @@ def install_in_guest(run, tool_debs, work, source, receipt, source_digest, blank
         assert updated["plan_digest"] != planned["plan_digest"], updated
         planned = updated
 
+    if interrupt_receipt:
+        interrupt_install_receipt(run, planned, evidence["path"], expected_image)
+        return evidence, expected_image
+
     verified = json.loads(install(operation, "apply", "--plan-digest", planned["plan_digest"]).stdout)
     assert verified["status"] == "Verified" and verified["plan"] == planned["plan"], verified
     assert verified["plan_digest"] == planned["plan_digest"], verified
     assert verified["image_readback_sha256"] == expected_image, verified
     assert json.loads(install(operation, "inspect").stdout) == verified
     assert json.loads(install(operation, "apply", "--plan-digest", planned["plan_digest"]).stdout) == verified
+    check_installed_gpt(run, evidence, guest_receipt, receipt_digest, json.loads(receipt.read_bytes())["boot_gpt"])
     return evidence, expected_image
+
+
+def recover_install(run, approval, target, **options):
+    return remote(run, "sudo", "-n", "python3", "-B", INSTALLER, "reconcile-after-reboot",
+                  "--state-dir", OPERATION, "--plan-digest", approval, "--target", target,
+                  timeout=180, **options)
+
+
+def install_journal(run):
+    for _ in range(5):
+        receipt = remote(run, "sudo", "-n", "cat", OPERATION / "operation.json", check=False)
+        if receipt.returncode == 0:
+            return receipt.stdout
+        if receipt.returncode != 255:
+            break
+        # Reconnect for the read alone. The original installer process may have
+        # issued its writes even if the SSH transport then becomes unavailable.
+        time.sleep(.5)
+    raise AssertionError(f"could not read the installation journal: {receipt.stderr.strip()}")
+
+
+def recognize_nvme_fixture(run, *, moved=False):
+    bdf = "0000:00:08.0" if moved else "0000:00:07.0"
+    eui = "eui." + NVME_RECOVERY_EUI
+    report = remote(run, "sudo", "-n", "python3", "-B", "-c", REPROBE_NVME_FIXTURE,
+                    bdf, TARGET_SERIAL, eui, timeout=45)
+    assert report.stdout.strip() == eui, report
+
+
+def interrupt_install_receipt(run, planned, target, expected_image):
+    approval = planned["plan_digest"]
+    premature = recover_install(run, approval, target, check=False)
+    assert premature.returncode == 1 and "previously issued write" in premature.stderr, premature
+    # The first rename publishes WriteIssued. Fail the second after the installer has flushed
+    # and read back the real target, leaving the persistent journal without its Verified receipt.
+    failed = remote(run, "sudo", "-n", "strace", "-qq", "-e", "trace=renameat",
+                    "-e", "inject=renameat:error=EIO:when=2",
+                    "python3", "-B", INSTALLER, "apply", "--state-dir", OPERATION,
+                    "--plan-digest", approval, timeout=180, check=False)
+    assert failed.returncode == 1 and '"operation.json") = -1 EIO' in failed.stderr, failed.stderr
+    journal = install_journal(run)
+    issued = json.loads(journal)
+    assert issued == {**planned, "status": "WriteIssued", "write_issued_at": issued["write_issued_at"]}, issued
+    same_boot = recover_install(run, approval, target, check=False)
+    status = json.loads(same_boot.stdout)
+    assert same_boot.returncode == 1 and status["status"] == "RecoveryRequired"
+    assert "different Linux boot" in status["reason"], status
+    assert remote(run, "sudo", "-n", "sha256sum", "--", target, timeout=90).stdout.split()[0] == expected_image
+    assert install_journal(run) == journal
+    print(f"PASS real disk data flushed with journal left at WriteIssued, image {expected_image}", flush=True)
+
+
+def check_reboot_reconciliation(instance, key, launch, target, source, receipt, original, expected_image, bus):
+    offset = 64 * 512
+    with target.open("r+b", buffering=0) as disk:
+        old = os.pread(disk.fileno(), 1, offset)
+        assert len(old) == 1
+        assert os.pwrite(disk.fileno(), bytes([old[0] ^ 1]), offset) == 1
+        os.fsync(disk.fileno())
+    damaged = sha(target)
+    assert damaged != expected_image
+    refused_serial = NVME_WEAK_SERIAL if bus == "nvme" else COLLISION_SERIAL + "0"
+    with boot_ubuntu(instance, key, 2, launch=launch) as run:
+        if bus == "nvme":
+            recognize_nvme_fixture(run)
+        journal = install_journal(run)
+        approval = json.loads(journal)["plan_digest"]
+        device = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, bus, TARGET_SERIAL).stdout)
+        damaged_boot = device["boot_id"]
+        assert damaged_boot != original["boot_id"]
+        bad_approval = recover_install(run, "0" * 64, device["path"], check=False)
+        assert bad_approval.returncode == 1 and "approval does not match" in bad_approval.stderr
+        inspect = remote(run, "sudo", "-n", "strace", "-qq", "-e", "trace=open,openat,openat2",
+                         "python3", "-B", INSTALLER, "inspect", "--state-dir", OPERATION, check=False)
+        report = json.loads(inspect.stdout)
+        assert inspect.returncode == 1 and report["status"] == "RecoveryRequired", report
+        assert report["reason"] == "installation plan belongs to a different Linux boot", report
+        assert report["plan_digest"] == approval and report["plan"] == json.loads(journal)["plan"], report
+        assert f'"{original["path"]}"' not in inspect.stderr, "inspect opened a path saved on another boot"
+        assert install_journal(run) == journal
+        replay = remote(run, "sudo", "-n", "python3", "-B", INSTALLER, "apply", "--state-dir", OPERATION,
+                        "--plan-digest", approval, check=False)
+        assert replay.returncode == 1 and "writes were already issued" in replay.stderr
+        other = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, bus, refused_serial).stdout)
+        refusal = recover_install(run, approval, other["path"], check=False)
+        reason = json.loads(refusal.stdout)["reason"]
+        assert refusal.returncode == 1
+        if bus == "nvme":
+            assert other["transport"]["wwid"].startswith("nvme.")
+            assert "requires a registered namespace EUI, NGUID, or UUID" in reason, reason
+        else:
+            assert "identity is not unique" in reason, reason
+        mismatch = recover_install(run, approval, device["path"], check=False)
+        result = json.loads(mismatch.stdout)
+        assert mismatch.returncode == 1 and result["status"] == "RecoveryRequired"
+        assert result["reason"] == "device bytes do not match the verified image", result
+        assert install_journal(run) == journal
+        remote(run, "sudo", "-n", "rm", "--", GUEST / source.name, GUEST / receipt.name)
+    assert sha(target) == damaged, "reconciliation rewrote an incomplete target"
+    with target.open("r+b", buffering=0) as disk:
+        assert os.pwrite(disk.fileno(), old, offset) == 1
+        os.fsync(disk.fileno())
+    assert sha(target) == expected_image
+    with boot_ubuntu(instance, key, 3, launch=lambda port, log: launch(port, log, move_target=True)) as run:
+        if bus == "nvme":
+            recognize_nvme_fixture(run, moved=True)
+        device = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, bus, TARGET_SERIAL).stdout)
+        assert device["boot_id"] not in (original["boot_id"], damaged_boot)
+        assert device["sysfs_path"] != original["sysfs_path"], (original, device)
+        recovered = json.loads(recover_install(run, approval, device["path"]).stdout)
+        expected = {**json.loads(journal), "status": "Verified", "reconciled": True,
+                    "verified_at": recovered["verified_at"], "reconciled_target": device,
+                    "image_readback_sha256": expected_image}
+        assert recovered == expected == json.loads(install_journal(run)), recovered
+        assert json.loads(recover_install(run, approval, device["path"]).stdout) == expected
+        other = json.loads(remote(run, "python3", "-c", PROBE_DEVICE, bus, refused_serial).stdout)
+        rejected = recover_install(run, approval, other["path"], check=False)
+        assert rejected.returncode == 1 and "recorded cross-boot result" in rejected.stderr
+    assert sha(target) == expected_image, "reconciliation changed the installed disk"
+    print(f"PASS reboot {original['boot_id']} to {device['boot_id']} with WWID {device['transport']['wwid']}; "
+          "refused a mismatched disk, settled the original approval by read-back without source files", flush=True)
 
 
 def check_larger_disk(factory, installed):
@@ -427,7 +689,7 @@ def boot_installed(args, work, target, receipt, operator, admin):
         with boot_native(work, target, vcpus=1, disk_bus=args.target_bus, pace_commands=True) as console:
             console.login("psios", operator)
             assert console.run("sha256sum /psios-deployment.json").split()[0] == deployment["deployment_manifest_sha256"]
-            state = check_state(console)
+            state = check_owner(console) if args.separate_core_owner else check_state(console)
             assert state[2]["availability"] == "Available", state[2]
             console.send("exit")
             console.login("root", admin)
@@ -454,30 +716,46 @@ def exercise(args, work):
                    check=True, timeout=80)
     manifest = json.loads((instance / "manifest.json").read_bytes())
     assert manifest["package_sha256"] == sha(args.package)
+    # Verify the initial NVRAM before QEMU writes its persistent boot variables.
+    assert sha(instance / "uefi-vars.fd") == manifest["ovmf"]["initial_vars_sha256"]
     image, receipt, operator, admin = make_source(args, work)
     source_digest = sha(image)
-    assert source_digest == json.loads(receipt.read_bytes())["initial_image_sha256"]
+    factory_receipt = json.loads(receipt.read_bytes())
+    core_identity = PROFILE if args.separate_core_owner else None
+    assert source_digest == factory_receipt["initial_image_sha256"]
+    assert factory_receipt.get("core_service_identity") == core_identity, factory_receipt
     target_size = image.stat().st_size + (4 * MIB + 17 * 512 if args.larger_target else 0)
     target = sparse(work, "installed.raw", target_size)
     rejected = sparse(work, "rejected.raw", target_size)
-    replacement = sparse(work, "replacement.raw", target_size) if args.target_bus == "nvme" else None
+    replacement = None
+    recovery_fallback = None
+    if args.target_bus == "nvme":
+        if args.reconcile_after_reboot:
+            recovery_fallback = sparse(work, "weak-nvme-identity.raw", target_size)
+        else:
+            replacement = sparse(work, "replacement.raw", target_size)
     collisions = (tuple(sparse(work, f"collision-{index}.raw", target_size) for index in range(2))
                   if args.target_bus == "ahci" else ())
     blank = sha(target)
     assert sha(rejected) == blank
 
-    def launch(port, serial_log):
-        return ubuntu_command(instance, target, rejected, port, serial_log, args.target_bus, collisions, replacement)
+    def launch(port, serial_log, *, move_target=False):
+        return ubuntu_command(instance, target, rejected, port, serial_log, args.target_bus, collisions, replacement,
+                              move_target=move_target, recovery_fallback=recovery_fallback)
 
-    with boot_ubuntu(instance, key, 1, launch=launch, readiness_timeout=600) as run:
+    with boot_ubuntu(instance, key, 1, launch=launch, readiness_timeout=600,
+                     power_cut=args.reconcile_after_reboot) as run:
         print("Ubuntu installer host provisioned from the verified Core package", flush=True)
         ubuntu = identity(run)
         run("test -d /sys/firmware/efi")
         package = remote(run, "dpkg-query", "-W", "-f=${Version}", "psios-core").stdout.strip()
         assert package == manifest["package_version"], package
+        if recovery_fallback is not None:
+            recognize_nvme_fixture(run)
         control = instance / "control.sock" if replacement is not None else None
         evidence, installed_digest = install_in_guest(run, args.tool_deb, work, image, receipt, source_digest,
-                                                      blank, args.target_bus, target_size, control)
+                                                      blank, args.target_bus, target_size, control,
+                                                      interrupt_receipt=args.reconcile_after_reboot, core_identity=core_identity)
         assert evidence["boot_id"] == ubuntu[2], evidence
     if replacement is not None:
         assert sha(target) == blank, "the removed NVMe changed"
@@ -485,6 +763,12 @@ def exercise(args, work):
     assert sha(image) == source_digest and sha(target) == installed_digest, "installed raw bytes differ after shutdown"
     assert sha(rejected) == blank, "refused block device changed"
     assert all(sha(disk) == blank for disk in collisions), "duplicate-identity disk changed"
+    if args.reconcile_after_reboot:
+        if recovery_fallback is not None:
+            assert evidence["transport"]["wwid"] == "eui." + NVME_RECOVERY_EUI, evidence
+        check_reboot_reconciliation(instance, key, launch, target, image, receipt, evidence, installed_digest,
+                                    args.target_bus)
+        assert recovery_fallback is None or sha(recovery_fallback) == blank, "weak-identity disk changed"
     if args.larger_target:
         check_larger_disk(image, target)
     authority, task = boot_installed(args, work, target, receipt, operator, admin)
@@ -502,10 +786,15 @@ def main():
     parser.add_argument("--kernel-iso", type=Path, required=True, help="pinned kernel ISO")
     parser.add_argument("--target-bus", choices=("virtio", "nvme", "ahci"), default="virtio")
     parser.add_argument("--larger-target", action="store_true", help="install to a larger, sector-aligned blank test disk")
+    parser.add_argument("--reconcile-after-reboot", action="store_true",
+                        help="verify cross-boot SATA or NVMe receipt recovery, with strace installed in the guest")
+    parser.add_argument("--separate-core-owner", action="store_true", help="test the separate Core service identity")
     parser.add_argument("--tool-deb", type=Path, action="append", default=[],
                         help="trusted offline Ubuntu tool or dependency package, repeat as needed")
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
     args = parser.parse_args()
+    if args.reconcile_after_reboot and args.target_bus not in ("ahci", "nvme"):
+        parser.error("cross-boot reconciliation requires the AHCI or NVMe test bus")
     for name in ("base", "package", "archive", "kernel_iso", "ovmf_dir"):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     args.tool_deb = [path.resolve(strict=True) for path in args.tool_deb]

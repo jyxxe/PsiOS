@@ -4,9 +4,10 @@ mod modern;
 
 use clap::{Parser, ValueEnum};
 use psios_api::{
-    ApiError, ApiResult, Client, LocalReadBinding, LocalReadTool, LocalReadToolsRequest,
-    MAX_DEVICE_INVENTORY_PAGE, MAX_PCI_INVENTORY_ROWS, MAX_USB_INVENTORY_ROWS,
-    MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,
+    ApiError, ApiResult, Client, FlatpakContextQuery, LocalReadBinding, LocalReadTool,
+    LocalReadToolsRequest, MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS,
+    MAX_KERNEL_MODULE_INVENTORY_ROWS, MAX_LOCAL_READ_BINDINGS, MAX_PCI_INVENTORY_ROWS,
+    MAX_USB_INVENTORY_ROWS, MAX_VOLUME_FILE_CHUNK, MAX_VOLUME_FILE_OFFSET, MAX_VOLUME_FILES_PAGE,
     ResolveLocalReadToolsRequest, ResolvedLocalReadTool, ResourceRef, VolumeFileChunkQuery,
     VolumeFilesQuery, id, parse,
 };
@@ -68,6 +69,12 @@ struct Options {
     /// Include live observations for one exact managed Application ID.
     #[arg(long, value_name = "APPLICATION_ID", value_parser = parse_target)]
     application_inspect: Option<String>,
+    /// Include the static permissions of one exact installed system Flatpak deployment.
+    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_deployment)]
+    flatpak_context: Option<FlatpakContextQuery>,
+    /// Include the installed runtime of one exact system Flatpak deployment.
+    #[arg(long, value_name = "APP_REF@COMMIT", value_parser = parse_flatpak_deployment)]
+    flatpak_runtime: Option<FlatpakContextQuery>,
     /// Enable modern durable Tasks for an exact local endpoint identity.
     #[arg(long, value_name = "ENDPOINT_ID", value_parser = parse_endpoint)]
     tasks_endpoint: Option<String>,
@@ -78,7 +85,7 @@ struct Options {
 
 fn parse_tool(name: &str) -> Result<LocalReadTool, &'static str> {
     serde_json::from_value(json!(name)).map_err(
-        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci or node.usb",
+        |_| "expected system.status, node.pressure, node.inventory, node.devices, node.resolver, node.pci, node.usb, node.kernel_modules or node.flatpak_apps",
     )
 }
 
@@ -87,6 +94,26 @@ fn parse_target(id: &str) -> Result<String, &'static str> {
         return Err("invalid resource ID");
     }
     Ok(id.to_owned())
+}
+
+fn parse_flatpak_deployment(value: &str) -> Result<FlatpakContextQuery, &'static str> {
+    const ERROR: &str =
+        "expected a full Flatpak app reference followed by @ and a 64-digit lowercase commit";
+    let (reference, expected_commit) = value.rsplit_once('@').ok_or(ERROR)?;
+    if !reference.starts_with("app/")
+        || reference.len() > 421
+        || reference.contains('@')
+        || expected_commit.len() != 64
+        || !expected_commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ERROR);
+    }
+    Ok(FlatpakContextQuery {
+        reference: reference.to_owned(),
+        expected_commit: expected_commit.to_owned(),
+    })
 }
 
 fn parse_endpoint(id: &str) -> Result<String, &'static str> {
@@ -320,15 +347,29 @@ impl Adapter {
                     };
                     LocalReadBinding::NodeDevices(query)
                 }
-                LocalReadBinding::NodePci(_) | LocalReadBinding::NodeUsb(_) => {
+                LocalReadBinding::NodePci(_) => {
                     let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
                         return Ok(tool_error("InvalidArgument", None));
                     };
-                    if matches!(configured, LocalReadBinding::NodePci(_)) {
-                        LocalReadBinding::NodePci(query)
-                    } else {
-                        LocalReadBinding::NodeUsb(query)
-                    }
+                    LocalReadBinding::NodePci(query)
+                }
+                LocalReadBinding::NodeUsb(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeUsb(query)
+                }
+                LocalReadBinding::NodeKernelModules(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeKernelModules(query)
+                }
+                LocalReadBinding::NodeFlatpakApplications(_) => {
+                    let Ok(query) = serde_json::from_value(Value::Object(args.clone())) else {
+                        return Ok(tool_error("InvalidArgument", None));
+                    };
+                    LocalReadBinding::NodeFlatpakApplications(query)
                 }
                 LocalReadBinding::VolumeFiles { target_id, .. } => {
                     let Ok(query) =
@@ -544,7 +585,19 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
             "Observe the nameservers configured in the Core's mount namespace."
         }
         LocalReadBinding::NodePci(_) => {
-            "Read a bounded page of verified PCI devices and their bound Linux drivers on the local node."
+            "Read a bounded page of verified PCI devices and their bound Linux drivers, optionally including linked kernel modules."
+        }
+        LocalReadBinding::NodeKernelModules(_) => {
+            "Read a bounded page of loaded Linux kernel modules and their usage on the local node."
+        }
+        LocalReadBinding::NodeFlatpakApplications(_) => {
+            "Read a bounded page of installed Flatpak application refs, origins and full commits from the default system installation."
+        }
+        LocalReadBinding::NodeFlatpakContext(_) => {
+            "Read the static sandbox and bus permissions of the exact configured system Flatpak deployment."
+        }
+        LocalReadBinding::NodeFlatpakRuntime(_) => {
+            "Read the installed primary runtime and full commit of the exact configured system Flatpak deployment."
         }
         LocalReadBinding::NodeUsb(_) => {
             "Read a bounded page of verified USB devices, ports and root hubs on the local node."
@@ -569,6 +622,8 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
     let inventory_offset_maximum = match tool {
         LocalReadBinding::NodeDevices(_) => Some(1023),
         LocalReadBinding::NodePci(_) => Some(MAX_PCI_INVENTORY_ROWS - 1),
+        LocalReadBinding::NodeKernelModules(_) => Some(MAX_KERNEL_MODULE_INVENTORY_ROWS - 1),
+        LocalReadBinding::NodeFlatpakApplications(_) => Some(MAX_FLATPAK_INVENTORY_ROWS - 1),
         LocalReadBinding::NodeUsb(_) => Some(MAX_USB_INVENTORY_ROWS - 1),
         _ => None,
     };
@@ -582,6 +637,10 @@ fn descriptor(tool: &LocalReadBinding, protocol: Protocol) -> Value {
                 }
             }
         });
+    }
+    if matches!(tool, LocalReadBinding::NodePci(_)) {
+        descriptor["inputSchema"]["properties"]["include_driver_module"] =
+            json!({"type":"boolean","default":false});
     }
     if matches!(tool, LocalReadBinding::VolumeFiles { .. }) {
         descriptor["inputSchema"]["properties"] = json!({
@@ -707,6 +766,15 @@ fn main() -> io::Result<()> {
             target_id,
             include_usage: false,
         });
+    }
+    if let Some(query) = options.flatpak_context {
+        bindings.push(LocalReadBinding::NodeFlatpakContext(query));
+    }
+    if let Some(query) = options.flatpak_runtime {
+        bindings.push(LocalReadBinding::NodeFlatpakRuntime(query));
+    }
+    if bindings.len() > MAX_LOCAL_READ_BINDINGS {
+        return Err(io::Error::other("too many configured local read tools"));
     }
     if bindings.is_empty() {
         bindings.push(LocalReadBinding::SystemStatus {});

@@ -63,6 +63,89 @@ class RoomTests(unittest.TestCase):
     def send(self, room, token, text, reply=None):
         return self.node.call("Message.Send", self.prepare(room, token, text, reply_to_message_id=reply), token)
 
+    def test_export_is_scoped_snapshot_and_cli_publishes_only_complete_history(self):
+        n = self.node
+        room = self.create()
+        hidden = self.send(room, self.a, "message preceding the member")
+        room = self.join(room, self.bob)
+        another_room = self.create()
+
+        def grant(principal, target_id):
+            return n.call("Grant.Issue", dict(principal_id=principal, actions=["chat.export"],
+                          tool_targets=[target_id], units=1, ttl_seconds=180))
+
+        def delegation(issued):
+            return issued["delegation_ref"]["resource_id"]
+
+        self.rejected("InvalidArgument", "Grant.Issue", dict(principal_id=self.bob["principal_id"],
+                      actions=["chat.export"], units=1, ttl_seconds=180), None)
+        self.rejected("NotFound", "Grant.Issue", dict(principal_id=self.bob["principal_id"],
+                      actions=["chat.export"], tool_targets=["profile-local"], units=1, ttl_seconds=180), None)
+        issued = grant(self.bob["principal_id"], room["id"])
+        replacement = grant(self.bob["principal_id"], room["id"])
+        request = dict(id=room["id"], delegation_id=delegation(issued), limit=1)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(
+            request, delegation_id=delegation(self.bob_grant)), self.b)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, id=another_room["id"]), self.b)
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, delegation_id=delegation(
+            grant(self.carol["principal_id"], room["id"]))), self.c)
+        self.assertEqual(n.call("Conversation.Export", request, self.b),
+                         dict(id=room["id"], message_count=0, items=[], next_cursor=None))
+
+        first = self.send(room, self.a, "visible reply", hidden["message_id"])
+        second = self.send(room, self.b, "visible Unicode 诊断")
+        exported = n.call("Conversation.Export", request, self.b)
+        self.assertEqual(exported["message_count"], 2)
+        message = exported["items"][0]["message"]
+        self.assertEqual(message["message_id"], first["message_id"])
+        self.assertNotIn("reply_to_message_id", message)
+        continuation = exported["next_cursor"]
+        self.rejected("CursorExpired", "Message.AckRead", dict(id=room["id"],
+                      cursor=continuation["position"]), self.b)
+        self.send(room, self.a, "arrived after the snapshot")
+        n.stop(signal.SIGKILL)
+        n.start()
+        self.rejected("CursorExpired", "Conversation.Export", dict(request, cursor=dict(continuation, through="3")),
+                      self.b)
+        self.rejected("CursorExpired", "Conversation.Export", dict(
+            request, cursor=continuation, delegation_id=delegation(replacement)), self.b)
+        end = n.call("Conversation.Export", dict(request, cursor=continuation), self.b)
+        self.assertEqual((end["message_count"], end["next_cursor"]), (2, None))
+        self.assertEqual([item["message"]["message_id"] for item in end["items"]], [second["message_id"]])
+        self.assertEqual(self.page(room, self.b)["read_sequence"], "0")
+        for index in range(15):
+            self.send(room, self.a, f"additional export item {index}")
+
+        token_file = n.base / "export-token"
+        with os.fdopen(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as token:
+            token.write(self.b)
+        output = n.base / "conversation.json"
+
+        def cli(path, grant_ref=issued):
+            return n.cli(token_file, "conversation-export", room["id"],
+                         "--delegation", delegation(grant_ref), "--output", path)
+
+        self.assertEqual(cli(output)["message_count"], 18)
+        content = output.read_bytes()
+        document = json.loads(content)
+        self.assertEqual(document["format"], "psios/conversation-export/1")
+        self.assertEqual(document["messages"], self.page(room, self.b, limit=32)["items"])
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(subprocess.CalledProcessError):
+            cli(output)
+        self.assertEqual(output.read_bytes(), content)
+        binary_name = n.base / os.fsdecode(b"conversation-\xff.json")
+        self.assertEqual(cli(binary_name)["message_count"], 18)
+        self.assertEqual(binary_name.read_bytes(), content)
+        n.call("Grant.Revoke", target(issued["grant_ref"]))
+        self.rejected("PermissionDenied", "Conversation.Export", dict(request, cursor=continuation), self.b)
+        n.call("Grant.Revoke", target(self.bob_grant["grant_ref"]))
+        blocked = n.base / "denied.json"
+        with self.assertRaises(subprocess.CalledProcessError):
+            cli(blocked, replacement)
+        self.assertFalse(blocked.exists())
+        self.assertEqual(list(n.base.glob(".psios-conversation-export-*")), [])
+
     def test_room_consent_capacity_and_fixed_direct_membership(self):
         n = self.node
         spec = dict(key=key(), name="pair-and-group", capacity=3, ttl_seconds=120)
@@ -123,6 +206,122 @@ class RoomTests(unittest.TestCase):
         self.rejected("PreconditionFailed", "Message.OpenSendWindow", dict(id=short["id"], ttl_seconds=60), self.a)
         archived = self.node.call("Conversation.Archive", self.version(short), self.a)
         self.rejected("PreconditionFailed", "Conversation.Reopen", self.version(archived), self.a)
+
+    def test_expired_invitation_is_hidden_from_list_without_affecting_pagination(self):
+        rooms = [self.invite(self.create(), self.bob, ttl_seconds=1) for _ in range(4)]
+        rooms = sorted((invitation["conversation"] for invitation in rooms), key=lambda room: room["id"])
+        first, expiring, last = rooms[:3]
+        # Random room IDs do not preserve creation order; wait for every
+        # invitation before renewing the two visible pagination entries.
+        after(max(member["invitation_valid_until"] for room in rooms
+                  for member in room["members"]
+                  if member["principal_id"] == self.bob["principal_id"]))
+        first = self.invite(first, self.bob)["conversation"]
+        last = self.invite(last, self.bob)["conversation"]
+
+        expected_ids = [first["id"], last["id"]]
+
+        def pages():
+            first_page = self.node.call("Conversation.List", {"limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in first_page["items"]], expected_ids[:1])
+            self.assertEqual(first_page["next_after_id"], expected_ids[0])
+            second_page = self.node.call("Conversation.List", {
+                "after_id": first_page["next_after_id"], "limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in second_page["items"]], expected_ids[1:])
+            self.assertIsNone(second_page["next_after_id"])
+            return first_page, second_page
+
+        before_cleanup = pages()
+        self.assertNotIn(expiring["id"], [room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]])
+        self.invite(expiring, self.carol)
+        self.assertEqual(pages(), before_cleanup)
+        self.assertEqual([room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]], expected_ids)
+
+    def test_remove_member_cancels_live_invitation_and_rejects_expired_invitation(self):
+        room = self.create(capacity=2)
+        live = self.invite(room, self.bob, ttl_seconds=60)
+        removed = self.node.call("Conversation.RemoveMember", dict(
+            self.version(live["conversation"]), membership_id=live["membership_id"]), self.a)
+        self.assertNotEqual(removed["resource_version"], live["conversation"]["resource_version"])
+        self.assertNotEqual(removed["membership_revision"], live["conversation"]["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in removed["members"]], [self.alice["principal_id"]])
+        self.rejected("PermissionDenied", "Conversation.Get", {"id": room["id"]}, self.b)
+        self.rejected("PermissionDenied", "Conversation.Respond", dict(
+            self.version(removed), membership_id=live["membership_id"], accept=True), self.b)
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(removed), membership_id=live["membership_id"]), self.a)
+
+        expiring = self.invite(removed, self.bob, ttl_seconds=1)
+        self.assertNotEqual(expiring["membership_id"], live["membership_id"])
+        invitation = self.get(room, self.b)["members"][0]
+        after(invitation["invitation_valid_until"])
+        expired_room = self.get(room, self.a)
+        expired_member = next(m for m in expired_room["members"] if m["membership_id"] == expiring["membership_id"])
+        self.assertEqual((expired_member["lifecycle"], expired_member["reason"]), ("Expired", "InvitationExpired"))
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(expired_room), membership_id=expiring["membership_id"]), self.a)
+        still = self.get(room, self.a)
+        self.assertEqual(still["resource_version"], expired_room["resource_version"])
+        self.assertEqual(still["membership_revision"], expired_room["membership_revision"])
+        self.assertEqual(still["members"], expired_room["members"])
+        swept = self.invite(still, self.carol, ttl_seconds=60)["conversation"]
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(swept), membership_id=expiring["membership_id"]), self.a)
+
+    def test_principal_revoke_skips_expired_invitation_and_removes_live_invitation(self):
+        n = self.node
+        expired_room = self.create(capacity=2)
+        expiring = self.invite(expired_room, self.bob, ttl_seconds=1)
+        swept_room = self.create(capacity=2)
+        swept_expiring = self.invite(swept_room, self.bob, ttl_seconds=1)
+        deadline = max(
+            self.get(expired_room, self.b)["members"][0]["invitation_valid_until"],
+            self.get(swept_room, self.b)["members"][0]["invitation_valid_until"],
+        )
+        after(deadline)
+        expired_before = self.get(expired_room, self.a)
+        expired_member = next(
+            m for m in expired_before["members"] if m["membership_id"] == expiring["membership_id"])
+        self.assertEqual((expired_member["lifecycle"], expired_member["reason"]), ("Expired", "InvitationExpired"))
+        swept_before = self.invite(self.get(swept_room, self.a), self.carol, ttl_seconds=60)["conversation"]
+
+        live_room = self.create(capacity=2)
+        live = self.invite(live_room, self.bob, ttl_seconds=60)
+        live_before = live["conversation"]
+        self.rejected("QueueFull", "Conversation.Invite", dict(
+            self.version(live_before), principal_id=self.carol["principal_id"], ttl_seconds=60), self.a)
+
+        active_room = self.join(self.create(capacity=2), self.bob)
+        active_before = self.get(active_room, self.a)
+
+        n.call("Principal.Revoke", target(n.get(self.bob["principal_id"])["reference"]))
+
+        expired_after = self.get(expired_room, self.a)
+        self.assertEqual(expired_after["resource_version"], expired_before["resource_version"])
+        self.assertEqual(expired_after["membership_revision"], expired_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in expired_after["members"]], [self.alice["principal_id"]])
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(expired_after), membership_id=expiring["membership_id"]), self.a)
+        self.invite(expired_before, self.carol, ttl_seconds=60)
+
+        swept_after = self.get(swept_room, self.a)
+        self.assertEqual(swept_after, swept_before)
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(swept_after), membership_id=swept_expiring["membership_id"]), self.a)
+
+        live_after = self.get(live_room, self.a)
+        self.assertNotEqual(live_after["resource_version"], live_before["resource_version"])
+        self.assertNotEqual(live_after["membership_revision"], live_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in live_after["members"]], [self.alice["principal_id"]])
+        self.invite(live_after, self.carol, ttl_seconds=60)
+
+        active_after = self.get(active_room, self.a)
+        self.assertNotEqual(active_after["resource_version"], active_before["resource_version"])
+        self.assertNotEqual(active_after["membership_revision"], active_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in active_after["members"]], [self.alice["principal_id"]])
+        self.invite(active_after, self.carol, ttl_seconds=60)
 
     def test_owner_transfer_preserves_new_owners_history_boundary(self):
         n = self.node
@@ -337,9 +536,57 @@ class RoomTests(unittest.TestCase):
         self.join(self.get(room, self.a), self.bob)
         self.rejected("NotFound", "Message.List", dict(joined_query, cursor=prior), self.b)
 
+    def test_message_search_fences_literal_terms_threads_and_hidden_history(self):
+        n = self.node
+        room = self.create()
+        hidden = self.send(room, self.a, "磁盘故障 private before Bob joined")["message_id"]
+        room = self.join(room, self.bob)
+        root = self.send(room, self.a, "复核记录")["message_id"]
+        room_match = self.send(room, self.a, "磁盘故障 outside the thread")["message_id"]
+        prepared = self.prepare(room, self.a, "磁盘故障 确认", thread_id=root)
+        thread_match = n.call("Message.Send", prepared, self.a)["message_id"]
+        self.send(room, self.b, "standalone unrelated message")
+
+        def ids(page):
+            return [item["message"]["message_id"] for item in page["items"]]
+
+        term = "磁盘故障"
+        page = self.page(room, self.b, contains=term, limit=1)
+        cursor = page["cursor"]
+        self.assertTrue(page["has_more"])
+        self.assertEqual(ids(page), [room_match])
+        self.assertEqual(page["read_sequence"], "0")
+        self.assertEqual(ids(self.page(room, self.b, contains=term, thread_id=root)), [thread_match])
+        self.assertEqual(ids(self.page(room, self.b, contains="outside")), [room_match])
+        self.assertEqual(ids(self.page(room, self.b, contains="Outside")), [])
+        self.assertEqual(ids(self.page(room, self.b, contains="%")), [])
+        self.assertEqual(ids(self.page(room, self.a, contains=term)), [hidden, room_match, thread_match])
+        self.rejected("InvalidArgument", "Message.List", dict(id=room["id"], contains=""), self.b)
+        self.rejected("InvalidArgument", "Message.List", dict(id=room["id"], contains="故" * 86), self.b)
+        self.rejected("CursorExpired", "Message.AckRead", dict(id=room["id"], cursor=cursor), self.b)
+        self.rejected("CursorExpired", "Message.List", dict(id=room["id"], cursor=cursor, contains="other"), self.b)
+        self.rejected("CursorExpired", "Message.List",
+                      dict(id=room["id"], cursor=cursor, contains=term, thread_id=root), self.b)
+        self.rejected("CursorExpired", "Message.List", dict(id=room["id"], cursor=cursor, contains=term), self.a)
+
+        n.stop(signal.SIGKILL)
+        n.start()
+        later = self.send(room, self.a, "磁盘故障 after restart")["message_id"]
+        remaining = self.page(room, self.b, contains=term, cursor=cursor)
+        self.assertEqual(ids(remaining), [thread_match, later])
+        self.assertFalse(remaining["has_more"])
+
     @unittest.skipUnless(os.getenv("PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR"), "requires pinned format-151 binaries")
     def test_thread_migration_preserves_existing_messages_and_room_cursor(self):
+        def verify(node):
+            return json.loads(subprocess.check_output(
+                [*node.daemon, "verify", "--scratch-dir", str(node.base)], timeout=30))
+
         current = self.node.binaries
+        self.node.stop()
+        expected = verify(self.node)
+        self.assertGreaterEqual(expected["database_format"], 152)
+        self.assertEqual((expected["witness"], expected["migration_required"]), ("Confirmed", False))
         old_bin = Path(os.environ["PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR"])
         self.node = Node(old_bin)
         self.addCleanup(self.node.close)
@@ -355,8 +602,7 @@ class RoomTests(unittest.TestCase):
         n.stop(signal.SIGKILL)
 
         n.daemon[0] = str(current / "psiosd")
-        command = n.daemon + ["verify", "--scratch-dir", str(n.base)]
-        report = json.loads(subprocess.check_output(command, timeout=30))
+        report = verify(n)
         self.assertEqual((report["database_format"], report["migration_required"]), (151, True))
         n.start()
         self.assertEqual(n.call("Message.Send", pending, self.b), dict(receipt, deduplicated=True))
@@ -368,8 +614,9 @@ class RoomTests(unittest.TestCase):
         thread = self.page(room, self.b, thread_id=first)
         self.assertEqual([row["message"]["message_id"] for row in thread["items"]], [first, newest])
         n.stop()
-        updated = json.loads(subprocess.check_output(command, timeout=30))
-        self.assertEqual((updated["database_format"], updated["migration_required"]), (152, False))
+        updated = verify(n)
+        self.assertEqual((updated["database_format"], updated["migration_required"]),
+                         (expected["database_format"], False))
         self.assertEqual(updated["node_id"], report["node_id"])
         self.assertEqual(updated["witness"], "Confirmed")
 

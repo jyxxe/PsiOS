@@ -10,6 +10,15 @@ pub const MAX_VOLUME_FILE_READ_CHUNK_BYTES: usize = 96 * 1024;
 pub const MAX_VOLUME_FILE_READ_BYTES: usize = 4 * MAX_VOLUME_FILE_READ_CHUNK_BYTES;
 const MAX_CHUNK_RECORD_BYTES: usize = MAX_VOLUME_FILE_READ_CHUNK_BYTES.div_ceil(3) * 4 + 16 * 1024;
 
+/// Test whether a string fits the lossless small-file editing profile.
+pub fn valid_volume_edit_text(text: &str) -> bool {
+    text.len() <= crate::MAX_VOLUME_FILE_CHUNK
+        && !text.starts_with('\u{feff}')
+        && text
+            .chars()
+            .all(|value| !value.is_control() || matches!(value, '\t' | '\n'))
+}
+
 #[derive(Deserialize)]
 struct Chunk {
     path: String,
@@ -34,6 +43,19 @@ impl Client {
         delegation: &str,
         max_bytes: usize,
     ) -> ApiResult<Vec<u8>> {
+        self.volume_file_bytes_checked(volume, version, path, delegation, max_bytes, || Ok(()))
+    }
+
+    /// Check the consumer before issuing chunk Tasks and retrieving their results.
+    pub fn volume_file_bytes_checked(
+        &self,
+        volume: &str,
+        version: &str,
+        path: &str,
+        delegation: &str,
+        max_bytes: usize,
+        active: impl Fn() -> ApiResult<()>,
+    ) -> ApiResult<Vec<u8>> {
         let query = VolumeFileChunkQuery {
             path: path.to_owned(),
             offset: 0,
@@ -41,14 +63,29 @@ impl Client {
             volume_version: Some(version.to_owned()),
             file_revision: None,
         };
-        if !(1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) || !query.within_limits() {
-            return Err(
-                ApiError::new("InvalidArgument", "invalid bounded volume file read").into(),
-            );
+        if !(1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "max_bytes must be 1..={MAX_VOLUME_FILE_READ_BYTES} bytes, got {max_bytes}"
+                ),
+            )
+            .into());
+        }
+        if !query.within_limits() {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "volume file chunk query exceeds its limits (limit must be \
+                     1..={MAX_VOLUME_FILE_READ_CHUNK_BYTES} bytes)"
+                ),
+            )
+            .into());
         }
         let transfer = id("volume-read");
         let deadline = Instant::now() + Duration::from_secs(45);
         let check = || -> ApiResult<()> {
+            active()?;
             if Instant::now() >= deadline {
                 Err(ApiError::new("DeadlineExceeded", "volume file read timed out").into())
             } else {
@@ -63,13 +100,16 @@ impl Client {
         loop {
             check()?;
             let offset = bytes.len();
-            let receipt = self.submit(
-                "volume.read_chunk",
-                json!({"target":{"id":volume,"expected_resource_version":version},
-                    "path":path,"offset":offset,"limit":limit,"expected_file_revision":revision}),
-                &format!("{transfer}-{offset}"),
-                delegation,
+            let prepared = self.call(
+                "Task.Prepare",
+                json!({"tool":"volume.read_chunk","key":format!("{transfer}-{offset}"),
+                "delegation_id":delegation,"input":{
+                    "target":{"id":volume,"expected_resource_version":version},
+                    "path":path,"offset":offset,"limit":limit,"expected_file_revision":revision,
+                }}),
             )?;
+            check()?;
+            let receipt = self.submit_prepared_while(prepared, || check().is_ok())?;
             let task_id = receipt["task_id"].as_str().ok_or_else(invalid)?;
             let task = self.wait(task_id, deadline.saturating_duration_since(Instant::now()))?;
             if task["lifecycle"] != "Succeeded" {

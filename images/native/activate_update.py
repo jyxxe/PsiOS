@@ -15,9 +15,9 @@ import subprocess
 import sys
 import uuid
 
-from activation_guest import artifact_digest, boot_candidate, bound_artifacts, open_file
-from activation_storage import BUILD_RECEIPT, BootStorage
-from create import MIB, boot_media, read_receipt
+from activation_guest import artifact_digest, boot_candidate, bound_artifacts, open_directory, open_file
+from activation_storage import BUILD_RECEIPT, F_OFD_SETLK, BootStorage
+from create import MIB, Layout, boot_media, read_receipt, verified_home_expansion_target
 from install import (
     JOURNAL, JOURNAL_LIMIT, checked_digest, digest, encode, lock_directory, require, save_operation,
     timestamp, valid_instant,
@@ -76,7 +76,7 @@ def stopped_source(path, expected, size, previous_identity=None):
         # Linux amd64 struct flock with whence=SEEK_SET, start=0 and len=0
         # locks the entire file, including any future extension.
         try:
-            fcntl.fcntl(fd, fcntl.F_OFD_SETLK, struct.pack("@hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
+            fcntl.fcntl(fd, F_OFD_SETLK, struct.pack("@hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
         except OSError as error:
             raise ValueError("source disk is busy or the local filesystem refused its exclusive lock") from error
         require_unchanged(path, source, observed, expected, "original disk")
@@ -91,7 +91,7 @@ def digest_json(path, expected):
     return value
 
 
-def stage_contract(bundle, stage_sha256):
+def stage_contract(bundle, stage_sha256, source_size):
     stage = digest_json(bundle / "staged-update.json", stage_sha256)
     require(stage.get("format") == 1 and stage.get("status") == "Staged"
             and stage.get("rollback_mode") == "ManualRecoveryOnly",
@@ -105,6 +105,22 @@ def stage_contract(bundle, stage_sha256):
         receipt = digest_json(receipt_path, receipt_sha256)
         parsed, layout, _ = read_receipt(receipt_path)
         upgrade = receipt["upgrade"]
+        expanded_home = verified_home_expansion_target(upgrade, layout)
+        requested_home = inputs.get("expand_home_mib")
+        require((expanded_home is None and "expand_home_mib" not in inputs)
+                or (type(requested_home) is int and requested_home == expanded_home),
+                "staged home expansion does not match the candidate geometry")
+        require(type(source_size) is int, "original disk size is invalid")
+        source_layout = layout
+        if expanded_home is not None:
+            previous_home = upgrade["home_expansion"]["previous_mib"]
+            source_layout = Layout(layout.state_mib, previous_home).for_source(source_size)
+            require(source_layout.with_expanded_home(expanded_home) == layout,
+                    "original disk size does not match the staged home expansion")
+        require(source_size == source_layout.disk_bytes, "original disk size differs from the staged update")
+        require("size_bytes" not in source or (type(source["size_bytes"]) is int
+                and source["size_bytes"] == source_size),
+                "original disk size differs from the staged source receipt")
         source_authority = upgrade["verified_authority"]
         require(receipt == parsed
                 and receipt["initial_image_sha256"] == candidate["image_sha256"]
@@ -162,6 +178,32 @@ def stage_contract(bundle, stage_sha256):
         raise ValueError("staged update lineage is incomplete") from error
 
 
+def verify_stage(args):
+    bundle = args.stage_dir.absolute()
+    expected = checked_digest(args.stage_receipt_sha256)
+    names = ("staged-update.json", BUILD_RECEIPT, "candidate.raw")
+    with open_directory(bundle) as directory, ExitStack() as custody:
+        directory_identity = identity(os.fstat(directory))
+        stage_fd, _ = custody.enter_context(open_file(directory, names[0], writable=False))
+        receipt_fd, _ = custody.enter_context(open_file(directory, names[1], writable=False))
+        candidate_fd, size = custody.enter_context(open_file(directory, names[2], writable=False))
+        descriptors = (stage_fd, receipt_fd, candidate_fd)
+        original = bound_artifacts(directory, names, descriptors)
+        held_bundle = Path(f"/proc/{os.getpid()}/fd/{directory}")
+        stage = digest_json(held_bundle / names[0], expected)
+        source = stage.get("source")
+        require(isinstance(source, dict), "staged update source is invalid")
+        accepted = stage_contract(held_bundle, expected, source.get("size_bytes"))
+        require(size == accepted["size_bytes"], "staged candidate size differs from its build receipt")
+        require(artifact_digest(candidate_fd, size) == accepted["candidate_sha256"],
+                "staged candidate image SHA-256 mismatch")
+        require(bound_artifacts(directory, names, descriptors) == original
+                and identity(os.fstat(directory)) == directory_identity
+                and identity(bundle.stat(follow_symlinks=False)) == directory_identity,
+                "staged bundle changed during verification")
+    return {"format": 1, "status": "VerifiedStage", "rollback_mode": "ManualRecoveryOnly", **accepted}
+
+
 def read_operation(directory, name=JOURNAL):
     path = Path(f"/proc/{os.getpid()}/fd/{directory}") / name
     with boot_media.regular_file(path) as stream:
@@ -178,6 +220,9 @@ def read_operation(directory, name=JOURNAL):
             and isinstance(entry.get("plan"), dict) and entry.get("plan_digest") == digest(entry["plan"])
             and entry["plan"].get("action") == "ManagedNativeFirstBoot",
             "managed activation journal is invalid")
+    source = entry["plan"].get("source_identity")
+    require(isinstance(source, list) and len(source) == 5 and all(type(value) is int for value in source),
+            "managed activation journal has invalid original disk evidence")
     if entry["status"] != "BootPending":
         require(valid_instant(entry.get("boot_issued_at")), "activation lacks its boot witness")
     if entry["status"] == "BootVerified":
@@ -225,8 +270,9 @@ def prepare(directory, args):
             "cannot prepare a plan after a boot has been issued")
     bundle = args.stage_dir.absolute()
     original = args.source_disk.absolute()
-    accepted = stage_contract(bundle, checked_digest(args.stage_receipt_sha256))
-    with stopped_source(original, accepted["source_sha256"], accepted["size_bytes"]) as frozen:
+    source_size = original.stat(follow_symlinks=False).st_size
+    accepted = stage_contract(bundle, checked_digest(args.stage_receipt_sha256), source_size)
+    with stopped_source(original, accepted["source_sha256"], source_size) as frozen:
         facts = {**accepted, "action": "ManagedNativeFirstBoot", "stage_dir": str(bundle),
                  "source_disk": str(original), "source_identity": frozen}
         if existing is not None:
@@ -321,13 +367,14 @@ def activate(directory, work, args):
     original, bundle = Path(plan["source_disk"]), Path(plan["stage_dir"])
     disk, code, variables = (work / name for name in (DISK, CODE, VARS))
     size = plan["size_bytes"]
-    accepted = stage_contract(bundle, plan["stage_receipt_sha256"])
+    source_size = plan["source_identity"][2]
+    accepted = stage_contract(bundle, plan["stage_receipt_sha256"], source_size)
     require(all(plan.get(key) == value for key, value in accepted.items()), "staged update differs from plan")
     require(file_sha256(bundle / "candidate.raw", size) == plan["candidate_sha256"],
             "managed boot inputs changed after planning")
     secret = secret_at(args.root_console_password_file)
 
-    with stopped_source(original, plan["source_sha256"], size, plan["source_identity"]) as frozen:
+    with stopped_source(original, plan["source_sha256"], source_size, plan["source_identity"]) as frozen:
         return activate_frozen(directory, work, entry, original, frozen, (disk, code, variables), secret)
 
 
@@ -377,12 +424,18 @@ def main():
     run.add_argument("--plan-digest", required=True)
     run.add_argument("--root-console-password-file", type=Path, required=True)
     read = commands.add_parser("inspect")
+    verify = commands.add_parser("verify-stage", help="read-only verification of a staged bundle and candidate image")
+    verify.add_argument("--stage-dir", type=Path, required=True)
+    verify.add_argument("--stage-receipt-sha256", required=True)
     for command in (plan, run, read):
         command.add_argument("--state-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         require(os.geteuid() != 0 and sys.platform == "linux" and platform.machine() == "x86_64",
                 "managed boot verification requires an unprivileged local Linux amd64 operator")
+        if args.command == "verify-stage":
+            print(json.dumps(verify_stage(args)))
+            return 0
         with lock_directory(args.state_dir, owner=os.geteuid()) as directory:
             work = Path(f"/proc/{os.getpid()}/fd/{directory}")
             if args.command == "plan":

@@ -13,14 +13,14 @@ use zeroize::Zeroizing;
 pub fn read_frame(r: &mut impl Read) -> ApiResult<Vec<u8>> {
     let mut header = [0; 4];
     r.read_exact(&mut header)
-        .map_err(|_| invalid("incomplete frame header"))?;
+        .map_err(|e| invalid(format!("incomplete frame header: {e}")))?;
     let len = u32::from_be_bytes(header) as usize;
     if len == 0 || len > MAX_FRAME {
         return Err(invalid("frame outside size limit"));
     }
     let mut body = vec![0; len];
     r.read_exact(&mut body)
-        .map_err(|_| invalid("incomplete frame"))?;
+        .map_err(|e| invalid(format!("incomplete frame: {e}")))?;
     Ok(body)
 }
 pub fn write_frame(w: &mut impl Write, body: &[u8]) -> ApiResult<()> {
@@ -394,26 +394,42 @@ impl Client {
         let mut stream = self
             .connect()
             .map_err(|_| ApiError::new("DependencyUnavailable", "cannot connect to psiosd"))?;
-        let peer = rustix::net::sockopt::socket_peercred(&stream)
-            .map_err(|_| invalid("socket peer unavailable"))?;
+        let peer = rustix::net::sockopt::socket_peercred(&stream).map_err(|e| {
+            invalid(format!(
+                "socket peer credentials unavailable for {:?}: {e}",
+                self.socket
+            ))
+        })?;
         if peer.uid.as_raw() != self.service_uid {
-            return Err(
-                ApiError::new("AuthenticationRequired", "system authority UID mismatch").into(),
-            );
+            return Err(ApiError::new(
+                "AuthenticationRequired",
+                format!(
+                    "system authority UID mismatch at {:?}: expected {}, got {}",
+                    self.socket,
+                    self.service_uid,
+                    peer.uid.as_raw()
+                ),
+            )
+            .into());
         }
         let timeout = Some(Duration::from_secs(15));
         stream
             .set_read_timeout(timeout)
             .and_then(|_| stream.set_write_timeout(timeout))
-            .map_err(|_| invalid("socket timeout"))?;
+            .map_err(|e| {
+                invalid(format!(
+                    "socket timeout configuration failed for {:?}: {e}",
+                    self.socket
+                ))
+            })?;
         let mut serialized = Zeroizing::new(Vec::new());
         serde_json::to_writer(&mut *serialized, &req).map_err(|_| invalid("request encoding"))?;
         write_frame(&mut stream, &serialized)?;
         drop(serialized);
-        let bytes = read_frame(&mut stream).map_err(|_| {
+        let bytes = read_frame(&mut stream).map_err(|e| {
             ApiError::new(
                 "DependencyUnavailable",
-                "complete authority response unavailable",
+                format!("incomplete authority response from {:?}: {e}", self.socket),
             )
         })?;
         Self::response(&req, &bytes)
@@ -457,10 +473,23 @@ impl Client {
             io::{AsyncReadExt, AsyncWriteExt},
             net::UnixStream,
         };
-        let unavailable = || {
+        let socket = &self.socket;
+        let connect_failed = |e: std::io::Error| {
             ApiError::new(
                 "DependencyUnavailable",
-                "complete authority response unavailable",
+                format!("cannot connect to psiosd at {socket:?}: {e}"),
+            )
+        };
+        let write_failed = |e: std::io::Error| {
+            ApiError::new(
+                "DependencyUnavailable",
+                format!("cannot send request to psiosd at {socket:?}: {e}"),
+            )
+        };
+        let response_failed = |reason: String| {
+            ApiError::new(
+                "DependencyUnavailable",
+                format!("incomplete authority response from {socket:?}: {reason}"),
             )
         };
         let request = self.request(method, params);
@@ -469,25 +498,33 @@ impl Client {
             return Err(invalid("frame outside size limit"));
         }
         tokio::time::timeout(timeout, async {
-            let mut stream = UnixStream::connect(&self.socket)
-                .await
-                .map_err(|_| unavailable())?;
-            let peer = stream
-                .peer_cred()
-                .map_err(|_| invalid("socket peer unavailable"))?;
+            let mut stream = UnixStream::connect(socket).await.map_err(connect_failed)?;
+            let peer = stream.peer_cred().map_err(|e| {
+                invalid(format!(
+                    "socket peer credentials unavailable for {socket:?}: {e}"
+                ))
+            })?;
             if peer.uid() != self.service_uid {
                 return Err(ApiError::new(
                     "AuthenticationRequired",
-                    "system authority UID mismatch",
+                    format!(
+                        "system authority UID mismatch at {socket:?}: expected {}, got {}",
+                        self.service_uid,
+                        peer.uid()
+                    ),
                 )
                 .into());
             }
             stream
                 .write_u32(bytes.len() as u32)
                 .await
-                .map_err(|_| unavailable())?;
-            stream.write_all(&bytes).await.map_err(|_| unavailable())?;
-            let len = stream.read_u32().await.map_err(|_| unavailable())? as usize;
+                .map_err(write_failed)?;
+            stream.write_all(&bytes).await.map_err(write_failed)?;
+            let len = stream
+                .read_u32()
+                .await
+                .map_err(|e| response_failed(format!("response header read failed: {e}")))?
+                as usize;
             if len == 0 || len > MAX_FRAME {
                 return Err(invalid("frame outside size limit"));
             }
@@ -495,11 +532,16 @@ impl Client {
             stream
                 .read_exact(&mut response)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|e| response_failed(format!("response body read failed: {e}")))?;
             Self::response(&request, &response)
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| {
+            ApiError::new(
+                "DependencyUnavailable",
+                format!("psiosd at {socket:?} did not respond within {timeout:?}"),
+            )
+        })?
     }
     /// Read a fixed application release history page. Reuse the next cursor for continuation.
     pub fn application_releases(

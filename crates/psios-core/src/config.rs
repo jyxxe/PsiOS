@@ -486,21 +486,59 @@ impl Config {
         )?;
         let (principal, node) = self.artifact_upload_receipt_limits();
         require(
-            (1..=artifact::ingress::OWNER_REQUESTS).contains(&principal)
-                && (principal..=artifact::ingress::TOTAL_REQUESTS).contains(&node),
+            (1..=artifact::ingress::OWNER_REQUESTS).contains(&principal),
             "InvalidArgument",
-            "invalid artifact upload history limits",
+            &format!(
+                "artifact upload history per-principal limit must be between 1 and {} (got {principal})",
+                artifact::ingress::OWNER_REQUESTS
+            ),
         )?;
         require(
-            (1..=16).contains(&self.workers)
-                && (1..=MAX_QUEUE_LIMIT).contains(&self.queue_limit)
-                && self
-                    .principal_queue_limit
-                    .is_none_or(|limit| (1..=self.queue_limit).contains(&limit))
-                && self.recovery_queue_limit <= 16
-                && (5..=5000).contains(&self.tick_ms),
+            (principal..=artifact::ingress::TOTAL_REQUESTS).contains(&node),
             "InvalidArgument",
-            "invalid scheduler limits",
+            &format!(
+                "artifact upload history node limit must be between the per-principal limit {principal} and {} (got {node})",
+                artifact::ingress::TOTAL_REQUESTS
+            ),
+        )?;
+        require(
+            (1..=16).contains(&self.workers),
+            "InvalidArgument",
+            &format!("workers must be between 1 and 16 (got {})", self.workers),
+        )?;
+        require(
+            (1..=MAX_QUEUE_LIMIT).contains(&self.queue_limit),
+            "InvalidArgument",
+            &format!(
+                "queue limit must be between 1 and {MAX_QUEUE_LIMIT} (got {})",
+                self.queue_limit
+            ),
+        )?;
+        if let Some(limit) = self.principal_queue_limit {
+            require(
+                (1..=self.queue_limit).contains(&limit),
+                "InvalidArgument",
+                &format!(
+                    "principal queue limit must be between 1 and the queue limit {} (got {limit})",
+                    self.queue_limit
+                ),
+            )?;
+        }
+        require(
+            self.recovery_queue_limit <= 16,
+            "InvalidArgument",
+            &format!(
+                "recovery queue limit must be at most 16 (got {})",
+                self.recovery_queue_limit
+            ),
+        )?;
+        require(
+            (5..=5000).contains(&self.tick_ms),
+            "InvalidArgument",
+            &format!(
+                "scheduler tick must be between 5 and 5000 milliseconds (got {})",
+                self.tick_ms
+            ),
         )
     }
 }

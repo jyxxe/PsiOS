@@ -135,14 +135,20 @@ class ArtifactUploadCapacityTests(unittest.TestCase):
 
     def test_invalid_history_limits_fail_configuration_check(self):
         self.n.stop()
-        for per_principal, node in [(0, 1), (3, 2), (4097, 65536), (1, 65537)]:
+        cases = [
+            (0, 1, "artifact upload history per-principal limit must be between 1 and 4096 (got 0)"),
+            (3, 2, "artifact upload history node limit must be between the per-principal limit 3 and 65536 (got 2)"),
+            (4097, 65536, "artifact upload history per-principal limit must be between 1 and 4096 (got 4097)"),
+            (1, 65537, "artifact upload history node limit must be between the per-principal limit 1 and 65536 (got 65537)"),
+        ]
+        for per_principal, node, message in cases:
             with self.subTest(per_principal=per_principal, node=node):
                 self.n.config.write_text(json.dumps({**self.settings, "artifact_upload_history": {
                     "per_principal": per_principal, "node": node,
                 }}))
                 checked = subprocess.run(self.n.daemon + ["check"], capture_output=True, text=True, timeout=15)
                 self.assertNotEqual(checked.returncode, 0)
-                self.assertIn("invalid artifact upload history limits", checked.stderr)
+                self.assertIn(message, checked.stderr)
 
     def test_archive_profile_rejects_a_capture_that_cannot_fit_its_limits(self):
         self.n.stop()

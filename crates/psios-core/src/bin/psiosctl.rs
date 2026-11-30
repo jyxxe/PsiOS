@@ -930,7 +930,22 @@ fn model_worker(
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let o = Opts::parse();
+    let o = match Opts::try_parse() {
+        Ok(o) => o,
+        // Help and version text is a result written to stdout; a failed write must not be
+        // reported as success like clap's default `exit(0)` would.
+        Err(e)
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            e.print()
+                .map_err(|err| format!("cannot write result to stdout: {err}"))?;
+            return Ok(());
+        }
+        Err(e) => e.exit(),
+    };
     match &o.cmd {
         Cmd::Validate { contract, file } => {
             psios_api::contract(contract, &input(file)?)?;

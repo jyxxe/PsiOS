@@ -913,10 +913,11 @@ def parse_receipt(raw):
     if receipt_version == USB_RECEIPT_FORMAT:
         if prior.get("usb_profile") != USB_INVENTORY or prior.get("network_profile") == DHCP_SLAAC:
             raise ValueError("invalid USB profile in previous build receipt")
-    elif "usb_profile" in prior and (
-            receipt_version not in (DHCP_SLAAC_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT)
-            or prior["usb_profile"] != USB_INVENTORY):
-        raise ValueError("invalid USB profile in previous build receipt")
+    elif "usb_profile" in prior:
+        if receipt_version not in (DHCP_SLAAC_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT):
+            raise ValueError("USB profile requires build receipt format 12, 13 or 14")
+        if prior["usb_profile"] != USB_INVENTORY:
+            raise ValueError("invalid USB profile in previous build receipt")
     previous_format = (base_receipt_format(prior) if receipt_version in (USB_RECEIPT_FORMAT, LOCAL_VT_RECEIPT_FORMAT)
                        else receipt_version)
     for name, pattern in (("source_commit", r"[0-9a-f]{40}"), ("efi_application_sha256", r"[0-9a-f]{64}")):

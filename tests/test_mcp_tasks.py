@@ -488,6 +488,38 @@ class McpTaskTests(McpTaskFixture, unittest.TestCase):
         self.assertEqual(len(self.tasks()), 1)
         self.assertEqual(n.call("Task.Get", {"id": original["resource_id"]})["lifecycle"], "Succeeded")
 
+    def test_elapsed_handle_expiry_reports_idempotency_key_expired_before_cleanup(self):
+        n = self.node
+        grant = self.grant([self.profile])
+        invocation = key()
+        client = self.task_wire(grant, ttl=1)
+        accepted = self.begin(client, invocation)
+        handle = accepted["taskId"]
+        [original] = self.tasks()
+        n.wait(original["resource_id"])
+        time.sleep(1.2)
+        with closing(sqlite3.connect(n.state / "state.db")) as database:
+            present = database.execute(
+                "SELECT count(*) FROM mcp_task_handles WHERE handle=?", (handle,)).fetchone()
+        self.assertEqual(present, (1,))
+        self.assertEqual(self.task_call(client, "tasks/get", {"taskId": handle})["error"]["code"], -32602)
+        rejected = self.begin(client, invocation)
+        self.assertEqual(rejected["structuredContent"], {"code": "IdempotencyKeyExpired"})
+        with self.assertRaises(Failure) as rpc_rejected:
+            n.call("McpTask.Start", {
+                "endpoint": "diagnostics",
+                "delegation_id": grant["delegation_ref"]["resource_id"],
+                "invocation_key": invocation,
+                "binding": {"tool": "system.status"},
+                "ttl_seconds": 60,
+            }, self.agent["token"])
+        self.assertEqual(rpc_rejected.exception.code, "IdempotencyKeyExpired")
+        self.assertEqual(len(self.tasks()), 1)
+        n.call("Grant.Revoke", target(grant["grant_ref"]))
+        revoked = self.begin(client, invocation)
+        self.assertEqual(revoked["structuredContent"], {"code": "PermissionDenied"})
+        self.assertEqual(len(self.tasks()), 1)
+
     def test_bound_tool_result_stays_with_its_original_volume_revision(self):
         n = self.node
         token = self.agent["token"]

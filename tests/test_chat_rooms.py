@@ -211,7 +211,11 @@ class RoomTests(unittest.TestCase):
         rooms = [self.invite(self.create(), self.bob, ttl_seconds=1) for _ in range(4)]
         rooms = sorted((invitation["conversation"] for invitation in rooms), key=lambda room: room["id"])
         first, expiring, last = rooms[:3]
-        after(self.get(expiring, self.b)["members"][0]["invitation_valid_until"])
+        # Random room IDs do not preserve creation order; wait for every
+        # invitation before renewing the two visible pagination entries.
+        after(max(member["invitation_valid_until"] for room in rooms
+                  for member in room["members"]
+                  if member["principal_id"] == self.bob["principal_id"]))
         first = self.invite(first, self.bob)["conversation"]
         last = self.invite(last, self.bob)["conversation"]
 

@@ -10,7 +10,9 @@ use std::{
 };
 
 const RAW: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/contracts.rs"));
-// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling.
+// The design schema expresses decimal syntax; the authority also enforces the u64 ceiling
+// across every schema-typed UInt64 / PositiveUInt64 field (covering all 30 counter names in
+// docs/v1/tools/validate_package.py without scanning arbitrary user payloads such as extra_data).
 fn counter_formats(schema: &mut Value) {
     match schema {
         Value::Object(o) => {
@@ -28,6 +30,39 @@ fn counter_formats(schema: &mut Value) {
         _ => {}
     }
 }
+/// Iterative DFS over the base dependency graph (`depends_on` edges only).
+/// Activation, parallel-child and join-predecessor references are deliberately
+/// excluded, matching `docs/v1/tools/validate_package.py::semantic_errors`.
+fn acyclic<'a>(graph: &HashMap<&'a str, Vec<&'a str>>) -> bool {
+    let mut done: HashSet<&'a str> = HashSet::new();
+    for start in graph.keys().copied() {
+        if done.contains(start) {
+            continue;
+        }
+        let mut path: Vec<(&'a str, usize)> = vec![(start, 0)];
+        let mut on_path: HashSet<&'a str> = HashSet::from([start]);
+        while let Some((node, index)) = path.last_mut() {
+            let deps: &[&'a str] = graph.get(*node).map(Vec::as_slice).unwrap_or(&[]);
+            if *index == deps.len() {
+                done.insert(*node);
+                on_path.remove(*node);
+                path.pop();
+                continue;
+            }
+            let dep = deps[*index];
+            *index += 1;
+            if done.contains(dep) {
+                continue;
+            }
+            if !on_path.insert(dep) {
+                return false;
+            }
+            path.push((dep, 0));
+        }
+    }
+    true
+}
+
 static CONTRACTS: LazyLock<HashMap<&str, JSONSchema>> = LazyLock::new(|| {
     let mut docs: Vec<_> = RAW
         .iter()
@@ -114,6 +149,42 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             }
         }
     }
+    if name == "dataset-record" {
+        if let Some(vector) = value.pointer("/record/vector").and_then(Value::as_array) {
+            let dims = value
+                .pointer("/metadata/embedding_profile/dimensions")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u64>().ok());
+            if dims != Some(vector.len() as u64) {
+                return Err(invalid("vector dimension differs from profile"));
+            }
+            if value.pointer("/metadata/embedding_profile/source_content_version")
+                != value.pointer("/metadata/content_version")
+            {
+                return Err(invalid("vector is stale for current content"));
+            }
+        }
+        if value
+            .pointer("/record/score")
+            .is_some_and(|score| !score.is_null())
+            && value.pointer("/metadata/score_source_content_version")
+                != value.pointer("/metadata/content_version")
+        {
+            return Err(invalid("score is stale for current content"));
+        }
+    }
+    if name == "application-manifest"
+        && let Some(claims) = value["compatibility_claims"].as_array()
+    {
+        let mut seen = HashSet::new();
+        if claims
+            .iter()
+            .filter_map(|c| c["capability"].as_str())
+            .any(|c| !seen.insert(c))
+        {
+            return Err(invalid("duplicate compatibility capability evidence"));
+        }
+    }
     if name == "execution-permit" {
         let time = |f: &str| {
             chrono::DateTime::parse_from_rfc3339(value[f].as_str().unwrap())
@@ -121,6 +192,89 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
         };
         if time("not_after")? <= time("issued_at")? {
             return Err(invalid("empty execution permit validity interval"));
+        }
+    }
+    if name == "dispatch-intent" {
+        let submit = &value["submit_request"];
+        let origin = &submit["origin_ref"];
+        if origin["origin_type"] != "WorkflowRun" {
+            return Err(invalid("dispatch intent requires a WorkflowRun origin"));
+        }
+        for (field, expected) in [
+            ("workflow_run_id", "origin_id"),
+            ("step_key", "step_key"),
+            ("attempt_generation", "attempt_generation"),
+        ] {
+            if value[field] != origin[expected] {
+                return Err(invalid(format!("dispatch origin differs at {expected}")));
+            }
+        }
+        if let Some(accepted) = value.get("accepted") {
+            for field in ["origin_ref", "idempotency_key", "request_digest"] {
+                if submit[field] != accepted[field] {
+                    return Err(invalid(format!("dispatch acceptance differs at {field}")));
+                }
+            }
+        }
+        if submit["request_digest"] != digest("task-submit", "request_digest", submit)? {
+            return Err(invalid("nested task submit digest mismatch"));
+        }
+    }
+    if name == "workflow-definition" {
+        let nodes = value["nodes"]
+            .as_array()
+            .expect("schema-validated workflow nodes");
+        let mut known = HashSet::new();
+        for node in nodes {
+            let id = node["step_id"]
+                .as_str()
+                .expect("schema-validated workflow step ID");
+            if !known.insert(id) {
+                return Err(invalid("duplicate workflow step ID"));
+            }
+        }
+        fn references<'a>(node: &'a Value, field: &str) -> Vec<&'a str> {
+            node[field]
+                .as_array()
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default()
+        }
+        let mut graph: HashMap<&str, Vec<&str>> = HashMap::new();
+        for node in nodes {
+            let id = node["step_id"]
+                .as_str()
+                .expect("schema-validated workflow step ID");
+            let base = references(node, "depends_on");
+            let mut refs = base.clone();
+            match node["kind"].as_str().unwrap_or_default() {
+                "Parallel" => refs.extend(references(node, "children")),
+                "Join" => refs.extend(references(node, "predecessors")),
+                "Condition" => {
+                    refs.extend(references(node, "default_activate"));
+                    if let Some(branches) = node["branches"].as_array() {
+                        for branch in branches {
+                            refs.extend(references(branch, "activate"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if refs.iter().any(|step| !known.contains(step)) {
+                return Err(invalid("dangling workflow step reference"));
+            }
+            if node["kind"] == "Join"
+                && node["strategy"] == "AnySuccess"
+                && node["loser_policy"] != "ReconcileBeforeRelease"
+            {
+                return Err(invalid("AnySuccess requires loser reconciliation policy"));
+            }
+            // Only base dependencies form the cycle graph; the other
+            // references above are validated for dangling targets but do not
+            // make an edge in the Python validator's graph.
+            graph.insert(id, base);
+        }
+        if !acyclic(&graph) {
+            return Err(invalid("cyclic base dependency graph"));
         }
     }
     Ok(())

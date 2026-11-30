@@ -81,6 +81,8 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 `kill -TERM "$daemon_pid"` 请求关闭。再次使用同一目录启动会恢复队列、保留原任务身份和已接受回执。系统服务的打包、首次初始化及升级见[宿主安装指南](host-package.md)。打包单元使用 `/usr/bin/psiosd`。使用过手工单元的主机，迁移前须检查本机单元覆盖和旧二进制路径。服务单元与配置示例使用 `psios` 用户、`/run/psios/api.sock`、`/var/lib/psios` 和独立的 `/var/lib/psios.witness`。[systemd 单元](../contrib/systemd/psiosd.service) · [配置示例](../contrib/systemd/core.json)
 
+`psiosd` 与 `psiosctl` 的命名输入必须是常规文件：`--config`、`--token-file` 以及各类 JSON 与文档输入都以非阻塞方式打开，FIFO、设备节点或目录会被立即拒绝，不会等待写入方（提示如 `JSON input must be a regular file`）。令牌文件还须是常规文件、权限位不对组或其他用户开放、且不超过 128 字节，否则报 `expected a private credential file`。
+
 ## 本机 PsiOS Shell
 
 启动 Core 后，在终端执行 `ctl shell`（沿用上面的 `ctl` 函数）。也可使用同一个 `psiosctl` 的 `--config` 或 `--socket`、`--token-file` 和 `--service-uid`。在同一台机器的浏览器打开终端第一行给出的地址，输入第二行的一次性配对码。
@@ -89,13 +91,21 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 顶部“应用”打开启动器。可按当前应用名或英文标识筛选，按 Enter 打开第一项，按 Esc 返回原焦点。最近打开的四个应用优先排列。已打开或已最小化的应用从原窗口恢复，并按当前 Core 授权读取内容。会话结束时清除搜索和最近使用记录。
 
+顶部“工作区”可创建和切换命名工作区，查看所有已经打开或最小化的窗口，把窗口移动到指定工作区，或删除空工作区。一次配对最多容纳八个工作区。通过 Dock、启动器或窗口列表打开已有应用时会前往该窗口所在的工作区。切换保留各工作区的贴靠、最大化和焦点状态，清除隐藏窗口的数据，并按当前 Core 授权重读重新显示的窗口。此布局随配对会话结束清除。[实际浏览器验收](../tests/test_shell.py)
+
 以 `ctl shell --resolver-delegation "$DELEGATION_ID"` 启动，可在“节点管理”中按需读取当前 DNS 解析器。此委托为配对主体在本机 Node 上授予 `node.resolver`、`task.submit` 和 `task.read`。窗口展示地址、IPv6 接口作用域、观测时间和启动 ID。Shell 用 Core 任务的固定制品核对结果，返回浏览器前复查委托。最小化、遮挡和断开会话都会清除观测内容。
 
 宽屏下可在标题栏选择“贴靠左侧”或“贴靠右侧”，其余窗口排列在下方。再次选中同一贴靠按钮可解除贴靠。两扇已贴靠窗口可以交换位置。最小化、最大化还原及切换屏幕宽度会保留本次会话的贴靠位置。可用键盘操作按钮，焦点顺序跟随显示顺序。
 
+宽屏下可拖动标题栏的“移动窗口”按钮或右下角的“调整窗口大小”按钮。聚焦到这些按钮后可用方向键移动或缩放，按住 Shift 可增大步幅，按 Home 恢复自动布局。最小化、贴靠、最大化和切换工作区后仍可还原本次会话的位置和大小。窄屏恢复上下排列，关闭窗口或结束配对会清除自定义布局。
+
 Shell 可以查看节点状态、调度开关、执行队列和权威存储余量，以及分页浏览当前主体可见的任务和最新状态。状态盘与见证盘分别显示字节和 inode 的可用量及预留值。低于阈值、已配置 inode 预留但文件系统无法计数，以及只读挂载均有相应提示。节点面板要求 `node.inventory`。列表要求 `resource.read` 和 `task.read`，详情按 `task.read` 及任务归属检查。任务列表使用 Core 签发的快照游标。返回首页或快照过期后重新刷新会读取新快照。Core 暂停服务后可在同一会话刷新。 任务详情可按固定引用预览不超过 64 KiB 的结果制品。Shell 在展示前向 Core 核对任务归属和制品权限，再校验完整 SHA-256。选择“下载”可保存不超过 8 MiB 的原始字节。Shell 逐块读取，核对完整摘要并复核任务引用后才发送附件。浏览器复核接收到的字节，文件名包含同一 SHA-256。超过界面上限时可将固定引用交给 `psiosctl artifact` 并显式指定字节上限。
 
-“应用管理”分页显示当前主体获准查看的本机应用名称和状态。选中应用后，使用独立的 `application.releases` 授权读取其固定版本快照。版本列表显示选用、暂存、未选用和退役状态。刷新可取得新快照。窗口被最小化或遮挡后，再次打开会按当前授权取得列表和详情。应用安装、启动、切换或退役继续沿用 Core 的 Task 与审批流程。
+“应用管理”分页显示当前主体获准查看的本机应用名称和状态。选中应用后，使用独立的 `application.releases` 授权读取其固定版本快照。版本列表显示选用、暂存、未选用和退役状态。刷新可取得新快照。窗口被最小化或遮挡后，再次打开会按当前授权取得列表和详情。
+
+以 `ctl shell --application-actions-delegation "$DELEGATION_ID"` 启动时，可以为所见应用修订提交启动或停止申请。所选委托须覆盖相应应用的 `application.start` 或 `application.stop`，以及 `task.submit`。启动申请进入 Core 审批，停止申请按已有委托与策略调度。任务中心用当前主体的 `task.read` 权限查看原申请。回执丢失时，在同一详情视图重试会使用原请求键。应用安装、版本切换和退役继续使用现有 Core 入口。
+
+以 `ctl shell --pci-delegation "$delegation_id"` 启动，可在“节点管理”分页查看 PCI 设备地址、厂商和设备编号、类别、当前驱动及上级设备。委托须明确限定当前节点，并允许 `node.pci`、`task.submit` 和 `task.read`。每页执行一个 Core Task，返回前再次核对原委托。设备或驱动绑定发生变化时，从首页重新读取。最小化与退出时清除显示内容。[本机 PCI 观察](core-runtime.md#pci-设备与驱动观测) · [Shell 进程与浏览器验收](../tests/test_shell.py)
 
 以 `ctl shell --files-volume "$volume_id" --files-delegation "$delegation_id"` 启动可打开“文件”窗口。当前主体需要对所选卷拥有资源读取权限，委托须允许 `volume.files`、`task.submit` 和 `task.read`。窗口提供目录导航、分页及普通文件大小。每次读取都使用 Core Task，翻页同时核对卷修订和目录修订。目录变动后从第一页重新读取。最小化和会话结束时清除已显示的内容，恢复时按当前委托重新读取。[卷读取规则](core-runtime.md) · [Shell 进程与浏览器验收](../tests/test_shell.py)
 
@@ -106,6 +116,8 @@ Shell 可以查看节点状态、调度开关、执行队列和权威存储余�
 以 `ctl shell --cancel-pending-tasks` 启动时，可以在详情中取消排队或等待审批的任务。Shell 先用当前主体读取任务，随后带同一修订调用 `Task.Cancel`。Core 在同一事务内核对修订、归属和 `task.submit` 权限。如果任务已经开始，刷新可查看新的状态。请求中断时也可刷新核实结果。
 
 Agent Chat 使用当前配对主体的 `chat.read` 权限查看私聊及多人房间。会话目录和消息有独立分页。消息按成员可见范围和提交顺序展示，包括发送主体和权威接收时间。最小化、遮挡或关闭会清除显示的会话名称和正文，恢复时按当前成员关系重新读取。接受邀请和已读确认可通过当前 Core 接口完成。[本机会话协议](core-runtime.md#本机会话)
+
+在有权查看的根消息或线程回复上选择“打开线程”，可以单独读取该线程。选择“返回会话”可回到原来的会话页。启用 Shell 发送时，线程内的发送框将消息提交到当前线程，重试沿用带线程身份的原请求。读取线程沿用成员历史范围。[会话与线程验收](../tests/test_shell.py)
 
 Agent Runtime 使用 `resource.read` 和 `task.read` 分页读取当前主体可见的运行会话。由 Core 快照游标固定分页范围，每页读取当前会话状态。详情用 `task.read` 和会话归属检查显示状态、轮次、模型、Skill、最近任务以及模型用量汇总。用量包括已签发调用次数、预扣和结算时长、结局未确认的保留时长，以及提供者报告的 Token 数。详情与用量需要对应同一会话修订。遇到会话变化可刷新后重读。默认通过此窗口读取状态和用量。
 

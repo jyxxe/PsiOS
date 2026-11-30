@@ -292,10 +292,14 @@ impl Adapter {
             return Err(failed("OutcomeUnknown"));
         }
         if task["lifecycle"] != "Succeeded" || task["outcome_knowledge"] != "Known" {
-            let code = task["conditions"][0]["type"]
+            let condition = &task["conditions"][0];
+            let code = condition["type"]
                 .as_str()
                 .unwrap_or_else(|| task["lifecycle"].as_str().unwrap_or("ResultUnavailable"));
-            return Err(failed(code));
+            let detail = condition["message"]
+                .as_str()
+                .filter(|detail| !detail.is_empty());
+            return Err(tool_error_detail(code, Some(task_id), detail));
         }
         let Some([reference]) = task["result"]["artifact_refs"]
             .as_array()
@@ -684,12 +688,22 @@ fn tool_result(task_id: &str, result: Value) -> Result<Value, Value> {
 }
 
 fn tool_error(code: &str, task: Option<&str>) -> Value {
+    tool_error_detail(code, task, None)
+}
+
+/// Keep the machine-readable code stable while naming the Task condition the authority already
+/// reported: a bare code leaves the client unable to distinguish missing paths from I/O damage.
+fn tool_error_detail(code: &str, task: Option<&str>, detail: Option<&str>) -> Value {
     let mut content = json!({"code":code});
     if let Some(task) = task {
         content["task_id"] = json!(task);
     }
+    let text = match detail {
+        Some(detail) => format!("PsiOS tool did not complete: {code}: {detail}"),
+        None => format!("PsiOS tool did not complete: {code}"),
+    };
     json!({"isError":true,"structuredContent":content,
-        "content":[{"type":"text","text":format!("PsiOS tool did not complete: {code}")}]})
+        "content":[{"type":"text","text":text}]})
 }
 
 fn rpc_error(id: Option<&Value>, code: i32, message: &str) -> Value {

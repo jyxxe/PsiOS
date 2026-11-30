@@ -71,19 +71,47 @@ pub fn validate(s: &Install) -> Result<()> {
         "invalid OCI argv",
     )?;
     require(
-        (10..=4000).contains(&s.cpu_millicores)
-            && (16 * 1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&s.memory_max_bytes)
-            && (4..=256).contains(&s.pids_max)
-            && (4096..=MAX_EPHEMERAL_BYTES).contains(&s.ephemeral_max_bytes)
-            && s.run_max_bytes.is_none_or(|run| {
-                let page = rustix::param::page_size() as u64;
-                (4096..=MAX_EPHEMERAL_BYTES).contains(&run)
-                    && run.is_multiple_of(page)
-                    && run + s.ephemeral_max_bytes.next_multiple_of(page) <= MAX_EPHEMERAL_BYTES
-            }),
+        (10..=4000).contains(&s.cpu_millicores),
         "InvalidArgument",
-        "resource limits outside local profile",
+        &format!(
+            "OCI cpu millicores {} must be between 10 and 4000",
+            s.cpu_millicores
+        ),
     )?;
+    require(
+        (16 * 1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&s.memory_max_bytes),
+        "InvalidArgument",
+        &format!(
+            "OCI memory limit {} bytes must be between 16777216 and 2147483648 bytes",
+            s.memory_max_bytes
+        ),
+    )?;
+    require(
+        (4..=256).contains(&s.pids_max),
+        "InvalidArgument",
+        &format!("OCI pid limit {} must be between 4 and 256", s.pids_max),
+    )?;
+    require(
+        (4096..=MAX_EPHEMERAL_BYTES).contains(&s.ephemeral_max_bytes),
+        "InvalidArgument",
+        &format!(
+            "OCI ephemeral storage limit {} bytes must be between 4096 and 67108864 bytes",
+            s.ephemeral_max_bytes
+        ),
+    )?;
+    if let Some(run) = s.run_max_bytes {
+        let page = rustix::param::page_size() as u64;
+        require(
+            (4096..=MAX_EPHEMERAL_BYTES).contains(&run)
+                && run.is_multiple_of(page)
+                && run + s.ephemeral_max_bytes.next_multiple_of(page) <= MAX_EPHEMERAL_BYTES,
+            "InvalidArgument",
+            &format!(
+                "OCI /run tmpfs limit {} bytes must be page-aligned, between 4096 and 67108864 bytes, and fit with ephemeral storage",
+                run
+            ),
+        )?;
+    }
     if let Some(probe) = &s.health_check {
         probe.validate()?;
     }

@@ -20,7 +20,12 @@ struct Verification {
     max_bytes: Option<usize>,
 }
 
-pub(crate) fn verify_bytes(db: &Db<'_>, artifact: &Doc, remaining: &mut usize) -> Result<()> {
+pub(crate) fn verify_bytes(
+    db: &Db<'_>,
+    artifact: &Doc,
+    remaining: &mut usize,
+    limit: usize,
+) -> Result<()> {
     let manifest = Manifest::read(artifact)?;
     let bytes = manifest
         .as_ref()
@@ -28,7 +33,10 @@ pub(crate) fn verify_bytes(db: &Db<'_>, artifact: &Doc, remaining: &mut usize) -
     *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
         err(
             "QuotaExceeded",
-            "task results exceed verification byte limit",
+            format!(
+                "task results need {} bytes, over the {limit}-byte verification limit",
+                (limit - *remaining).saturating_add(bytes)
+            ),
         )
     })?;
     if let Some(manifest) = manifest {
@@ -47,6 +55,7 @@ pub fn verify(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
         "InvalidArgument",
         "result verification limit must be between 1 and 67108864 bytes",
     )?;
+    let limit = remaining;
     let task = db.of(&request.id, "Task")?;
     task.cas(&request.expected_resource_version)?;
     let refs = task.body["result"]["artifact_refs"]
@@ -86,7 +95,7 @@ pub fn verify(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
             "artifact does not belong to the producing task and run",
         )?;
         retention::require_content(db.c, &artifact)?;
-        match verify_bytes(db, &artifact, &mut remaining) {
+        match verify_bytes(db, &artifact, &mut remaining, limit) {
             Ok(()) => {}
             Err(error) if error.0.code == "RecoveryRequired" => {
                 availability = "Unavailable";

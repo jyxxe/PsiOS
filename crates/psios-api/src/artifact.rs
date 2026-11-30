@@ -172,9 +172,13 @@ impl Client {
         let end = input.seek(SeekFrom::End(0)).map_err(source_error)?;
         let size = end.saturating_sub(origin);
         if size == 0 || size > max {
-            return Err(
-                ApiError::new("QuotaExceeded", "artifact size outside ingress profile").into(),
-            );
+            return Err(ApiError::new(
+                "QuotaExceeded",
+                format!(
+                    "artifact source is {size} bytes, outside the 1..={max}-byte ingress profile"
+                ),
+            )
+            .into());
         }
         input.seek(SeekFrom::Start(origin)).map_err(source_error)?;
         let mut buffer = vec![0; chunk as usize];

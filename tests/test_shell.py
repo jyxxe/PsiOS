@@ -236,6 +236,30 @@ class ShellTests(unittest.TestCase):
         self.node.call("Grant.Revoke", target(grant["grant_ref"]))
         self.error(shell, 403, "PermissionDenied", endpoint, data=first, token=token)
 
+    def test_volume_read_task_failures_name_the_path_and_the_local_io_cause(self):
+        root, _, binding = self.file_volume(preview=True)
+        (root / "present.txt").write_text("hello")
+        volume = self.node.get(binding[0])["reference"]
+        shell = self.shell(files=binding, files_preview=True)
+        token = shell.pair()["token"]
+
+        def failure(endpoint, data, path, cause):
+            status, headers, body = shell.http(endpoint, data, token)
+            self.assertEqual((status, headers["Cache-Control"]), (503, "no-store"))
+            self.assertEqual(body["error"]["code"], "StorageUnavailable")
+            message = body["error"]["message"]
+            self.assertIn(f'"{path}"', message)
+            self.assertIn(cause, message)
+            self.assertNotEqual(message, "volume read did not complete")
+
+        failure("/api/volume-preview",
+                {"key": key(), "path": "missing.txt", "volume_version": volume["version"]},
+                "missing.txt", "local I/O: entity not found")
+        failure("/api/volume-directory", {"key": key(), "query": {"path": "present.txt"}},
+                "present.txt", "local I/O: not a directory")
+        failure("/api/volume-directory", {"key": key(), "query": {"path": "missing"}},
+                "missing", "local I/O: entity not found")
+
     def test_file_download_is_opt_in_and_verifies_binary_content_and_scope(self):
         root, grant, binding = self.file_volume(preview=True)
         contents = bytes(range(256)) * 512

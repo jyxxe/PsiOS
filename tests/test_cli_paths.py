@@ -3,12 +3,33 @@ import json
 import os
 from pathlib import Path
 import resource
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
 from support import Node
+
+
+def recv_exactly(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def consume_request(listener):
+    conn, _ = listener.accept()
+    with conn:
+        header = recv_exactly(conn, 4)
+        if header:
+            recv_exactly(conn, struct.unpack(">I", header)[0])
 
 
 class CliPaths(unittest.TestCase):
@@ -46,6 +67,42 @@ class CliPaths(unittest.TestCase):
                     os.close(write)
                 self.assert_stdout_failure_contract(result)
 
+    def test_error_reporting_survives_an_unwritable_stderr(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            commands = (
+                [binaries / "psiosctl", "validate", "bogus", str(base / "absent.json")],
+                [binaries / "psiosd", "--state", str(base / "state"), "check"],
+            )
+            for command in commands:
+                with self.subTest(binary=command[0].name, sink="/dev/full"):
+                    with open("/dev/full", "wb") as sink:
+                        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                                stderr=sink, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                with self.subTest(binary=command[0].name, sink="closed pipe"):
+                    read, write = os.pipe()
+                    os.close(read)
+                    try:
+                        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                                stderr=write, timeout=2)
+                    finally:
+                        os.close(write)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+
+    def test_successful_command_is_unaffected_by_an_unwritable_stderr(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp, open("/dev/full", "wb") as sink:
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "error",
+                 self.error_contract_document(Path(temp))],
+                stdout=subprocess.PIPE, stderr=sink, timeout=2)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout, b"valid\n")
+
     def test_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:
@@ -55,6 +112,83 @@ class CliPaths(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, b"valid\n")
             self.assertEqual(result.stderr, b"")
+
+    def test_psiosd_stdout_write_failure_reports_one_line_error_without_a_panic(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with self.subTest(sink="/dev/full", command="init"):
+                command = [binaries / "psiosd", "--state", base / "full", "init"]
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(command, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=10)
+                self.assert_stdout_failure_contract(result)
+            with self.subTest(sink="closed pipe", command="init"):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", base / "pipe", "init"],
+                        stdout=write, stderr=subprocess.PIPE, timeout=10)
+                finally:
+                    os.close(write)
+                self.assert_stdout_failure_contract(result)
+            state = base / "json"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            with self.subTest(sink="/dev/full", command="verify"):
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(
+                        [binaries / "psiosd", "--state", state, "verify", "--scratch-dir", base],
+                        stdout=sink, stderr=subprocess.PIPE, timeout=20)
+                self.assert_stdout_failure_contract(result)
+
+    def test_psiosd_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "state"
+            initialized = subprocess.run(
+                [binaries / "psiosd", "--state", state, "init"],
+                capture_output=True, timeout=10)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr)
+            self.assertTrue(initialized.stdout.startswith(b"Initialized "), initialized.stdout)
+            self.assertTrue(initialized.stdout.endswith(b"\n"), initialized.stdout)
+            self.assertEqual(initialized.stderr, b"")
+            checked = subprocess.run(
+                [binaries / "psiosd", "--state", state, "check"],
+                capture_output=True, timeout=10)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(checked.stdout, b"State version and witness verified\n")
+            self.assertEqual(checked.stderr, b"")
+
+    def test_psiosd_state_directory_failures_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            with self.subTest(case="state parent missing"):
+                state = base / "missing" / "nova-state"
+                result = subprocess.run(
+                    [binaries / "psiosd", "--state", state, "init"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                self.assertIn(os.fsencode(state), result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+            with self.subTest(case="witness directory is not private"):
+                state = base / "witness"
+                witness = base / "witness.witness"
+                state.mkdir(mode=0o700)
+                witness.mkdir(mode=0o755)
+                os.chmod(witness, 0o755)
+                result = subprocess.run(
+                    [binaries / "psiosd", "--state", state, "init"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                self.assertIn(os.fsencode(witness), result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
 
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
@@ -305,3 +439,88 @@ class CliPaths(unittest.TestCase):
                 finally:
                     process.terminate()
                     self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_interrupted_authority_response_names_socket_and_cause(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = self.private_token(base)
+            endpoint = base / "daemon.sock"
+            with self.listening(endpoint) as listener:
+                worker = threading.Thread(target=consume_request, args=(listener,))
+                worker.start()
+                result = self.call(binaries, endpoint, token)
+                worker.join(timeout=5)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(b"incomplete authority response from", result.stderr)
+            self.assertIn(str(endpoint).encode(), result.stderr)
+            self.assertIn(b"incomplete frame header", result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
+
+    def test_uid_mismatch_names_expected_actual_and_socket(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = self.private_token(base)
+            endpoint = base / "daemon.sock"
+            expected = os.geteuid() ^ 1
+            accepted = []
+            with self.listening(endpoint) as listener:
+                worker = threading.Thread(
+                    target=lambda: accepted.append(listener.accept()[0]))
+                worker.start()
+                result = self.call(binaries, endpoint, token, "--service-uid", str(expected))
+                worker.join(timeout=5)
+            for conn in accepted:
+                conn.close()
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(b"system authority UID mismatch at", result.stderr)
+            self.assertIn(str(endpoint).encode(), result.stderr)
+            self.assertIn(f"expected {expected}".encode(), result.stderr)
+            self.assertIn(f"got {os.geteuid()}".encode(), result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
+
+    def private_token(self, base):
+        token = base / "token"
+        token.write_text("token\n")
+        os.chmod(token, 0o600)
+        return token
+
+    def listening(self, endpoint):
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(endpoint))
+        listener.listen(1)
+        return listener
+
+    def call(self, binaries, endpoint, token, *extra):
+        return subprocess.run([
+            binaries / "psiosctl", "--socket", endpoint, "--token-file", token,
+            *extra, "list",
+        ], capture_output=True, timeout=10)
+
+    def test_over_long_socket_path_names_the_path_and_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            while len(str(state / "api.sock")) < 109:
+                state = state / "segment"
+                state.mkdir(mode=0o700)
+            socket = str(state / "api.sock")
+            initialized = subprocess.run(
+                [binaries / "psiosd", "--state", state, "init"], capture_output=True)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr.decode())
+            served = subprocess.run(
+                [binaries / "psiosd", "--state", state, "serve"],
+                capture_output=True, timeout=10)
+            self.assertEqual(served.returncode, 1, served)
+            self.assertEqual(served.stdout, b"")
+            self.assertEqual(len(served.stderr.splitlines()), 1, served.stderr)
+            self.assertIn(b"socket path", served.stderr)
+            self.assertIn(socket.encode(), served.stderr)
+            self.assertIn(f"is {len(socket)} bytes".encode(), served.stderr)
+            self.assertIn(b"108 bytes", served.stderr)
+            self.assertNotIn(b"panicked", served.stderr)

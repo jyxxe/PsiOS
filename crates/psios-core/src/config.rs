@@ -446,21 +446,53 @@ impl Config {
         require(
             (1..=storage::oci_archive::MAX_BYTES).contains(&self.oci_capture_max_bytes),
             "InvalidArgument",
-            "OCI capture maximum must be between 1 byte and 128 MiB",
+            &format!(
+                "OCI capture maximum {} bytes must be between 1 and {} bytes",
+                self.oci_capture_max_bytes,
+                storage::oci_archive::MAX_BYTES
+            ),
         )?;
         require(
-            (self.oci_capture_max_bytes..=storage::oci_archive::MAX_STAGING_BYTES)
-                .contains(&self.oci_capture_staging_max_bytes),
+            self.oci_capture_staging_max_bytes >= self.oci_capture_max_bytes,
             "InvalidArgument",
-            "OCI staging capacity must cover one maximum capture and stay within 512 MiB",
+            &format!(
+                "OCI staging capacity {} bytes must cover one maximum capture of {} bytes",
+                self.oci_capture_staging_max_bytes, self.oci_capture_max_bytes
+            ),
         )?;
         require(
-            self.oci_capture_max_bytes <= self.oci_archive_storage.principal_bytes
-                && (self.oci_archive_storage.principal_bytes
-                    ..=storage::oci_archive::MAX_RETAINED_BYTES)
-                    .contains(&self.oci_archive_storage.node_bytes),
+            self.oci_capture_staging_max_bytes <= storage::oci_archive::MAX_STAGING_BYTES,
             "InvalidArgument",
-            "OCI retained capacity must cover one maximum capture, fit the principal within the node, and stay within 2 GiB",
+            &format!(
+                "OCI staging capacity {} bytes is over the {}-byte limit",
+                self.oci_capture_staging_max_bytes,
+                storage::oci_archive::MAX_STAGING_BYTES
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.principal_bytes >= self.oci_capture_max_bytes,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: principal {} bytes must cover one maximum capture of {} bytes",
+                self.oci_archive_storage.principal_bytes, self.oci_capture_max_bytes
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.node_bytes >= self.oci_archive_storage.principal_bytes,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: node {} bytes must cover the principal capacity of {} bytes",
+                self.oci_archive_storage.node_bytes, self.oci_archive_storage.principal_bytes
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.node_bytes <= storage::oci_archive::MAX_RETAINED_BYTES,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: node {} bytes is over the {}-byte limit",
+                self.oci_archive_storage.node_bytes,
+                storage::oci_archive::MAX_RETAINED_BYTES
+            ),
         )?;
         require(
             (1..=MAX_BACKUP_BYTES).contains(&self.backup_max_bytes),
@@ -486,40 +518,86 @@ impl Config {
         )?;
         let (principal, node) = self.artifact_upload_receipt_limits();
         require(
-            (1..=artifact::ingress::OWNER_REQUESTS).contains(&principal)
-                && (principal..=artifact::ingress::TOTAL_REQUESTS).contains(&node),
+            (1..=artifact::ingress::OWNER_REQUESTS).contains(&principal),
             "InvalidArgument",
-            "invalid artifact upload history limits",
+            &format!(
+                "artifact upload history per-principal limit must be between 1 and {} (got {principal})",
+                artifact::ingress::OWNER_REQUESTS
+            ),
         )?;
         require(
-            (1..=16).contains(&self.workers)
-                && (1..=MAX_QUEUE_LIMIT).contains(&self.queue_limit)
-                && self
-                    .principal_queue_limit
-                    .is_none_or(|limit| (1..=self.queue_limit).contains(&limit))
-                && self.recovery_queue_limit <= 16
-                && (5..=5000).contains(&self.tick_ms),
+            (principal..=artifact::ingress::TOTAL_REQUESTS).contains(&node),
             "InvalidArgument",
-            "invalid scheduler limits",
+            &format!(
+                "artifact upload history node limit must be between the per-principal limit {principal} and {} (got {node})",
+                artifact::ingress::TOTAL_REQUESTS
+            ),
+        )?;
+        require(
+            (1..=16).contains(&self.workers),
+            "InvalidArgument",
+            &format!("workers must be between 1 and 16 (got {})", self.workers),
+        )?;
+        require(
+            (1..=MAX_QUEUE_LIMIT).contains(&self.queue_limit),
+            "InvalidArgument",
+            &format!(
+                "queue limit must be between 1 and {MAX_QUEUE_LIMIT} (got {})",
+                self.queue_limit
+            ),
+        )?;
+        if let Some(limit) = self.principal_queue_limit {
+            require(
+                (1..=self.queue_limit).contains(&limit),
+                "InvalidArgument",
+                &format!(
+                    "principal queue limit must be between 1 and the queue limit {} (got {limit})",
+                    self.queue_limit
+                ),
+            )?;
+        }
+        require(
+            self.recovery_queue_limit <= 16,
+            "InvalidArgument",
+            &format!(
+                "recovery queue limit must be at most 16 (got {})",
+                self.recovery_queue_limit
+            ),
+        )?;
+        require(
+            (5..=5000).contains(&self.tick_ms),
+            "InvalidArgument",
+            &format!(
+                "scheduler tick must be between 5 and 5000 milliseconds (got {})",
+                self.tick_ms
+            ),
         )
     }
 }
 pub(crate) fn private_dir(p: &Path, create: bool) -> Result<()> {
+    // Name the directory in every failure: state and witness dirs share this helper, and the
+    // generic `local I/O: <kind>` conversion drops the path that tells an operator which one broke.
+    let prepare = |e: std::io::Error| {
+        err(
+            "StorageUnavailable",
+            format!("cannot prepare private directory {p:?}: {e}"),
+        )
+    };
     if create {
         match fs::DirBuilder::new().mode(0o700).create(p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(prepare(e)),
         }
     }
-    let m = fs::symlink_metadata(p)?;
+    let m = fs::symlink_metadata(p).map_err(prepare)?;
     require(
         m.is_dir()
             && m.uid() == rustix::process::geteuid().as_raw()
             && m.mode() & 0o077 == 0
-            && fs::canonicalize(p)? == p,
+            && fs::canonicalize(p).map_err(prepare)? == p,
         "PermissionDenied",
-        "state path must be a private, owned, real directory",
+        &format!("{p:?} must be a private, owned, real directory"),
     )
 }
 pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
@@ -527,10 +605,29 @@ pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(p)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    File::open(p.parent().unwrap())?.sync_all()?;
+        .open(p)
+        .map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot create file {p:?}: {e}"),
+            )
+        })?;
+    f.write_all(bytes).map_err(|e| {
+        err(
+            "StorageUnavailable",
+            format!("cannot write file {p:?}: {e}"),
+        )
+    })?;
+    f.sync_all()
+        .map_err(|e| err("StorageUnavailable", format!("cannot sync file {p:?}: {e}")))?;
+    File::open(p.parent().unwrap())
+        .and_then(|d| d.sync_all())
+        .map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot sync directory of {p:?}: {e}"),
+            )
+        })?;
     Ok(())
 }
 pub(crate) fn replace(p: &Path, bytes: &[u8]) -> Result<()> {

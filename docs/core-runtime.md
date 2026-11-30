@@ -500,6 +500,8 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 `Grant.Issue` 可选填 `task_concurrency`，取值 1 至 16。根授权和所有子委托共享并发上限。已领取、已派发和结果未知的 Task 占用名额。等待审批或等待派发的 Task 仍按原规则预留执行次数，其他根预算可继续派发。任务结算或解除领取后腾出名额。对结果未知的操作完成对账后，排队任务可继续执行。`Budget.Get` 给出最大、已占用、未知及剩余名额。原有预算在格式 40 升级后沿用原派发规则。[失去效果回执和跨授权派发](../tests/test_task_concurrency.py) · [格式 39 升级](../tests/task_concurrency_upgrade.py)
 
+`Grant.Issue` 的 `units` 取 1 至 1000000，`ttl_seconds` 取 1 至 2592000 秒（30 天）。
+
 `Secret.Rotate` 接受秘密 ID、预期修订和新值。新密文使用新随机 nonce，并将秘密身份及密钥版本纳入认证数据。轮换前接受且尚未派发的旧计划会失效。旧库中的密文可以继续使用并原地轮换。撤销的秘密不能通过轮换重新激活。
 
 新签发的 Grant 和 Delegation 同时保存绝对 UTC 截止时间与基于 Linux `CLOCK_BOOTTIME` 的时限。Core 在同一内核启动和时间命名空间内同时检查这两个条件，包括服务重启后的权限检查、队列结算和效果准入。墙钟回拨后，已经用完的经过时间仍然计入时限。变更时间命名空间时需要重新取得适用的委托。切换到另一内核启动时使用原 UTC 截止时间。格式 25 保留旧签发记录的原期限，新时限随新签发写入权威。[原生盘回拨验收](../tests/native_grant_deadline.py) · [时间命名空间验收](../tests/grant_time_namespace.py) · [格式 24 升级](../tests/grant_deadline_upgrade.py)
@@ -532,7 +534,7 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 ### 队列饱和时的结果对账
 
-`queue_limit` 计入仍占用资源的未知操作。普通准入占满时，`recovery_queue_limit` 为既有未知操作的核验任务预留位置，默认 2，可设为 0 至 16。`Node.Get.admission` 返回两类占用和上限。预留准入一次只接受同一未知 Operation 的一项核验任务，并固定原 Operation 修订。可用的核验包括备份、恢复卷、OCI 启停与重启以及受管 systemd 服务。核验沿用原有工具授权、根预算和调度状态。带输出依赖的任务使用普通准入。
+`queue_limit` 取 1 至 4096，并计入仍占用资源的未知操作。普通准入占满时，`recovery_queue_limit` 为既有未知操作的核验任务预留位置，默认 2，可设为 0 至 16。`Node.Get.admission` 返回两类占用和上限。预留准入一次只接受同一未知 Operation 的一项核验任务，并固定原 Operation 修订。可用的核验包括备份、恢复卷、OCI 启停与重启以及受管 systemd 服务。核验沿用原有工具授权、根预算和调度状态。带输出依赖的任务使用普通准入。
 
 核验任务结算或取消时释放预留。重启保留尚未结算的准入。如果目标已对账，待派发的核验任务会在领取前结束。最终对账继续使用 `Operation.Reconcile` 和核验证据。[满队列与恢复验收](../tests/test_recovery_admission.py)
 
@@ -855,7 +857,7 @@ Core 在真正派发时重查项目成员、授权和工作项修订。在同一
 
 ### 私聊
 
-通过 `Conversation.OpenDirect` 提交 `key`、`name`、`recipient_principal_id` 和邀请 `ttl_seconds`。发起者需要 `chat.invite` 与 `chat.read`，受邀主体可用 `Conversation.List` 查找邀请，再以 `Conversation.Respond` 提交会话 ID、`expected_resource_version` 和 `accept`。一份会话固定两位主体，同一主体对可创建不同名称的多个会话。
+通过 `Conversation.OpenDirect` 提交 `key`、`name`、`recipient_principal_id` 和邀请 `ttl_seconds`（取 1 至 86400 秒）。发起者需要 `chat.invite` 与 `chat.read`，受邀主体可用 `Conversation.List` 查找邀请，再以 `Conversation.Respond` 提交会话 ID、`expected_resource_version` 和 `accept`。一份会话固定两位主体，同一主体对可创建不同名称的多个会话。
 
 双方加入后，发送者用 `Message.OpenSendWindow` 获取本会话和主体的 `namespace`。`Message.Prepare` 接受 `conversation_id`、形如 `namespace:client-key` 的 `client_send_id`、`text`，以及可选的同会话 `reply_to_message_id`。将生成的请求原样提交 `Message.Send`，Core 按 v1 摘要校验，在一个权威事务内提交消息及发送回执。有效窗口内，同键同请求重发返回原消息 ID 和序号。同键内容改变会冲突。窗口绑定实际授权发送者读写和接收者读取的委托。无关授权变化保留原窗口。窗口到期、相关委托失效，或恢复涉及会话成员的本机所有者凭据后，旧命名空间会被拒绝。
 
@@ -865,7 +867,7 @@ Core 在真正派发时重查项目成员、授权和工作项修订。在同一
 
 ### 本机多人房间
 
-`Conversation.OpenRoom` 用 `key`、`name`、`capacity` 和 `ttl_seconds` 创建 `AdHocRoom`。容量含拥有者，范围为 2 至 16。拥有者提交 `Conversation.Invite`，参数为会话 ID、`expected_resource_version`、`principal_id` 和邀请 `ttl_seconds`。响应包含更新后的 `conversation` 和本次 `membership_id`。受邀者用 `Conversation.Respond` 条件提交会话 ID、成员 ID、当前会话修订与 `accept`。邀请需要主动接受。私聊的两位主体保持固定。
+`Conversation.OpenRoom` 用 `key`、`name`、`capacity` 和 `ttl_seconds` 创建 `AdHocRoom`。容量含拥有者，范围为 2 至 16，`ttl_seconds` 取 1 至 604800 秒。拥有者提交 `Conversation.Invite`，参数为会话 ID、`expected_resource_version`、`principal_id` 和邀请 `ttl_seconds`（取 1 至 86400 秒，与房间自身的 `ttl_seconds` 是两回事）。响应包含更新后的 `conversation` 和本次 `membership_id`。受邀者用 `Conversation.Respond` 条件提交会话 ID、成员 ID、当前会话修订与 `accept`。邀请需要主动接受。私聊的两位主体保持固定。
 
 拥有者可用 `Conversation.RemoveMember` 提交会话 ID、当前修订和成员 ID。其他活跃成员可用 `Conversation.Leave` 主动退出。移除、退出或主体撤销立即阻断后续读取和发送。拥有者撤销会归档其房间。到期或归档后停止写入，活跃成员仍可读取被授予的历史。再次邀请会签发新成员 ID。
 

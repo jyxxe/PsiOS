@@ -658,10 +658,15 @@ impl<'a> Capture<'a> {
                 }
             } else {
                 regular(&m)?;
+                let remaining = self.max_bytes - self.total;
                 require(
-                    m.len() <= self.max_bytes - self.total,
+                    m.len() <= remaining,
                     "QuotaExceeded",
-                    "backup exceeds its byte limit",
+                    &format!(
+                        "volume file {rel:?} is {} bytes, over the {remaining} bytes remaining of the {}-byte backup limit",
+                        m.len(),
+                        self.max_bytes
+                    ),
                 )?;
                 let copied = match &self.mode {
                     CaptureMode::Copy(out) => {
@@ -1166,7 +1171,10 @@ fn validate_members(m: &BackupManifest, max_bytes: u64) -> Result<u64> {
     require(
         declared <= max_bytes,
         "QuotaExceeded",
-        "backup exceeds its byte limit",
+        &format!(
+            "backup {} is {declared} bytes, over the {max_bytes}-byte limit",
+            m.backup_id
+        ),
     )?;
     require(
         file_sizes(m).try_fold(0u64, u64::checked_add) == Some(declared),

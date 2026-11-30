@@ -1,0 +1,122 @@
+"""Check prepared guest launch inputs without booting QEMU or downloading images."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+RUNNER = Path(__file__).resolve().parents[1] / "images" / "qemu" / "run.py"
+
+
+class QemuRunTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="psios-qemu-run-")
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.instance = self.work / "instance"
+        self.instance.mkdir()
+        self.seed = self.instance / "seed.iso"
+        self.seed.write_bytes(b"prepared NoCloud seed")
+        self.code = self.instance / "uefi-code.fd"
+        self.code.write_bytes(b"prepared OVMF code")
+        # Mutable guest files deliberately differ from their initial manifest hashes.
+        (self.instance / "system.qcow2").write_bytes(b"changed guest disk")
+        (self.instance / "uefi-vars.fd").write_bytes(b"changed firmware variables")
+        self.manifest = {
+            "architecture": "amd64", "firmware": "SeaBIOS",
+            "seed_sha256": hashlib.sha256(self.seed.read_bytes()).hexdigest(),
+            "disk_sha256": "0" * 64,
+            "ovmf": {"code_sha256": hashlib.sha256(self.code.read_bytes()).hexdigest(),
+                     "initial_vars_sha256": "0" * 64},
+        }
+        self.launched = self.instance / "launched.json"
+        self.bin = self.work / "bin"
+        self.bin.mkdir()
+        qemu = self.bin / "qemu-system-x86_64"
+        qemu.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
+                        "pathlib.Path('launched.json').write_text(json.dumps(sys.argv[1:]))\n")
+        qemu.chmod(0o755)
+        self.environment = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")}
+
+    def launch(self, firmware="SeaBIOS", *arguments):
+        self.manifest["firmware"] = firmware
+        (self.instance / "manifest.json").write_text(json.dumps(self.manifest))
+        self.launched.unlink(missing_ok=True)
+        return subprocess.run([sys.executable, str(RUNNER), str(self.instance), "--accel", "tcg", *arguments],
+                              cwd=self.work, env=self.environment, capture_output=True, text=True, timeout=5)
+
+    def assert_rejected(self, result, message):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.launched.exists(), "QEMU ran despite invalid prepared input")
+
+    def test_valid_seed_launches_both_firmwares_with_mutated_guest_state(self):
+        for firmware, attachment in (("SeaBIOS", "media=cdrom"), ("OVMF", "if=virtio")):
+            with self.subTest(firmware=firmware):
+                result = self.launch(firmware, "--ssh-port", "2345", "--serial-log", "serial.log")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                arguments = json.loads(self.launched.read_text())
+                self.assertIn(f"file=seed.iso,format=raw,{attachment},readonly=on", arguments)
+                self.assertIn("file:" + str(self.work / "serial.log"), arguments)
+                self.assertIn("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:2345-:22", arguments)
+
+    def test_replaced_or_truncated_seed_is_rejected_before_qemu_for_both_firmwares(self):
+        for firmware in ("SeaBIOS", "OVMF"):
+            for content in (b"replaced NoCloud seed", b""):
+                with self.subTest(firmware=firmware, content=content):
+                    self.seed.write_bytes(content)
+                    self.assert_rejected(self.launch(firmware), "NoCloud seed differs from the prepared instance")
+
+    def test_missing_or_unreadable_seed_is_rejected_without_a_traceback(self):
+        self.seed.unlink()
+        for firmware in ("SeaBIOS", "OVMF"):
+            with self.subTest(firmware=firmware, source="missing"):
+                self.assert_rejected(self.launch(firmware), "cannot read prepared NoCloud seed")
+        self.seed.write_bytes(b"prepared NoCloud seed")
+        self.seed.chmod(0)
+        try:
+            if os.geteuid() == 0:
+                self.skipTest("permission denial requires an unprivileged user")
+            for firmware in ("SeaBIOS", "OVMF"):
+                with self.subTest(firmware=firmware, source="unreadable"):
+                    self.assert_rejected(self.launch(firmware), "cannot read prepared NoCloud seed")
+        finally:
+            self.seed.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_missing_or_malformed_seed_digest_is_rejected(self):
+        for firmware in ("SeaBIOS", "OVMF"):
+            for expected in (None, 7, "", "A" * 64, "g" * 64, "a" * 63, "a" * 64 + "\n"):
+                with self.subTest(firmware=firmware, digest=expected):
+                    self.manifest["seed_sha256"] = expected
+                    self.assert_rejected(self.launch(firmware), "expected a lowercase SHA-256")
+            with self.subTest(firmware=firmware, digest="missing"):
+                del self.manifest["seed_sha256"]
+                self.assert_rejected(self.launch(firmware), "expected a lowercase SHA-256")
+
+    def test_fifo_and_directory_seed_are_rejected_without_blocking(self):
+        self.seed.unlink()
+        os.mkfifo(self.seed)
+        self.assert_rejected(self.launch(), "NoCloud seed must be a regular file")
+        self.seed.unlink()
+        self.seed.mkdir()
+        self.assert_rejected(self.launch(), "cannot read prepared NoCloud seed")
+
+    def test_symlink_seed_is_rejected_before_qemu(self):
+        original = self.instance / "original-seed.iso"
+        self.seed.rename(original)
+        self.seed.symlink_to(original.name)
+        self.assert_rejected(self.launch(), "cannot read prepared NoCloud seed")
+
+    def test_modified_ovmf_code_is_still_rejected(self):
+        self.code.write_bytes(b"modified OVMF code")
+        self.assert_rejected(self.launch("OVMF"), "OVMF code differs from the prepared instance")
+
+
+if __name__ == "__main__":
+    unittest.main()

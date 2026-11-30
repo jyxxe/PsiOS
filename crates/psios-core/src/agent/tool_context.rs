@@ -235,6 +235,7 @@ pub(super) fn prepare_retry(
     let origins = origins(db.c, session)?;
     let mut kept = Vec::new();
     let mut remaining = context_limit(model)?;
+    let limit = remaining;
     for entry in entries(session)? {
         require(
             entry.turn < turn && entry.task_ref.resource_id != failed.id,
@@ -249,7 +250,7 @@ pub(super) fn prepare_retry(
                 other => other?,
             }
             current_result(db.c, &task)?;
-            artifact::availability::verify_bytes(db, &artifact, &mut remaining)
+            artifact::availability::verify_bytes(db, &artifact, &mut remaining, limit)
                 .map_err(artifact::dependency_error)?;
         }
         kept.push(entry);

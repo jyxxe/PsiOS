@@ -11,6 +11,18 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+/// `println!` panics when stdout is a closed pipe or a full device, which turns an already
+/// produced result into exit 101 plus a panic dump. Every other byte this binary writes out
+/// goes through `write_all`, so stdout failures now share that one-line-error/exit-1 contract.
+macro_rules! emit {
+    ($($arg:tt)*) => {{
+        let mut out = std::io::stdout().lock();
+        out.write_fmt(format_args!($($arg)*))
+            .and_then(|()| out.write_all(b"\n"))
+            .map_err(|e| format!("cannot write result to stdout: {e}"))
+    }};
+}
+
 #[derive(Parser)]
 #[command(version, about = "PsiOS single-node system authority")]
 struct Opts {
@@ -229,7 +241,9 @@ fn read_bounded_document(
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{e}");
+        // A diagnostic that cannot be written must not turn a handled error into a panic
+        // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
+        let _ = writeln!(std::io::stderr(), "{e}");
         std::process::exit(1)
     }
 }
@@ -241,15 +255,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Init => {
             let cfg = cfg()?;
             Store::init(&cfg)?;
-            println!(
+            emit!(
                 "Initialized {}. Owner credential file {}",
                 cfg.state_dir.display(),
                 cfg.witness_dir.join("owner.token").display()
-            );
+            )?;
         }
         Cmd::RecoverOwner => {
             Store::open(cfg()?)?.recover_owner()?;
-            println!("Local owner credential rotated");
+            emit!("Local owner credential rotated")?;
         }
         Cmd::Verify {
             max_copy_mib,
@@ -264,14 +278,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Store::verify(&cfg, &scratch, max_bytes)?
             };
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::PlanStateCompaction(options) => {
             let cfg = cfg()?;
             let scratch = options.scratch_dir.unwrap_or_else(std::env::temp_dir);
             let max_bytes = u64::from(options.max_copy_mib) * 1024 * 1024;
             let plan = Store::plan_state_compaction(&cfg, &scratch, max_bytes)?;
-            println!("{}", serde_json::to_string_pretty(&plan)?);
+            emit!("{}", serde_json::to_string_pretty(&plan)?)?;
         }
         Cmd::CompactState { plan_file, options } => {
             let cfg = cfg()?;
@@ -279,7 +293,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let max_bytes = u64::from(options.max_copy_mib) * 1024 * 1024;
             let approved = read_document(&plan_file, "state compaction plan")?;
             let report = Store::compact_state(&cfg, &scratch, max_bytes, &approved)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::InspectRetainedInputs {
             references_file,
@@ -296,7 +310,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 u64::from(max_scan_mib) * 1024 * 1024,
                 &references,
             )?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::Checkpoint {
             output,
@@ -304,7 +318,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let report =
                 Store::checkpoint(&cfg()?, &output, u64::from(max_copy_mib) * 1024 * 1024)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::VerifyCheckpoint(input) => {
             let scratch = input.scratch_dir.unwrap_or_else(std::env::temp_dir);
@@ -314,7 +328,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &scratch,
                 u64::from(input.max_copy_mib) * 1024 * 1024,
             )?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::CheckpointArtifact {
             checkpoint,
@@ -345,7 +359,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 restore_to.as_deref(),
                 max_bytes,
             )?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::AttestBackupTransfer {
             reference_file,
@@ -364,7 +378,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &recipient_authority,
                 &signing_key_file,
             )?;
-            println!("{}", serde_json::to_string_pretty(&envelope)?);
+            emit!("{}", serde_json::to_string_pretty(&envelope)?)?;
         }
         Cmd::InspectBackupIntake {
             manifest_digest,
@@ -380,7 +394,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &manifest_digest,
                 max_bytes,
             )?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::ReconcileBackupIntake {
             recovery_file,
@@ -388,7 +402,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let approval = read_bounded_document(&recovery_file, "backup intake recovery", 4096)?;
             let report = Store::reconcile_backup_intake(cfg()?, &approval, max_bytes)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::ImportBackup {
             directory,
@@ -408,11 +422,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 _ => return Err(psios_core::err("InvalidArgument", "signed import requires the attestation, trusted public key and expected source authority").into()),
             };
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            emit!("{}", serde_json::to_string_pretty(&report)?)?;
         }
         Cmd::Check => {
             let _authority = Store::open(cfg()?)?;
-            println!("State version and witness verified");
+            emit!("State version and witness verified")?;
         }
         Cmd::Serve => {
             let cfg = cfg()?;

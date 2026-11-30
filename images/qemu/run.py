@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import stat
 
 
 def main():
@@ -21,6 +23,20 @@ def main():
     manifest = json.loads(Path("manifest.json").read_text())
     if manifest["architecture"] != "amd64":
         parser.error("expected an amd64 instance")
+    expected_seed = manifest.get("seed_sha256")
+    if not isinstance(expected_seed, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_seed):
+        parser.error("expected a lowercase SHA-256 for the prepared NoCloud seed")
+    try:
+        # Check the type without waiting for a writer if seed.iso was replaced by a FIFO.
+        fd = os.open("seed.iso", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as seed_file:
+            if not stat.S_ISREG(os.fstat(seed_file.fileno()).st_mode):
+                parser.error("NoCloud seed must be a regular file")
+            observed_seed = hashlib.file_digest(seed_file, "sha256").hexdigest()
+    except OSError as error:
+        parser.error(f"cannot read prepared NoCloud seed: {error.strerror}")
+    if observed_seed != expected_seed:
+        parser.error("NoCloud seed differs from the prepared instance")
     firmware = []
     seed = "file=seed.iso,format=raw,media=cdrom,readonly=on"
     if manifest["firmware"] == "OVMF":

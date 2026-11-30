@@ -379,3 +379,20 @@ class McpBoundReadToolsTests(McpFixture, unittest.TestCase):
         n.config.write_text(json.dumps(configuration))
         n.start()
         self.assertEqual(self.resolve(grant, binding), [])
+
+    def test_failed_bound_read_keeps_the_task_condition_in_the_error_text(self):
+        tool = "volume.read_chunk"
+        volume = self.create_owned_volume()
+        volume_id = volume["resource_id"]
+        exact = self.issue(["task.submit", "task.read", tool], [volume_id])
+        for profile in (LEGACY, MODERN):
+            with self.subTest(profile=profile):
+                client = self.bound_wire(exact, profile, "--volume-read-chunk", volume_id)
+                response = client("tools/call", {"name": tool, "arguments": {"path": "missing.txt"}})["result"]
+                self.assertTrue(response["isError"], response)
+                self.assertEqual(response["structuredContent"]["code"], "StorageUnavailable", response)
+                task = self.node.call("Task.Get", {"id": response["structuredContent"]["task_id"]})
+                self.assertEqual(task["lifecycle"], "Failed", task)
+                self.assertEqual(task["conditions"][0]["message"], "local I/O: entity not found", task)
+                self.assertEqual(response["content"][0]["text"],
+                                 "PsiOS tool did not complete: StorageUnavailable: local I/O: entity not found")

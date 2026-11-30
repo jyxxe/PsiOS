@@ -388,21 +388,53 @@ impl Config {
         require(
             (1..=storage::oci_archive::MAX_BYTES).contains(&self.oci_capture_max_bytes),
             "InvalidArgument",
-            "OCI capture maximum must be between 1 byte and 128 MiB",
+            &format!(
+                "OCI capture maximum {} bytes must be between 1 and {} bytes",
+                self.oci_capture_max_bytes,
+                storage::oci_archive::MAX_BYTES
+            ),
         )?;
         require(
-            (self.oci_capture_max_bytes..=storage::oci_archive::MAX_STAGING_BYTES)
-                .contains(&self.oci_capture_staging_max_bytes),
+            self.oci_capture_staging_max_bytes >= self.oci_capture_max_bytes,
             "InvalidArgument",
-            "OCI staging capacity must cover one maximum capture and stay within 512 MiB",
+            &format!(
+                "OCI staging capacity {} bytes must cover one maximum capture of {} bytes",
+                self.oci_capture_staging_max_bytes, self.oci_capture_max_bytes
+            ),
         )?;
         require(
-            self.oci_capture_max_bytes <= self.oci_archive_storage.principal_bytes
-                && (self.oci_archive_storage.principal_bytes
-                    ..=storage::oci_archive::MAX_RETAINED_BYTES)
-                    .contains(&self.oci_archive_storage.node_bytes),
+            self.oci_capture_staging_max_bytes <= storage::oci_archive::MAX_STAGING_BYTES,
             "InvalidArgument",
-            "OCI retained capacity must cover one maximum capture, fit the principal within the node, and stay within 2 GiB",
+            &format!(
+                "OCI staging capacity {} bytes is over the {}-byte limit",
+                self.oci_capture_staging_max_bytes,
+                storage::oci_archive::MAX_STAGING_BYTES
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.principal_bytes >= self.oci_capture_max_bytes,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: principal {} bytes must cover one maximum capture of {} bytes",
+                self.oci_archive_storage.principal_bytes, self.oci_capture_max_bytes
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.node_bytes >= self.oci_archive_storage.principal_bytes,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: node {} bytes must cover the principal capacity of {} bytes",
+                self.oci_archive_storage.node_bytes, self.oci_archive_storage.principal_bytes
+            ),
+        )?;
+        require(
+            self.oci_archive_storage.node_bytes <= storage::oci_archive::MAX_RETAINED_BYTES,
+            "InvalidArgument",
+            &format!(
+                "OCI retained capacity: node {} bytes is over the {}-byte limit",
+                self.oci_archive_storage.node_bytes,
+                storage::oci_archive::MAX_RETAINED_BYTES
+            ),
         )?;
         require(
             (1..=MAX_BACKUP_BYTES).contains(&self.backup_max_bytes),

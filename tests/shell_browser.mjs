@@ -1135,6 +1135,98 @@ async function test() {
     assert.deepEqual(exceptions, []);
     return;
   }
+  if (input.chatRefresh) {
+    function checkpoint(mark) {
+      writeSync(input.control_fd, Buffer.from(mark));
+      const reply = Buffer.alloc(1);
+      assert.equal(readSync(input.control_fd, reply), 1);
+      assert.equal(reply.toString(), "K");
+    }
+    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    const roomButton = '#chat-rows button[data-conversation-id="' + input.conversation + '"]';
+    const refresh = '#window-chat [data-action="refresh"]';
+    await click("#nav-chat");
+    await waitFor("first conversation directory page", 'document.querySelectorAll("#chat-rows button").length === 12');
+    await click("#chat-next");
+    await waitFor("room on second directory page", 'document.querySelector("#chat-rows button")?.textContent === "现场排查"');
+    await click(roomButton);
+    await waitFor("first history page", 'document.querySelectorAll(".chat-entry").length === 16');
+    await click("#chat-history-next");
+    await waitFor("second history page", 'document.querySelectorAll(".chat-entry").length === 2 && ' +
+      'document.querySelector(".chat-entry p")?.textContent === "现场记录 17\\n<em>以文字显示</em>"');
+
+    checkpoint("N");
+    const beforeRefresh = count("/api/conversation-messages");
+    await keyboardActivate(refresh);
+    await waitFor("refreshed second history page",
+      'document.querySelectorAll(".chat-entry").length === 3 && ' +
+      'document.querySelector(".chat-entry p")?.textContent === "现场记录 17\\n<em>以文字显示</em>" && ' +
+      'document.querySelector(".chat-entry:last-child p")?.textContent === "现场记录 19\\n<em>以文字显示</em>"');
+    assert.ok(await evaluate('!document.querySelector("#chat-previous").disabled && ' +
+      'document.querySelector("#chat-next").disabled && ' +
+      'document.querySelector("#chat-rows button")?.textContent === "现场排查" && ' +
+      'document.querySelector(' + JSON.stringify(roomButton) + ')?.getAttribute("aria-pressed") === "true" && ' +
+      '!document.querySelector("#chat-detail").hidden && ' +
+      'document.querySelector("#chat-title").textContent === "现场排查" && ' +
+      '!document.querySelector("#chat-history-previous").disabled && ' +
+      'document.querySelector("#chat-history-next").disabled && ' +
+      'document.querySelector("#status-chat").textContent === ""'));
+    assert.equal(count("/api/conversation-messages"), beforeRefresh + 1);
+
+    checkpoint("E");
+    const beforeExpired = count("/api/conversation-messages");
+    await keyboardActivate(refresh);
+    await waitFor("history fallback after cursor expiry",
+      'document.querySelectorAll(".chat-entry").length === 16 && ' +
+      'document.querySelector(".chat-entry p")?.textContent === "现场记录 1\\n<em>以文字显示</em>" && ' +
+      'document.querySelector("#chat-history-previous").disabled && ' +
+      '!document.querySelector("#chat-history-next").disabled');
+    assert.ok(await evaluate('!document.querySelector("#chat-previous").disabled && ' +
+      'document.querySelector(' + JSON.stringify(roomButton) + ')?.getAttribute("aria-pressed") === "true" && ' +
+      '!document.querySelector("#chat-detail").hidden && ' +
+      'document.querySelector("#chat-title").textContent === "现场排查" && ' +
+      'document.querySelector("#status-chat").textContent === ""'));
+    assert.equal(count("/api/conversation-messages"), beforeExpired + 2);
+    await click("#chat-history-next");
+    await waitFor("fresh second history page",
+      'document.querySelectorAll(".chat-entry").length === 3 && ' +
+      'document.querySelector(".chat-entry p")?.textContent === "现场记录 17\\n<em>以文字显示</em>"');
+
+    checkpoint("M");
+    const beforeRemoved = count("/api/conversation-messages");
+    await keyboardActivate(refresh);
+    await waitFor("removed room cleared on refresh",
+      '!document.querySelector("#chat-empty").hidden && !document.querySelector("#chat-previous").disabled');
+    assert.ok(await evaluate('document.querySelector("#chat-rows button") === null && ' +
+      'document.querySelector("#chat-detail").hidden && ' +
+      'document.querySelector("#chat-content").textContent === "" && ' +
+      'document.querySelector("#chat-title").textContent === "会话历史"'));
+    assert.equal(count("/api/conversation-messages"), beforeRemoved);
+    await click("#chat-previous");
+    await waitFor("returned to first directory page", 'document.querySelectorAll("#chat-rows button").length === 12');
+
+    await click('#chat-rows button[data-conversation-id="' + input.direct + '"]');
+    await waitFor("accepted direct chat message",
+      'document.querySelector(".chat-entry p")?.textContent === "私聊确认"');
+    checkpoint("V");
+    await keyboardActivate(refresh);
+    await waitFor("revoked chat read on refresh",
+      'document.querySelector("#status-chat").classList.contains("error")');
+    assert.ok(await evaluate('document.querySelector("#chat-rows").textContent === "" && ' +
+      'document.querySelector("#chat-detail").hidden && ' +
+      'document.querySelector("#chat-content").textContent === "" && ' +
+      'document.querySelector("#chat-previous").disabled && ' +
+      'document.querySelector("#chat-next").disabled'));
+
+    const readOnly = ["/api/session", "/api/session-end", "/api/conversations", "/api/conversation-messages"];
+    assert.ok(requests.map(url => new URL(url).pathname).filter(path => path.startsWith("/api/"))
+      .every(path => readOnly.includes(path)));
+    await click("#logout");
+    await waitFor("closed refreshed Chat", 'document.querySelector("#workspace").hidden');
+    assert.deepEqual(exceptions, []);
+    assert.ok(requests.every(url => new URL(url).origin === input.origin));
+    return;
+  }
   if (input.chat) {
     await click("#nav-chat");
     await waitFor("first conversation directory page", 'document.querySelectorAll("#chat-rows button").length === 12');

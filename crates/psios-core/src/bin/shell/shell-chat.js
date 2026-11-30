@@ -81,7 +81,10 @@ export function chatView(request, byId, element, message) {
 
   async function loadHistory(id, name, { pages = [null], root = null, term = null, focus = false } = {}) {
     const revision = ++historyRevision;
-    if (selection !== id || history.root !== root) composer.hide();
+    if (selection !== id || history.root !== root) {
+      composer.hide();
+      nextMessage = null;
+    }
     selection = id;
     selectedName = name;
     history = { pages, root, term };
@@ -109,8 +112,13 @@ export function chatView(request, byId, element, message) {
     } catch (error) {
       if (revision !== historyRevision) return;
       if (error.code === "CursorExpired" && pages.length > 1) {
+        nextMessage = null;
         await loadHistory(id, name, { root, term, focus });
         return;
+      }
+      if (error.code === "PermissionDenied" || error.code === "NotFound") {
+        history = { pages: [null], root, term };
+        nextMessage = null;
       }
       composer.hide();
       content.replaceChildren(element("p", error.message, "message error"));
@@ -149,7 +157,11 @@ export function chatView(request, byId, element, message) {
       selection = null;
       history = {};
       const restored = page.items.find(conversation => conversation.id === selected);
-      if (restored) void loadHistory(restored.id, restored.name, savedHistory);
+      if (restored) {
+        void loadHistory(restored.id, restored.name, savedHistory);
+      } else {
+        nextMessage = null;
+      }
     } catch (error) {
       if (revision === listRevision) message(notice, error.message, true);
     }
@@ -181,15 +193,17 @@ export function chatView(request, byId, element, message) {
     selection = null;
     selectedName = "";
     history = roomHistory = {};
+    nextMessage = null;
     clearHistory();
     button?.setAttribute("aria-pressed", "false");
     button?.focus();
   });
   return {
-    show: loadList, hide,
+    show: () => loadList(),
+    hide,
     reset() { reset(); composer.reset(); },
     capability: composer.capability,
-    refresh: () => loadList([null], selection, { ...history, pages: [null] }),
+    refresh: () => loadList(),
   };
 }
 

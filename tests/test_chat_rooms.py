@@ -207,6 +207,65 @@ class RoomTests(unittest.TestCase):
         archived = self.node.call("Conversation.Archive", self.version(short), self.a)
         self.rejected("PreconditionFailed", "Conversation.Reopen", self.version(archived), self.a)
 
+    def test_expired_invitation_is_hidden_from_list_without_affecting_pagination(self):
+        rooms = [self.invite(self.create(), self.bob, ttl_seconds=1) for _ in range(4)]
+        rooms = sorted((invitation["conversation"] for invitation in rooms), key=lambda room: room["id"])
+        first, expiring, last = rooms[:3]
+        after(self.get(expiring, self.b)["members"][0]["invitation_valid_until"])
+        first = self.invite(first, self.bob)["conversation"]
+        last = self.invite(last, self.bob)["conversation"]
+
+        expected_ids = [first["id"], last["id"]]
+
+        def pages():
+            first_page = self.node.call("Conversation.List", {"limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in first_page["items"]], expected_ids[:1])
+            self.assertEqual(first_page["next_after_id"], expected_ids[0])
+            second_page = self.node.call("Conversation.List", {
+                "after_id": first_page["next_after_id"], "limit": 1}, self.b)
+            self.assertEqual([room["id"] for room in second_page["items"]], expected_ids[1:])
+            self.assertIsNone(second_page["next_after_id"])
+            return first_page, second_page
+
+        before_cleanup = pages()
+        self.assertNotIn(expiring["id"], [room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]])
+        self.invite(expiring, self.carol)
+        self.assertEqual(pages(), before_cleanup)
+        self.assertEqual([room["id"] for room in self.node.call(
+            "Conversation.List", {}, self.b)["items"]], expected_ids)
+
+    def test_remove_member_cancels_live_invitation_and_rejects_expired_invitation(self):
+        room = self.create(capacity=2)
+        live = self.invite(room, self.bob, ttl_seconds=60)
+        removed = self.node.call("Conversation.RemoveMember", dict(
+            self.version(live["conversation"]), membership_id=live["membership_id"]), self.a)
+        self.assertNotEqual(removed["resource_version"], live["conversation"]["resource_version"])
+        self.assertNotEqual(removed["membership_revision"], live["conversation"]["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in removed["members"]], [self.alice["principal_id"]])
+        self.rejected("PermissionDenied", "Conversation.Get", {"id": room["id"]}, self.b)
+        self.rejected("PermissionDenied", "Conversation.Respond", dict(
+            self.version(removed), membership_id=live["membership_id"], accept=True), self.b)
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(removed), membership_id=live["membership_id"]), self.a)
+
+        expiring = self.invite(removed, self.bob, ttl_seconds=1)
+        self.assertNotEqual(expiring["membership_id"], live["membership_id"])
+        invitation = self.get(room, self.b)["members"][0]
+        after(invitation["invitation_valid_until"])
+        expired_room = self.get(room, self.a)
+        expired_member = next(m for m in expired_room["members"] if m["membership_id"] == expiring["membership_id"])
+        self.assertEqual((expired_member["lifecycle"], expired_member["reason"]), ("Expired", "InvitationExpired"))
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(expired_room), membership_id=expiring["membership_id"]), self.a)
+        still = self.get(room, self.a)
+        self.assertEqual(still["resource_version"], expired_room["resource_version"])
+        self.assertEqual(still["membership_revision"], expired_room["membership_revision"])
+        self.assertEqual(still["members"], expired_room["members"])
+        swept = self.invite(still, self.carol, ttl_seconds=60)["conversation"]
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(swept), membership_id=expiring["membership_id"]), self.a)
+
     def test_owner_transfer_preserves_new_owners_history_boundary(self):
         n = self.node
         room = self.create()

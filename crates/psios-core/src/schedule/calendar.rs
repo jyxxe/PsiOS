@@ -128,10 +128,9 @@ impl Calendar {
                 && (1..=32).contains(&plan.windows.len())
                 && self.missed.valid(plan.windows.len() as u32)
                 && !plan.timezone_database.is_empty()
-                && plan
-                    .windows
-                    .iter()
-                    .all(|window| window.deadline_at - window.run_at == self.allowance())
+                && plan.windows.iter().all(|window| {
+                    window.run_at.checked_add_signed(self.allowance()) == Some(window.deadline_at)
+                })
                 && plan
                     .windows
                     .windows(2)
@@ -183,6 +182,36 @@ mod tests {
         assert_eq!(
             representative(&windows[1..], at("2026-11-01T07:00:00Z")),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn does_not_select_an_expired_short_window_in_a_real_dst_fold() {
+        use crate::schedule::{coalescence::representative, due_ms, instant};
+
+        let mut calendar = ny("2027-11-07", "01:30:00", 1, Fold::Both, Gap::Reject);
+        calendar.window_seconds = 120;
+        calendar.missed = Missed::Coalesce;
+        let windows = calendar.plan().unwrap().windows;
+        assert_eq!(windows.len(), 2);
+        assert_eq!(timestamp(windows[0].run_at), "2027-11-07T05:30:00Z");
+        assert_eq!(timestamp(windows[0].deadline_at), "2027-11-07T05:32:00Z");
+        assert_eq!(timestamp(windows[1].run_at), "2027-11-07T06:30:00Z");
+        assert_eq!(timestamp(windows[1].deadline_at), "2027-11-07T06:32:00Z");
+        let at = |value| due_ms(instant(value).unwrap());
+        assert_eq!(
+            representative(&windows, at("2027-11-07T05:31:59Z")),
+            Some(0)
+        );
+        assert_eq!(representative(&windows, at("2027-11-07T05:32:00Z")), None);
+        assert_eq!(representative(&windows, at("2027-11-07T06:31:00Z")), None);
+        assert_eq!(
+            representative(&windows[1..], at("2027-11-07T06:31:00Z")),
+            Some(0)
+        );
+        assert_eq!(
+            representative(&windows[1..], at("2027-11-07T06:32:00Z")),
+            None
         );
     }
 

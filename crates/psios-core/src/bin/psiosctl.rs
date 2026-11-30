@@ -1021,7 +1021,14 @@ fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
     if path == "-" {
         read_json(std::io::stdin())
     } else {
-        read_json(fs::File::open(path)?)
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err("JSON input must be a regular file".into());
+        }
+        read_json(file)
     }
 }
 
@@ -1168,7 +1175,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| cfg.witness_dir.join("owner.token"));
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(token_file)?;
     let m = f.metadata()?;
     if !m.is_file() || m.mode() & 0o077 != 0 || m.len() > 128 {

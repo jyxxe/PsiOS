@@ -257,11 +257,13 @@ impl Config {
     }
 
     pub fn local(path: &Path) -> Self {
-        let mut witness = path.as_os_str().to_owned();
-        witness.push(".witness");
+        // file_name ignores trailing separators, so the witness remains a sibling.
+        let mut witness_name = path.file_name().unwrap_or_default().to_os_string();
+        witness_name.push(".witness");
+        let witness = path.with_file_name(witness_name);
         Self {
             state_dir: path.into(),
-            witness_dir: witness.into(),
+            witness_dir: witness,
             socket: path.join("api.sock"),
             owner_peer_uid: None,
             owner_client: None,
@@ -300,9 +302,24 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let mut source = File::open(path)?;
+        let mut source = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?;
+        require(
+            source.metadata()?.is_file(),
+            "InvalidArgument",
+            "configuration must be a regular file",
+        )?;
         let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes)?;
+        (&mut source)
+            .take(psios_api::MAX_FRAME as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        require(
+            bytes.len() <= psios_api::MAX_FRAME,
+            "InvalidArgument",
+            "configuration exceeds frame limit",
+        )?;
         let c: Self = decode(&psios_api::parse(&bytes)?)?;
         if c.network_link.is_some() || c.owner_peer_uid.is_some() {
             let opened = source.metadata()?;

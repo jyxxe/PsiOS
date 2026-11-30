@@ -245,6 +245,87 @@ class WorkItemWorkflowEvidenceTests(unittest.TestCase):
                          revision)
         self.verify()
 
+    def test_workflow_evidence_redacts_criterion_target_ref_without_resource_and_task_read(self):
+        contributor = self.call("Agent.Register", {"name": "workflow-evidence-no-resource-read"})
+        minimal_reviewer = self.call("Agent.Register", {"name": "workflow-evidence-minimal-reviewer"})
+        for actor, role, action in (
+            (contributor, "Contributor", "project.contribute"),
+            (minimal_reviewer, "Reviewer", "project.review"),
+        ):
+            self.project = self.call("Project.SetMember", {
+                **target(self.project["reference"]), "principal_id": actor["principal_id"], "role": role,
+            })
+            self.grant(actor["principal_id"], ["project.read", action], [self.project_id])
+        workflow_grant = self.grant(
+            contributor["principal_id"],
+            ["workflow.manage", "task.submit", "task.read", "system.status"],
+            [self.profile["resource_id"]],
+        )
+        definition = self.define([("observe", ())], contributor)
+        criterion = {
+            "kind": "WorkflowTaskResult", "definition_ref": definition, "step_id": "observe",
+            "tool": "system.status", "target_ref": self.profile,
+        }
+        created = self.call("WorkItem.Create", {
+            "project_id": self.project_id, "expected_project_version": self.project["reference"]["version"],
+            "key": key(), "title": "Hide criterion target_ref inside workflow evidence",
+            "assignee_principal_id": contributor["principal_id"], "criterion": criterion,
+        })
+        item = created["reference"]
+        where = {"id": item["resource_id"]}
+
+        run = self.call("Workflow.Start", {
+            "key": key(), "definition_ref": definition, "delegation_id": workflow_grant,
+            "deadline_at": timestamp(90),
+        }, contributor)
+        run_id = run["reference"]["resource_id"]
+        deadline = time.monotonic() + 30
+        while True:
+            workflow = self.call("Workflow.Get", {"id": run_id}, contributor)
+            if workflow["state"]["lifecycle"] == "Succeeded":
+                break
+            self.assertNotIn(workflow["state"]["lifecycle"], ("Failed", "Cancelled", "Blocked"), workflow)
+            self.assertLess(time.monotonic(), deadline, workflow)
+            time.sleep(0.04)
+        entry, = [entry for entry in workflow["state"]["steps"] if entry["step_id"] == "observe"]
+        task_id = entry["task_receipt"]["task_id"]
+        task = self.call("Task.Get", {"id": task_id}, contributor)
+        artifact, = task["result"]["artifact_refs"]
+        expected_task = self.node.get(task_id)["reference"]
+
+        pending = self.call("WorkItem.SubmitEvidence", {
+            **target(item), "task_ref": expected_task, "artifact_ref": artifact,
+        }, contributor)
+        fetched = self.call("WorkItem.Get", where, contributor)
+        for view in (pending, fetched):
+            self.assertNotIn("target_ref", view["value"]["criterion"])
+            self.assertEqual(view["value"]["evidence"]["criterion"], view["value"]["criterion"])
+            self.assertEqual(view["value"]["evidence"]["criterion"]["definition_ref"], definition)
+            self.assertEqual(view["value"]["evidence"]["criterion"]["step_id"], "observe")
+            self.assertIn("workflow_witness", view["value"]["evidence"])
+            self.assertNotIn(self.profile["digest"], json.dumps(view))
+
+        self.grant(minimal_reviewer["principal_id"], ["task.results.read"], [expected_task["resource_id"]])
+        reviewer_get = self.call("WorkItem.Get", where, minimal_reviewer)
+        reviewer_rev = self.call("WorkItem.RevisionGet", {"reference": pending["reference"]}, minimal_reviewer)
+        reviewed = self.call("WorkItem.Review", {**target(pending["reference"]), "accept": True}, minimal_reviewer)
+        for view in (reviewer_get, reviewer_rev, reviewed):
+            self.assertEqual(
+                (view["value"]["evidence"]["task_ref"], view["value"]["evidence"]["artifact_ref"]),
+                (expected_task, artifact),
+                view,
+            )
+            self.assertNotIn("target_ref", view["value"]["criterion"])
+            self.assertEqual(view["value"]["evidence"]["criterion"], view["value"]["criterion"])
+            self.assertNotIn(self.profile["digest"], json.dumps(view))
+            self.assert_no_workflow_refs(view, definition, workflow)
+
+        self.grant(contributor["principal_id"], ["resource.read"], [self.profile["resource_id"]])
+        authorized = self.call("WorkItem.Get", where, contributor)
+        self.assertEqual(authorized["value"]["criterion"], criterion)
+        self.assertEqual(authorized["value"]["evidence"]["criterion"], criterion)
+        self.verify()
+
 
 if __name__ == "__main__":
     unittest.main()

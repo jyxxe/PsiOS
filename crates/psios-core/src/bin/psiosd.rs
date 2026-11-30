@@ -4,8 +4,9 @@ use psios_core::{
     server,
 };
 use std::{
-    fs::File,
+    fs,
     io::{Read, Write, stdin, stdout},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
@@ -205,9 +206,18 @@ fn read_bounded_document(
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
     } else {
-        File::open(path)?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(psios_core::err(
+                "InvalidArgument",
+                format!("{name} must be a regular file"),
+            )
+            .into());
+        }
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     }
     if bytes.len() > limit {
         return Err(

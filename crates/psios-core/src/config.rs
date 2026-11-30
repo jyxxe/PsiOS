@@ -464,21 +464,29 @@ impl Config {
     }
 }
 pub(crate) fn private_dir(p: &Path, create: bool) -> Result<()> {
+    // Name the directory in every failure: state and witness dirs share this helper, and the
+    // generic `local I/O: <kind>` conversion drops the path that tells an operator which one broke.
+    let prepare = |e: std::io::Error| {
+        err(
+            "StorageUnavailable",
+            format!("cannot prepare private directory {p:?}: {e}"),
+        )
+    };
     if create {
         match fs::DirBuilder::new().mode(0o700).create(p) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(prepare(e)),
         }
     }
-    let m = fs::symlink_metadata(p)?;
+    let m = fs::symlink_metadata(p).map_err(prepare)?;
     require(
         m.is_dir()
             && m.uid() == rustix::process::geteuid().as_raw()
             && m.mode() & 0o077 == 0
-            && fs::canonicalize(p)? == p,
+            && fs::canonicalize(p).map_err(prepare)? == p,
         "PermissionDenied",
-        "state path must be a private, owned, real directory",
+        &format!("{p:?} must be a private, owned, real directory"),
     )
 }
 pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
@@ -486,10 +494,29 @@ pub(crate) fn new_file(p: &Path, bytes: &[u8]) -> Result<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(p)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    File::open(p.parent().unwrap())?.sync_all()?;
+        .open(p)
+        .map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot create file {p:?}: {e}"),
+            )
+        })?;
+    f.write_all(bytes).map_err(|e| {
+        err(
+            "StorageUnavailable",
+            format!("cannot write file {p:?}: {e}"),
+        )
+    })?;
+    f.sync_all()
+        .map_err(|e| err("StorageUnavailable", format!("cannot sync file {p:?}: {e}")))?;
+    File::open(p.parent().unwrap())
+        .and_then(|d| d.sync_all())
+        .map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot sync directory of {p:?}: {e}"),
+            )
+        })?;
     Ok(())
 }
 pub(crate) fn replace(p: &Path, bytes: &[u8]) -> Result<()> {

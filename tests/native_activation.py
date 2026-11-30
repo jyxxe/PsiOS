@@ -367,13 +367,21 @@ def stage_native(args, stage, source, receipt, code, vars_file, frozen):
 def verify_expansion_contract(activator, fixture, candidate):
     sys.path.insert(0, str(activator.resolve().parent))
     from activate_update import stage_contract
+    from native_staged_update import verify_staged_bundle
 
     assert candidate["upgrade"]["home_expansion"] == {"previous_mib": 64, "target_mib": 192}
     assert candidate["geometry_mib"]["home_mib"] == 192
     source_size = fixture.source.stat().st_size
+    verify_staged_bundle(activator.with_name("stage_update.py"), fixture.stage, check_refusals=True)
     checked = stage_contract(fixture.stage, fixture.stage_digest, source_size)
     assert checked["size_bytes"] == (fixture.stage / "candidate.raw").stat().st_size
     assert source_size < checked["size_bytes"], (source_size, checked["size_bytes"])
+    try:
+        stage_contract(fixture.stage, fixture.stage_digest, source_size + 512)
+    except ValueError as error:
+        assert "original disk size differs from the staged source receipt" in str(error), error
+    else:
+        raise AssertionError("activation accepted a different original source capacity")
     try:
         stage_contract(fixture.stage, fixture.stage_digest, checked["size_bytes"] + 512)
     except ValueError as error:

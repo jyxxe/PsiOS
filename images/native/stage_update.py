@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -152,6 +151,7 @@ def stage(args):
                     "status": "Staged",
                     "rollback_mode": "ManualRecoveryOnly",
                     "source": {
+                        "size_bytes": old_identity[2],
                         "image_sha256": original,
                         "normalized_image_sha256": prepared.normalized_source_sha256,
                         "previous_receipt_sha256": args.previous_receipt_sha256,

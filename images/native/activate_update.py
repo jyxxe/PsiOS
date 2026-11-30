@@ -118,6 +118,9 @@ def stage_contract(bundle, stage_sha256, source_size):
             require(source_layout.with_expanded_home(expanded_home) == layout,
                     "original disk size does not match the staged home expansion")
         require(source_size == source_layout.disk_bytes, "original disk size differs from the staged update")
+        require("size_bytes" not in source or (type(source["size_bytes"]) is int
+                and source["size_bytes"] == source_size),
+                "original disk size differs from the staged source receipt")
         source_authority = upgrade["verified_authority"]
         require(receipt == parsed
                 and receipt["initial_image_sha256"] == candidate["image_sha256"]
@@ -187,7 +190,10 @@ def verify_stage(args):
         descriptors = (stage_fd, receipt_fd, candidate_fd)
         original = bound_artifacts(directory, names, descriptors)
         held_bundle = Path(f"/proc/{os.getpid()}/fd/{directory}")
-        accepted = stage_contract(held_bundle, expected)
+        stage = digest_json(held_bundle / names[0], expected)
+        source = stage.get("source")
+        require(isinstance(source, dict), "staged update source is invalid")
+        accepted = stage_contract(held_bundle, expected, source.get("size_bytes"))
         require(size == accepted["size_bytes"], "staged candidate size differs from its build receipt")
         require(artifact_digest(candidate_fd, size) == accepted["candidate_sha256"],
                 "staged candidate image SHA-256 mismatch")

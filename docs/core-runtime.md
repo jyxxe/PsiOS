@@ -256,6 +256,8 @@ Debian 软件包以 `Type=notify` 启动 Core。主进程在核对权威状态�
 | application.retire_release | `target, release_ref, reason`。经审批退役当前无部署使用的 Release，保留审计记录并释放源制品保留关系。 |
 | application.refresh | 应用 ID 和预期修订。把引擎观测写回 Application 和 RuntimeInstance。进程意外退出时记录 Exited 和 NotReady，并保留现场及数据占用，直到显式停止清理。 |
 
+`application.install` 与 `application.stage_release` 的安装参数有明确边界：`name`、`release_version` 和 `license_expression` 非空、不超过 200 字节且不含控制字符；`image_id` 为 `sha256:` 加 64 位小写十六进制；`argv` 为 1 到 64 项，首项须为绝对路径，每项不超过 4096 字节且不得含 NUL；`cpu_millicores` 为 10 到 4000，`memory_max_bytes` 为 16 MiB 到 2 GiB，`pids_max` 为 4 到 256，`ephemeral_max_bytes` 为 4 KiB 到 64 MiB；`environment` 最多 32 项，键名少于 128 字节且只含字母、数字和下划线，值不超过 1024 字节且不得含 NUL。越界或格式不符时返回 `InvalidArgument`。
+
 多段路径通过 Linux openat2 在已核实的卷根目录内解析。符号链接与嵌套挂载不能作为中间路径。追加和目录修改需要批准。未知追加可以用 `Operation.Reconcile` 核对原卷、预期长度和原始字节范围。应用启动、停止会把应用与绑定卷同时列入计划前提和 ExecutionPermit。还原卷会检查目标 StoragePool 的版本和分配状态。[Linux openat2 手册](https://man7.org/linux/man-pages/man2/openat2.2.html)
 
 未挂载卷的文件读取、目录列表、用量和完整性结果在发布前再次核对原 Task 的许可。撤权或取消后的读取不生成新制品，迟到的读取结果仅记录围栏状态。已结算的制品仍按原有读取权限提供。

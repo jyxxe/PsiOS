@@ -26,6 +26,8 @@ Run the fast local checks before opening or updating a PR:
 
 ```bash
 git diff --check
+git diff --check <base-sha>...HEAD
+git log -m --check --root <base-sha>..HEAD
 cargo +1.100.0 fmt --all --check
 cargo +1.100.0 clippy --locked --workspace --all-targets -- -D warnings
 cargo +1.100.0 test --locked --workspace
@@ -34,6 +36,26 @@ python3 -m venv /tmp/psios-docs
 /tmp/psios-docs/bin/pip install -r docs/v1/tools/requirements.txt
 /tmp/psios-docs/bin/python docs/v1/tools/validate_package.py
 ```
+
+The bare `git diff --check` compares the working tree with the index and is the
+pre-commit check for uncommitted changes. After committing, fetch and verify the
+PR base SHA, then use `git diff --check <base-sha>...HEAD` for the final candidate
+against that base and `git log -m --check --root <base-sha>..HEAD` for every
+candidate commit and, for merge commits, the resolution diff against each
+parent. The three-dot diff isolates base-only changes but can miss whitespace
+introduced and repaired in an intermediate commit. Neither `--check` form
+prints a normal diff: both report whitespace errors and exit nonzero when found.
+
+For a root/orphan candidate with no commit base, use a two-argument diff
+against Git's empty tree:
+
+```bash
+git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+```
+
+Alternatively, use `git log -m --check --root HEAD`. Do not use a three-dot
+diff against the empty tree: three-dot requires commit endpoints so it can
+find a merge base.
 
 These commands are preliminary. The ordinary 1 CPU/1 GiB/10 GiB sandbox cannot
 execute the workflows' privileged and environment-specific steps, such as
@@ -51,6 +73,13 @@ candidate being merged. If a job is skipped because its `if` condition or path
 filter did not match, verify whether policy still requires its coverage rather
 than assuming the skip is harmless. Infrastructure outages are reported as
 blocked, not converted into exceptions.
+
+Tests gated by an environment variable count the same way: a
+`@unittest.skipUnless(os.getenv("PSIOS_TEST_..."))` test does not run unless a
+workflow sets that variable. Every gate must either be assigned by a workflow or
+be recorded with a reason in `WAIVED` inside `tests/test_test_gates.py`.
+`python3 -m unittest discover -s tests -p 'test_test_gates.py' -v` names any gate
+that is neither wired nor waived, and any waiver that a workflow now covers.
 
 ## Check candidate head and base freshness
 

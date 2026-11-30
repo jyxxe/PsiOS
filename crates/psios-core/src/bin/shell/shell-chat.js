@@ -8,16 +8,20 @@ export function chatView(request, byId, element, message) {
   const next = byId("chat-next");
   const earlier = byId("chat-history-previous");
   const later = byId("chat-history-next");
+  const threadBack = byId("chat-thread-back");
 
   let listRevision = 0;
   let historyRevision = 0;
   let directory = [null];
   let nextConversation = null;
   let history = [null];
+  let roomHistory = [null];
   let nextMessage = null;
   let selection = null;
-  const composer = chatComposer(request, byId, message, id => {
-    if (selection === id) void loadHistory(id, title.textContent, history);
+  let selectedName = "";
+  let threadId = null;
+  const composer = chatComposer(request, byId, message, (id, root) => {
+    if (selection === id && threadId === root) void loadHistory(id, selectedName, history, root);
   });
 
   function clearHistory() {
@@ -25,6 +29,7 @@ export function chatView(request, byId, element, message) {
     detail.hidden = true;
     composer.hide();
     title.textContent = "会话历史";
+    threadBack.hidden = true;
     content.replaceChildren();
     earlier.disabled = later.disabled = true;
   }
@@ -39,8 +44,9 @@ export function chatView(request, byId, element, message) {
   }
 
   function reset() {
-    directory = history = [null];
-    nextConversation = nextMessage = selection = null;
+    directory = history = roomHistory = [null];
+    nextConversation = nextMessage = selection = threadId = null;
+    selectedName = "";
     hide();
   }
 
@@ -52,14 +58,21 @@ export function chatView(request, byId, element, message) {
       at.dateTime = item.accepted_at;
       entry.append(element("strong", item.from, "mono"), at,
                    element("p", item.text ?? "当前消息类型无法显示。"));
+      if (!threadId && item.thread_id) {
+        const open = element("button", "打开线程");
+        open.type = "button";
+        open.dataset.threadId = item.thread_id;
+        open.addEventListener("click", () => loadHistory(selection, selectedName, [null], item.thread_id, true));
+        entry.append(open);
+      }
       thread.append(entry);
     }
     content.replaceChildren(items.length ? thread : element("p", "当前没有可见消息。", "empty"));
   }
 
-  async function loadHistory(id, name, pages = [null], focus = false) {
+  async function loadHistory(id, name, pages = [null], root = null, focus = false) {
     const revision = ++historyRevision;
-    if (selection !== id) {
+    if (selection !== id || threadId !== root) {
       composer.hide();
       if (selection !== null) {
         history = [null];
@@ -67,21 +80,25 @@ export function chatView(request, byId, element, message) {
       }
     }
     selection = id;
+    selectedName = name;
+    threadId = root;
     for (const button of rows.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.conversationId === id));
     }
-    title.textContent = name;
+    title.textContent = root ? `${name} · 线程` : name;
+    threadBack.hidden = !root;
     detail.hidden = false;
     content.replaceChildren(element("p", "正在读取消息…"));
     earlier.disabled = later.disabled = true;
     if (focus) detail.focus();
     try {
-      const page = await request("/api/conversation-messages", { id, cursor: pages.at(-1) });
+      const page = await request("/api/conversation-messages", { id, cursor: pages.at(-1), thread_id: root });
       if (revision !== historyRevision) return;
       history = pages;
+      if (!root) roomHistory = pages;
       nextMessage = page.next_cursor;
       renderHistory(page.items);
-      composer.show(id);
+      composer.show(id, root);
       earlier.disabled = history.length === 1;
       later.disabled = !nextMessage;
     } catch (error) {
@@ -89,7 +106,7 @@ export function chatView(request, byId, element, message) {
       if (error.code === "CursorExpired" && pages.length > 1) {
         history = [null];
         nextMessage = null;
-        await loadHistory(id, name, [null], focus);
+        await loadHistory(id, name, [null], root, focus);
         return;
       }
       if (error.code === "PermissionDenied" || error.code === "NotFound") {
@@ -101,7 +118,7 @@ export function chatView(request, byId, element, message) {
     }
   }
 
-  async function loadList(pages = directory, selected = selection, savedHistory = history) {
+  async function loadList(pages = directory, selected = selection, savedHistory = history, savedThread = threadId) {
     hide();
     const revision = listRevision;
     message(notice, "正在读取会话…");
@@ -118,7 +135,7 @@ export function chatView(request, byId, element, message) {
         name.type = "button";
         name.dataset.conversationId = conversation.id;
         name.setAttribute("aria-pressed", "false");
-        name.addEventListener("click", () => loadHistory(conversation.id, conversation.name, [null], true));
+        name.addEventListener("click", () => loadHistory(conversation.id, conversation.name, [null], null, true));
         const cell = element("td");
         cell.append(name);
         const kind = conversation.kind === "DirectMessage" ? "私聊" : "房间";
@@ -131,9 +148,10 @@ export function chatView(request, byId, element, message) {
       byId("chat-empty").hidden = page.items.length !== 0;
       message(notice, "");
       selection = null;
+      threadId = null;
       const restored = page.items.find(conversation => conversation.id === selected);
       if (restored) {
-        void loadHistory(restored.id, restored.name, savedHistory);
+        void loadHistory(restored.id, restored.name, savedHistory, savedThread);
       } else {
         history = [null];
         nextMessage = null;
@@ -145,12 +163,14 @@ export function chatView(request, byId, element, message) {
 
   previous.addEventListener("click", () => loadList(directory.slice(0, -1), null, [null]));
   next.addEventListener("click", () => loadList([...directory, nextConversation], null, [null]));
-  earlier.addEventListener("click", () => loadHistory(selection, title.textContent, history.slice(0, -1)));
-  later.addEventListener("click", () => loadHistory(selection, title.textContent, [...history, nextMessage]));
+  earlier.addEventListener("click", () => loadHistory(selection, selectedName, history.slice(0, -1), threadId));
+  later.addEventListener("click", () => loadHistory(selection, selectedName, [...history, nextMessage], threadId));
+  threadBack.addEventListener("click", () => loadHistory(selection, selectedName, roomHistory, null, true));
   byId("close-chat").addEventListener("click", () => {
     const button = rows.querySelector('button[aria-pressed="true"]');
-    selection = null;
-    history = [null];
+    selection = threadId = null;
+    selectedName = "";
+    history = roomHistory = [null];
     nextMessage = null;
     clearHistory();
     button?.setAttribute("aria-pressed", "false");
@@ -175,6 +195,7 @@ function chatComposer(request, byId, message, committed) {
   const unconfirmed = new Map();
   let enabled = false;
   let conversation = null;
+  let thread = null;
   let revision = 0;
   let busy = false;
   let prepared = null;
@@ -189,7 +210,7 @@ function chatComposer(request, byId, message, committed) {
 
   function hide() {
     revision += 1;
-    conversation = null;
+    conversation = thread = null;
     busy = false;
     prepared = null;
     draft.value = "";
@@ -198,18 +219,21 @@ function chatComposer(request, byId, message, committed) {
     update();
   }
 
-  function show(id) {
-    if (!enabled || conversation === id) return;
+  function show(id, root) {
+    if (!enabled || (conversation === id && thread === root)) return;
     hide();
     conversation = id;
+    thread = root;
     form.hidden = false;
-    if (unconfirmed.has(id)) message(status, "上次发送结果待核实。请先查看会话历史。", true);
+    if (unconfirmed.has(JSON.stringify([id, root]))) message(status, "上次发送结果待核实。请先查看消息。", true);
   }
 
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (busy || !conversation) return;
     const id = conversation;
+    const root = thread;
+    const scope = JSON.stringify([id, root]);
     const attempt = ++revision;
     busy = true;
     update();
@@ -220,20 +244,20 @@ function chatComposer(request, byId, message, committed) {
           return;
         }
         message(status, "正在检查消息…");
-        const reply = await request("/api/chat-prepare", { id, text: draft.value });
+        const reply = await request("/api/chat-prepare", { id, thread_id: root, text: draft.value });
         if (attempt !== revision) return;
         prepared = reply.prepared;
         update();
       }
-      unconfirmed.set(id, attempt);
+      unconfirmed.set(scope, attempt);
       message(status, "正在提交消息…");
       await request("/api/chat-send", { prepared });
-      if (unconfirmed.get(id) === attempt) unconfirmed.delete(id);
+      if (unconfirmed.get(scope) === attempt) unconfirmed.delete(scope);
       if (attempt !== revision) return;
       prepared = null;
       draft.value = "";
       message(status, "已记录发送回执。");
-      committed(id);
+      committed(id, root);
     } catch (error) {
       if (attempt !== revision) return;
       const note = prepared ? "发送结果待核实。重试会复用同一请求。" : "";

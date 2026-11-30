@@ -156,6 +156,9 @@ class WorkItemMaintenanceTests(unittest.TestCase):
         pending = self.call("WorkItem.SubmitEvidence", self.evidence(assigned, new_task, new_artifact),
                             self.replacement)
         self.assertEqual(pending["value"]["lifecycle"], "InReview", pending)
+        self.assertNotIn("target_ref", pending["value"]["criterion"])
+        self.assertEqual(pending["value"]["evidence"]["criterion"], pending["value"]["criterion"])
+        self.assertNotIn(self.profile["digest"], json.dumps(pending))
 
         self.member(self.reviewer, "Contributor")
         self.grant(self.reviewer, ["project.read", "project.contribute"], [self.project_id])
@@ -164,7 +167,13 @@ class WorkItemMaintenanceTests(unittest.TestCase):
         })
         self.member(self.reviewer, "Reviewer")
         self.grant(self.reviewer, ["task.results.read"], [new_task["resource_id"]])
+        reviewer_pending = self.get_item(item, self.reviewer)
+        reviewer_revision = self.call("WorkItem.RevisionGet", {"reference": pending["reference"]}, self.reviewer)
         verified = self.call("WorkItem.Review", {**target(pending["reference"]), "accept": True}, self.reviewer)
+        for view in (reviewer_pending, reviewer_revision, verified):
+            self.assertNotIn("target_ref", view["value"]["criterion"])
+            self.assertEqual(view["value"]["evidence"]["criterion"], view["value"]["criterion"])
+            self.assertNotIn(self.profile["digest"], json.dumps(view))
         self.assertEqual(verified["value"]["lifecycle"], "Verified", verified)
         self.assertEqual(verified["value"]["review"]["reviewer_principal_id"], self.reviewer["principal_id"])
         self.assertEqual(verified["value"]["evidence"]["task_ref"], new_task)

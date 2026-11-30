@@ -8,6 +8,7 @@ mod model;
 mod project;
 mod retention;
 mod schedule;
+mod volume_file;
 mod work_admission;
 mod work_admission_blockers;
 pub use artifact::{
@@ -18,6 +19,7 @@ pub use backup::{BackupChunk, BackupMember, BackupMemberReceipt};
 pub use device_inventory::{
     BlockInventoryCursor, BlockInventoryQuery, DeviceInventoryCursor, DeviceInventoryQuery,
     MAX_BLOCK_INVENTORY_PAGE, MAX_DEVICE_INVENTORY_PAGE, MAX_PCI_INVENTORY_ROWS,
+    MAX_USB_INVENTORY_ROWS,
 };
 pub use mcp::{
     LocalReadBinding, LocalReadTool, LocalReadToolsRequest, MAX_LOCAL_READ_BINDINGS,
@@ -29,6 +31,7 @@ pub use model::*;
 pub use project::*;
 pub use retention::*;
 pub use schedule::ScheduleRenewalRequest;
+pub use volume_file::{MAX_VOLUME_FILE_READ_BYTES, MAX_VOLUME_FILE_READ_CHUNK_BYTES};
 mod secret;
 pub use secret::MAX_SECRET_BYTES;
 pub use work_admission::*;
@@ -43,6 +46,7 @@ use std::fmt;
 pub const VERSION: &str = "1.0.0";
 pub const MAX_FRAME: usize = 512 * 1024;
 pub const MAX_ARTIFACT_CHUNK: usize = 128 * 1024;
+pub const MAX_AGENT_RESULT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

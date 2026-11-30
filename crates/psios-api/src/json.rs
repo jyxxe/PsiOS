@@ -28,7 +28,9 @@ fn counter_formats(schema: &mut Value) {
         _ => {}
     }
 }
-/// Iterative DFS over the base dependency graph; a back edge means a cycle.
+/// Iterative DFS over the base dependency graph (`depends_on` edges only).
+/// Activation, parallel-child and join-predecessor references are deliberately
+/// excluded, matching `docs/v1/tools/validate_package.py::semantic_errors`.
 fn acyclic<'a>(graph: &HashMap<&'a str, Vec<&'a str>>) -> bool {
     let mut done: HashSet<&'a str> = HashSet::new();
     for start in graph.keys().copied() {
@@ -204,7 +206,8 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             let id = node["step_id"]
                 .as_str()
                 .expect("schema-validated workflow step ID");
-            let mut refs = references(node, "depends_on");
+            let base = references(node, "depends_on");
+            let mut refs = base.clone();
             match node["kind"].as_str().unwrap_or_default() {
                 "Parallel" => refs.extend(references(node, "children")),
                 "Join" => refs.extend(references(node, "predecessors")),
@@ -227,10 +230,13 @@ pub fn contract(name: &str, value: &Value) -> ApiResult<()> {
             {
                 return Err(invalid("AnySuccess requires loser reconciliation policy"));
             }
-            graph.insert(id, refs);
+            // Only base dependencies form the cycle graph; the other
+            // references above are validated for dangling targets but do not
+            // make an edge in the Python validator's graph.
+            graph.insert(id, base);
         }
         if !acyclic(&graph) {
-            return Err(invalid("cyclic workflow dependencies"));
+            return Err(invalid("cyclic base dependency graph"));
         }
     }
     Ok(())

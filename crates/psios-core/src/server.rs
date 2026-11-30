@@ -9,6 +9,7 @@ use std::{
     fs::{self, File, OpenOptions, Permissions},
     net::Shutdown,
     os::unix::{
+        ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
@@ -638,17 +639,37 @@ impl Drop for Endpoint<'_> {
     }
 }
 fn bind(path: &Path) -> Result<(UnixListener, Endpoint<'_>)> {
+    // sockaddr_un.sun_path is 108 bytes on Linux, including the trailing NUL.
+    const SUN_PATH_LIMIT: usize = 108;
+    let socket_len = path.as_os_str().as_bytes().len();
+    if socket_len >= SUN_PATH_LIMIT {
+        return Err(err(
+            "InvalidArgument",
+            format!(
+                "socket path {path:?} is {socket_len} bytes; Linux Unix sockets allow at most \
+                 {SUN_PATH_LIMIT} bytes including the terminator"
+            ),
+        ));
+    }
     let dir = path
         .parent()
         .ok_or_else(|| err("InvalidArgument", "invalid socket path"))?;
-    let md = fs::symlink_metadata(dir)?;
+    let md = fs::symlink_metadata(dir).map_err(|e| {
+        err(
+            "StorageUnavailable",
+            format!("cannot inspect socket directory {dir:?}: {e}"),
+        )
+    })?;
+    let protected = format!(
+        "socket directory {dir:?} must be owned, canonical and not group or world writable"
+    );
     crate::require(
         dir.canonicalize()? == dir
             && md.is_dir()
             && md.mode() & 0o022 == 0
             && md.uid() == rustix::process::geteuid().as_raw(),
         "PermissionDenied",
-        "socket directory must be owned and protected",
+        &protected,
     )?;
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
@@ -657,25 +678,57 @@ fn bind(path: &Path) -> Result<(UnixListener, Endpoint<'_>)> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(name)?;
-    lock.try_lock()
-        .map_err(|_| err("Conflict", "socket already owned by another authority"))?;
+        .open(&name)
+        .map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot open lock {name:?}: {e}"),
+            )
+        })?;
+    lock.try_lock().map_err(|_| {
+        err(
+            "Conflict",
+            format!("socket {path:?} is already owned by another authority"),
+        )
+    })?;
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_socket() && m.uid() == md.uid() => {
-            crate::require(
-                UnixStream::connect(path).is_err(),
-                "Conflict",
-                "socket already serving",
-            )?;
-            fs::remove_file(path)?
+            let serving = format!("socket {path:?} is already serving");
+            crate::require(UnixStream::connect(path).is_err(), "Conflict", &serving)?;
+            fs::remove_file(path).map_err(|e| {
+                err(
+                    "StorageUnavailable",
+                    format!("cannot replace socket {path:?}: {e}"),
+                )
+            })?
         }
-        Ok(_) => return Err(err("Conflict", "socket path occupied by another file")),
+        Ok(_) => {
+            return Err(err(
+                "Conflict",
+                format!("socket path {path:?} is occupied by another file"),
+            ));
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            return Err(err(
+                "StorageUnavailable",
+                format!("cannot inspect socket path {path:?}: {e}"),
+            ));
+        }
     }
-    let socket = UnixListener::bind(path)?;
+    let socket = UnixListener::bind(path).map_err(|e| {
+        err(
+            "StorageUnavailable",
+            format!("cannot bind psiosd socket at {path:?}: {e}"),
+        )
+    })?;
     let ep = Endpoint { path, _lock: lock };
-    fs::set_permissions(path, Permissions::from_mode(0o660))?;
+    fs::set_permissions(path, Permissions::from_mode(0o660)).map_err(|e| {
+        err(
+            "StorageUnavailable",
+            format!("cannot set permissions on socket {path:?}: {e}"),
+        )
+    })?;
     socket.set_nonblocking(true)?;
     Ok((socket, ep))
 }

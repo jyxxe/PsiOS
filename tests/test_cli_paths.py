@@ -418,3 +418,26 @@ class CliPaths(unittest.TestCase):
                 finally:
                     process.terminate()
                     self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_over_long_socket_path_names_the_path_and_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            while len(str(state / "api.sock")) < 109:
+                state = state / "segment"
+                state.mkdir(mode=0o700)
+            socket = str(state / "api.sock")
+            initialized = subprocess.run(
+                [binaries / "psiosd", "--state", state, "init"], capture_output=True)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr.decode())
+            served = subprocess.run(
+                [binaries / "psiosd", "--state", state, "serve"],
+                capture_output=True, timeout=10)
+            self.assertEqual(served.returncode, 1, served)
+            self.assertEqual(served.stdout, b"")
+            self.assertEqual(len(served.stderr.splitlines()), 1, served.stderr)
+            self.assertIn(b"socket path", served.stderr)
+            self.assertIn(socket.encode(), served.stderr)
+            self.assertIn(f"is {len(socket)} bytes".encode(), served.stderr)
+            self.assertIn(b"108 bytes", served.stderr)
+            self.assertNotIn(b"panicked", served.stderr)

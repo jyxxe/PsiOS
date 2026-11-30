@@ -57,51 +57,95 @@ if git -C "$repo" cat-file -e "$sha:images/rescue/README.txt" 2>/dev/null; then
 fi
 if git -C "$repo" cat-file -e "$sha:images/native/README.txt" 2>/dev/null; then
     mkdir -m 0755 native
-    native_files=(README.txt create.py init shutdown)
-    if git -C "$repo" cat-file -e "$sha:images/native/dhcp" 2>/dev/null; then
-        native_files+=(dhcp dhcp-event)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/ipv4" 2>/dev/null; then
-        native_files+=(ipv4)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/ipv6" 2>/dev/null; then
-        native_files+=(ipv6 static)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/storage" 2>/dev/null; then
-        native_files+=(storage)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/enroll" 2>/dev/null; then
-        native_files+=(enroll)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/core-cgroup" 2>/dev/null; then
-        native_files+=(core-cgroup)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/timezone" 2>/dev/null; then
-        native_files+=(timezone)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/ssh" 2>/dev/null; then
-        native_files+=(ssh)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/rdnss-hook" 2>/dev/null; then
-        native_files+=(rdnss-hook rdnss.conf dhcpcd.LICENSE)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/install.py" 2>/dev/null; then
-        native_files+=(install.py install_source.py install_target.py)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/stage_update.py" 2>/dev/null; then
-        native_files+=(stage_update.py update_trial.py)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/activate_update.py" 2>/dev/null; then
-        native_files+=(activate_update.py activation_guest.py)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/activation_storage.py" 2>/dev/null; then
-        native_files+=(activation_storage.py)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/select_update.py" 2>/dev/null; then
-        native_files+=(select_update.py select_manifest.py selection_boot.py)
-    fi
-    if git -C "$repo" cat-file -e "$sha:images/native/selection_recovery.py" 2>/dev/null; then
-        native_files+=(selection_recovery.py selection_scratch.py)
+    if git -C "$repo" cat-file -e "$sha:images/native/bundle-layout" 2>/dev/null; then
+        if [[ $(git -C "$repo" show "$sha:images/native/bundle-layout") != root-files-v1 ]]; then
+            echo "unsupported native bundle layout" >&2
+            exit 1
+        fi
+        native_files=()
+        git -C "$repo" ls-tree -l -z "$sha:images/native" > "$work/native-tree"
+        while IFS= read -r -d '' entry; do
+            metadata=${entry%%$'\t'*}
+            name=${entry#*$'\t'}
+            size=${metadata##* }
+            if [[ $entry != *$'\t'* ]] ||
+                [[ $metadata != "100644 blob "* && $metadata != "100755 blob "* ]] ||
+                [[ ! $name =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ || ! $size =~ ^[0-9]{1,7}$ ]] ||
+                ((size == 0 || size > 1048576)); then
+                printf 'invalid asset in the native bundle tree: %q\n' "$name" >&2
+                exit 1
+            fi
+            native_files+=("$name")
+        done < "$work/native-tree"
+    else
+        # Rebuild selected older commits with their original archive membership.
+        native_files=(README.txt create.py init shutdown)
+        if git -C "$repo" cat-file -e "$sha:images/native/dhcp" 2>/dev/null; then
+            native_files+=(dhcp dhcp-event)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/ipv4" 2>/dev/null; then
+            native_files+=(ipv4)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/ipv6" 2>/dev/null; then
+            native_files+=(ipv6 static)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/storage" 2>/dev/null; then
+            native_files+=(storage)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/enroll" 2>/dev/null; then
+            native_files+=(enroll)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/ca-certificates.LICENSE" 2>/dev/null; then
+            native_files+=(ca-certificates.LICENSE)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/maintenance" 2>/dev/null; then
+            native_files+=(maintenance)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/core-cgroup" 2>/dev/null; then
+            native_files+=(core-cgroup)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/timezone" 2>/dev/null; then
+            native_files+=(timezone)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/hostname" 2>/dev/null; then
+            native_files+=(hostname)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/console-password" 2>/dev/null; then
+            native_files+=(console-password)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/ssh" 2>/dev/null; then
+            native_files+=(ssh)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/rdnss-hook" 2>/dev/null; then
+            native_files+=(rdnss-hook rdnss.conf dhcpcd.LICENSE)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/install.py" 2>/dev/null; then
+            native_files+=(install.py install_source.py install_target.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/inspect_gpt.py" 2>/dev/null; then
+            native_files+=(inspect_gpt.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/backup.py" 2>/dev/null; then
+            native_files+=(backup.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/repair_gpt.py" 2>/dev/null; then
+            native_files+=(repair_gpt.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/stage_update.py" 2>/dev/null; then
+            native_files+=(stage_update.py update_trial.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/activate_update.py" 2>/dev/null; then
+            native_files+=(activate_update.py activation_guest.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/activation_storage.py" 2>/dev/null; then
+            native_files+=(activation_storage.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/select_update.py" 2>/dev/null; then
+            native_files+=(select_update.py select_manifest.py selection_boot.py)
+        fi
+        if git -C "$repo" cat-file -e "$sha:images/native/selection_recovery.py" 2>/dev/null; then
+            native_files+=(selection_recovery.py selection_scratch.py)
+        fi
     fi
     git -C "$repo" archive "$sha:images/native" "${native_files[@]}" | tar --same-permissions -xf - -C native
     checks+=("${native_files[@]/#/native/}")

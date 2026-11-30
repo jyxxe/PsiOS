@@ -20,8 +20,6 @@ WAIVED = {
         "waits five real minutes for the idle deadline; run it locally before a Shell session change",
     "PSIOS_TEST_PREVIOUS_PROBE_BIN_DIR":
         "needs a format-70 daemon built outside this repository workflow",
-    "PSIOS_TEST_USB_PREVIOUS_BIN_DIR":
-        "needs the exact format-150 executables, which are not archived here",
     "PSIOS_USER_XATTR_PREVIOUS_BIN_DIR":
         "needs pinned format-136 binaries that are not archived here",
     "PSIOS_UPLOAD_RELEASE_PREVIOUS_BIN_DIR":
@@ -32,8 +30,6 @@ WAIVED = {
         "needs pinned format-137 binaries that are not archived here",
     "PSIOS_ENTRY_RETIREMENT_PRIOR_BIN_DIR":
         "needs genuine format-112 binaries that are not archived here",
-    "PSIOS_CHAT_THREADS_PREVIOUS_BIN_DIR":
-        "needs pinned format-151 binaries that are not archived here",
     "PSIOS_VOLUME_MKDIR_PRIOR_BIN_DIR":
         "needs genuine format-119 binaries that are not archived here",
 }
@@ -81,7 +77,15 @@ def wired_gates():
     """Collect variable names assigned by any GitHub workflow."""
     names = set()
     for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
-        names.update(assigned_in_text(path.read_text(encoding="utf-8", errors="replace")))
+        source = path.read_text(encoding="utf-8", errors="replace")
+        names.update(assigned_in_text(source))
+        # Some workflow steps enter an isolated namespace through a local
+        # fixture script; count assignments in those invoked scripts too.
+        commands = "\n".join(line.split("#", 1)[0] for line in source.splitlines())
+        for script in set(re.findall(r"\btests/[\w./-]+\.sh\b", commands)):
+            fixture = REPO / script
+            if fixture.is_file():
+                names.update(assigned_in_text(fixture.read_text(encoding="utf-8", errors="replace")))
     return names
 
 

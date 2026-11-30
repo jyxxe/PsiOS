@@ -174,7 +174,8 @@ def activation_context(directory, existing, path, expected):
         managed = fd_path(activation) / DISK
         size = deployment["size_bytes"]
         sources = []
-        hold_source(custody, sources, original, deployment["source_sha256"], size, deployment["source_identity"])
+        predecessor = deployment["source_identity"]
+        hold_source(custody, sources, original, deployment["source_sha256"], predecessor[2], predecessor)
         managed_identity = hold_source(custody, sources, managed, current["image_sha256"], size)
         hold_variables(custody, sources, activation, current["efi_vars_sha256"])
         previous = check_successor(directory, existing, deployment, custody)
@@ -334,10 +335,14 @@ def observe_unsettled_boot(directory, entry):
         with generation_directory(directory, generation_name(entry["generation"])) as selected:
             record, receipt_sha = selection_recovery.read(selected, validate_selection)
             if record["issued"] == entry:
+                report["reason"] = "selected boot proof does not match its recorded deployment or material"
+                check_adoption(selected, entry)
+                settled = record["settled"]
+                check_material(selected, settled["deployment"], settled["current"])
                 report.update(reason="a selected boot proof awaits exact reconciliation",
                               boot_proof_sha256=receipt_sha)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        # A missing, malformed, or older proof cannot settle an issued boot.
+        # Keep the issued boot pending if its proof or material cannot be checked.
         pass
     return report
 
@@ -369,6 +374,23 @@ def inspect(directory):
         return {**current, "status": "RecoveryRequired", "reason": "adoption staging awaits exact cleanup",
                 "staging": scratch}
     return current
+
+
+def inspect_retained(directory, generation):
+    requested = generation_name(generation)
+    current = read_selection(directory)
+    require(current is not None and generation < current["generation"],
+            "requested generation must precede the current managed selection")
+
+    entry = current
+    while entry["generation"] > generation:
+        with generation_directory(directory, generation_name(entry["generation"])) as selected:
+            _, entry = check_adoption(selected, entry)
+    with generation_directory(directory, requested) as retained:
+        check_adoption(retained, entry)
+        check_material(retained, entry["deployment"], entry["current"])
+    return {"format": 1, "status": "Retained", "current_generation": current["generation"],
+            "current_selection_digest": current["selection_digest"], "selection": entry}
 
 
 def boot_selected(directory, args):
@@ -451,13 +473,15 @@ def main():
     discard = commands.add_parser("discard-staging")
     discard.add_argument("--plan-digest", required=True)
     read = commands.add_parser("inspect")
+    retained = commands.add_parser("inspect-retained", help="verify a previously selected deployment")
+    retained.add_argument("--generation", type=int, required=True)
     run = commands.add_parser("boot-selected")
     run.add_argument("--selection-digest", required=True)
     run.add_argument("--root-console-password-file", type=Path, required=True)
     reconcile = commands.add_parser("reconcile-boot")
     reconcile.add_argument("--selection-digest", required=True)
     reconcile.add_argument("--boot-proof-sha256", required=True)
-    for command in (plan, apply, discard, read, run, reconcile):
+    for command in (plan, apply, discard, read, retained, run, reconcile):
         command.add_argument("--state-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -470,6 +494,8 @@ def main():
                 result = adopt(directory, args)
             elif args.command == "discard-staging":
                 result = discard_staging(directory, args)
+            elif args.command == "inspect-retained":
+                result = inspect_retained(directory, args.generation)
             elif args.command == "boot-selected":
                 result = boot_selected(directory, args)
             elif args.command == "reconcile-boot":

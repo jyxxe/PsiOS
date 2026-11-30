@@ -39,6 +39,10 @@ fn capacity(db: &Db<'_>) -> Result<Capacity> {
     )?)
 }
 
+pub(crate) fn ordinary_queue_has_capacity(db: &Db<'_>) -> Result<bool> {
+    Ok(capacity(db)?.ordinary < db.cfg.queue_limit)
+}
+
 pub(crate) fn status(db: &Db<'_>) -> Result<Value> {
     let used = capacity(db)?;
     Ok(json!({

@@ -21,6 +21,8 @@ NVME_DRIVER = PCI / "drivers/nvme"
 NVME_NAME = re.compile(r"nvme[0-9]{1,7}n[0-9]{1,10}\Z")
 DEVICE_SERIAL = re.compile(r"[ -~]{1,20}\Z")
 NVME_WWID = re.compile(r"(?:uuid|eui|nvme)\.[!-~]{1,240}\Z")
+NVME_EUI = re.compile(r"eui\.([0-9a-f]{16}|[0-9a-f]{32})\Z")
+NVME_UUID = re.compile(r"uuid\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\Z")
 AHCI_DRIVER = PCI / "drivers/ahci"
 SCSI = SYSFS / "bus/scsi"
 SCSI_DISK_DRIVER = SCSI / "drivers/sd"
@@ -347,7 +349,7 @@ def _loop_identity(fd, path, kernel_path):
             "offset_bytes": offset, "size_limit_bytes": limit, "flags": flags}
 
 
-def _writable_geometry(fd, directory, sysfs_device):
+def _geometry(fd, directory, sysfs_device):
     size, = _ioctl(fd, BLKGETSIZE64, U64)
     logical, = _ioctl(fd, BLKSSZGET, U32)
     physical, = _ioctl(fd, BLKPBSZGET, U32)
@@ -357,23 +359,30 @@ def _writable_geometry(fd, directory, sysfs_device):
                 or physical not in (512, 1024, 2048, 4096)
                 or _number(directory, "size") * 512 != size
                 or _number(queue, "logical_block_size") != logical
-                or _number(queue, "physical_block_size") != physical):
+                or _number(queue, "physical_block_size") != physical
+                or readonly not in (0, 1) or _number(directory, "ro") != readonly):
             raise ValueError("installation target geometry is unsupported or changed")
-    if readonly != 0 or _number(directory, "ro") != 0:
-        raise ValueError("installation target is read-only")
-    return size, logical, physical
+    return size, logical, physical, bool(readonly)
 
 
-def read_target(fd, path: Path, *, allow_loop: bool) -> dict:
+def kernel_boot_id():
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").removesuffix("\n")
+    if str(uuid.UUID(boot_id)) != boot_id:
+        raise ValueError("invalid Linux boot identity")
+    return boot_id
+
+
+def read_target(fd, path: Path, *, allow_loop: bool, require_writable=True) -> dict:
     """Read and cross-check the identity of the block FD held by open_target."""
     kind = _kind(path)
     if kind == "TestLoop" and not allow_loop:
         raise ValueError("loop targets require explicit test-only opt-in")
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").removesuffix("\n")
-    if str(uuid.UUID(boot_id)) != boot_id:
-        raise ValueError("invalid Linux boot identity")
+    boot_id = kernel_boot_id()
     with _disk(fd, path) as (directory, kernel_path, device, sequence, sysfs_device):
-        size, logical, physical = _writable_geometry(fd, directory, sysfs_device)
+        geometry = _geometry(fd, directory, sysfs_device)
+        size, logical, physical, read_only = geometry
+        if require_writable and read_only:
+            raise ValueError("installation target is read-only")
         if kind == "VirtioBlock":
             transport = _virtio_identity(directory, kernel_path, sysfs_device)
         elif kind == "NVMeNamespace":
@@ -382,13 +391,49 @@ def read_target(fd, path: Path, *, allow_loop: bool) -> dict:
             transport = _ahci_identity(directory, kernel_path, sysfs_device)
         else:
             transport = _loop_identity(fd, path, kernel_path)
-        if ((size, logical, physical) != _writable_geometry(fd, directory, sysfs_device)
+        if (geometry != _geometry(fd, directory, sysfs_device)
                 or (kind == "TestLoop" and transport != _loop_identity(fd, path, kernel_path))):
             raise ValueError("installation target identity changed during inspection")
         return {"path": str(path), "major_minor": device, "sysfs_path": str(kernel_path),
                 "boot_id": boot_id, "disk_sequence": sequence, "size_bytes": size,
                 "logical_block_bytes": logical, "physical_block_bytes": physical,
-                "read_only": False, "transport": transport}
+                "read_only": read_only, "transport": transport}
+
+
+def _reboot_disk_identity(target):
+    transport = target.get("transport")
+    boot, path = target.get("boot_id"), target.get("path")
+    if (not isinstance(transport, dict) or not isinstance(path, str)
+            or not isinstance(boot, str) or str(uuid.UUID(boot)) != boot):
+        raise ValueError("invalid cross-boot installation target")
+    kind = _kind(Path(path))
+    serial, wwid = transport.get("serial"), transport.get("wwid")
+    if (kind != transport.get("kind") or not isinstance(serial, str) or not DEVICE_SERIAL.fullmatch(serial)
+            or not isinstance(wwid, str)):
+        raise ValueError("invalid cross-boot installation disk identity")
+    if kind == "SataAhciDisk" and ATA_WWID.fullmatch(wwid):
+        return kind, serial, wwid
+    if kind == "NVMeNamespace":
+        eui = NVME_EUI.fullmatch(wwid)
+        identifier = NVME_UUID.fullmatch(wwid)
+        namespace = transport.get("namespace_id")
+        if (type(namespace) is int and 0 < namespace < 0xffffffff
+                and ((eui and int(eui[1], 16)) or (identifier and uuid.UUID(identifier[1]).int))):
+            return kind, serial, namespace, wwid
+        raise ValueError("cross-boot NVMe reconciliation requires a registered namespace EUI, NGUID, or UUID")
+    raise ValueError("cross-boot installation reconciliation requires a fixed SATA disk or an identified NVMe namespace")
+
+
+def require_reboot_target(planned, observed):
+    """Require a persistent device identity in place of the expired Linux generation."""
+    planned_identity = _reboot_disk_identity(planned)
+    observed_identity = _reboot_disk_identity(observed)
+    if planned["boot_id"] == observed["boot_id"]:
+        raise ValueError("cross-boot installation reconciliation requires a different Linux boot")
+    if (planned_identity != observed_identity
+            or any(planned.get(key) != observed.get(key) for key in (
+                "size_bytes", "logical_block_bytes", "physical_block_bytes", "read_only"))):
+        raise ValueError("target disk persistent identity or geometry differs from the installation plan")
 
 
 def require_unallocated(fd, path: Path):

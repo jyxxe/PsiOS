@@ -371,6 +371,43 @@ fn native_capacity(directory: &rustix::fd::OwnedFd) -> Option<NativeCapacity> {
     })
 }
 
+fn native_backing_disk(mounts: &[Mount]) -> Value {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+
+    let volume = |path: &str| {
+        mounts.iter().find(|mount| {
+            mount.filesystem_type == "ext4"
+                && matches!(&mount.mount_point, LinuxPath::Text(point) if point == path)
+        })
+    };
+    let (Some(state), Some(home)) = (volume("/var/lib"), volume("/mnt/psios-homes")) else {
+        return json!({"status": "Unavailable"});
+    };
+    let number = |device: &Device| format!("{}:{}", device.major, device.minor);
+    let result = super::block::native_backing_disk(&number(&state.device), &number(&home.device));
+    let current = |path, id| {
+        statx(
+            CWD,
+            path,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::MNT_ID,
+        )
+        .is_ok_and(|mount| {
+            mount.stx_mask & StatxFlags::MNT_ID.bits() != 0 && mount.stx_mnt_id == id
+        })
+    };
+    if !current("/var/lib", u64::from(state.mount_id))
+        || !current("/mnt/psios-homes", u64::from(home.mount_id))
+    {
+        return json!({"status": "Unavailable"});
+    }
+    match result {
+        Ok(value) => value,
+        Err(error) if error.0.code == "PreconditionFailed" => json!({"status": "Mismatch"}),
+        Err(_) => json!({"status": "Unavailable"}),
+    }
+}
+
 pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
     use rustix::fs::{AtFlags, CWD, Mode, OFlags, Statx, StatxFlags, open, statx};
 
@@ -378,6 +415,7 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
     let mounts = table(crate::linux_proc::file(&thread, "mountinfo")?)?;
     let mut storage = serde_json::Map::new();
     for (key, path) in [
+        ("system_root", "/"),
         ("state", "/var/lib"),
         ("home", "/mnt/psios-homes"),
         ("operator_home", "/home/psios"),
@@ -418,7 +456,8 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
             statx(&directory, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
                 .map_err(|_| changed())?,
         )?;
-        let capacity = (mount.filesystem_type == "ext4")
+        let capacity = (mount.filesystem_type == "ext4"
+            || (path == "/" && mount.filesystem_type == "tmpfs"))
             .then(|| native_capacity(&directory))
             .flatten();
         check_mount(
@@ -442,6 +481,7 @@ pub(crate) fn native_storage(root: &rustix::fd::OwnedFd) -> Result<Value> {
             }),
         );
     }
+    storage.insert("backing_disk".into(), native_backing_disk(&mounts));
     Ok(Value::Object(storage))
 }
 

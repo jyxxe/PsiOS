@@ -2,9 +2,12 @@
 mod artifact;
 mod backup;
 mod client;
+mod conversation;
 mod device_inventory;
+mod flatpak;
 mod mcp;
 mod model;
+mod node_credentials;
 mod project;
 mod retention;
 mod schedule;
@@ -16,10 +19,20 @@ pub use artifact::{
     ArtifactUploadUsage, PreparedArtifactStage,
 };
 pub use backup::{BackupChunk, BackupMember, BackupMemberReceipt};
+pub use conversation::{
+    ConversationExportCursor, ConversationExportPage, ConversationExportRequest,
+    MAX_LOCAL_CONVERSATION_MESSAGES,
+};
 pub use device_inventory::{
     BlockInventoryCursor, BlockInventoryQuery, DeviceInventoryCursor, DeviceInventoryQuery,
-    MAX_BLOCK_INVENTORY_PAGE, MAX_DEVICE_INVENTORY_PAGE, MAX_PCI_INVENTORY_ROWS,
-    MAX_USB_INVENTORY_ROWS,
+    MAX_BLOCK_INVENTORY_PAGE, MAX_DEVICE_INVENTORY_PAGE, MAX_FLATPAK_INVENTORY_ROWS,
+    MAX_KERNEL_MODULE_INVENTORY_ROWS, MAX_PCI_INVENTORY_ROWS, MAX_USB_INVENTORY_ROWS,
+    PciInventoryQuery,
+};
+pub use flatpak::{
+    FlatpakContextQuery, FlatpakDeploymentRevision, FlatpakRuntimeObservation,
+    FlatpakRuntimeTaskResult, FlatpakScope, MAX_FLATPAK_RUNTIME_RESULT_BYTES,
+    NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL,
 };
 pub use mcp::{
     LocalReadBinding, LocalReadTool, LocalReadToolsRequest, MAX_LOCAL_READ_BINDINGS,
@@ -28,10 +41,25 @@ pub use mcp::{
     VolumeFileChunkQuery, VolumeFilesQuery, valid_volume_entry_revision,
 };
 pub use model::*;
+pub use node_credentials::{
+    ClusterController, ClusterControllerState, ClusterJoinEvidence, ClusterJoinTranscript,
+    ClusterMember, ClusterMemberPage, ClusterMemberState, NODE_JOIN_PROOF_DOMAIN, NodeCredential,
+    NodeCredentialState, NodeJoinCancellation, NodeJoinChallenge, NodeJoinChallengeInput,
+    NodeJoinChallengeState, NodeJoinConfirmation, NodeJoinProof, SignedClusterJoinOffer,
+    SignedNodeJoinProof, valid_node_join_challenge,
+};
+mod node_profile;
+pub use node_profile::{
+    ClusterMemberCompatibility, ClusterMemberCompatibilityEvidence, NODE_CLUSTER_PROTOCOL,
+    NodeClusterProfile, NodeClusterWorkAvailability, NodeCompatibilityVerdict, NodeSchedulingMode,
+    SignedNodeClusterProfile,
+};
 pub use project::*;
 pub use retention::*;
 pub use schedule::ScheduleRenewalRequest;
-pub use volume_file::{MAX_VOLUME_FILE_READ_BYTES, MAX_VOLUME_FILE_READ_CHUNK_BYTES};
+pub use volume_file::{
+    MAX_VOLUME_FILE_READ_BYTES, MAX_VOLUME_FILE_READ_CHUNK_BYTES, valid_volume_edit_text,
+};
 mod secret;
 pub use secret::MAX_SECRET_BYTES;
 pub use work_admission::*;

@@ -1,5 +1,8 @@
 //! The bounded set of diagnostics available through local adapters.
-use crate::{BlockInventoryQuery, DeviceInventoryQuery, MAX_DEVICE_INVENTORY_PAGE, ResourceRef};
+use crate::{
+    BlockInventoryQuery, DeviceInventoryQuery, FlatpakContextQuery, MAX_DEVICE_INVENTORY_PAGE,
+    NODE_FLATPAK_CONTEXT_TOOL, NODE_FLATPAK_RUNTIME_TOOL, PciInventoryQuery, ResourceRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -111,6 +114,10 @@ pub enum LocalReadTool {
     NodeResolver,
     #[serde(rename = "node.pci")]
     NodePci,
+    #[serde(rename = "node.kernel_modules")]
+    NodeKernelModules,
+    #[serde(rename = "node.flatpak_apps")]
+    NodeFlatpakApplications,
     #[serde(rename = "node.usb")]
     NodeUsb,
 }
@@ -124,6 +131,8 @@ impl LocalReadTool {
             Self::NodeDevices => "node.devices",
             Self::NodeResolver => "node.resolver",
             Self::NodePci => "node.pci",
+            Self::NodeKernelModules => "node.kernel_modules",
+            Self::NodeFlatpakApplications => "node.flatpak_apps",
             Self::NodeUsb => "node.usb",
         }
     }
@@ -135,6 +144,8 @@ impl LocalReadTool {
                 | Self::NodeDevices
                 | Self::NodeResolver
                 | Self::NodePci
+                | Self::NodeKernelModules
+                | Self::NodeFlatpakApplications
                 | Self::NodeUsb
         )
     }
@@ -162,7 +173,15 @@ pub enum LocalReadBinding {
     #[serde(rename = "node.resolver")]
     NodeResolver {},
     #[serde(rename = "node.pci")]
-    NodePci(DeviceInventoryQuery),
+    NodePci(PciInventoryQuery),
+    #[serde(rename = "node.kernel_modules")]
+    NodeKernelModules(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_apps")]
+    NodeFlatpakApplications(DeviceInventoryQuery),
+    #[serde(rename = "node.flatpak_context")]
+    NodeFlatpakContext(FlatpakContextQuery),
+    #[serde(rename = "node.flatpak_runtime")]
+    NodeFlatpakRuntime(FlatpakContextQuery),
     #[serde(rename = "node.usb")]
     NodeUsb(DeviceInventoryQuery),
     #[serde(rename = "volume.usage")]
@@ -197,7 +216,13 @@ impl From<LocalReadTool> for LocalReadBinding {
             LocalReadTool::NodeInventory => Self::NodeInventory {},
             LocalReadTool::NodeDevices => Self::NodeDevices(BlockInventoryQuery::default()),
             LocalReadTool::NodeResolver => Self::NodeResolver {},
-            LocalReadTool::NodePci => Self::NodePci(DeviceInventoryQuery::default()),
+            LocalReadTool::NodePci => Self::NodePci(PciInventoryQuery::default()),
+            LocalReadTool::NodeKernelModules => {
+                Self::NodeKernelModules(DeviceInventoryQuery::default())
+            }
+            LocalReadTool::NodeFlatpakApplications => {
+                Self::NodeFlatpakApplications(DeviceInventoryQuery::default())
+            }
             LocalReadTool::NodeUsb => Self::NodeUsb(DeviceInventoryQuery::default()),
         }
     }
@@ -212,6 +237,10 @@ impl LocalReadBinding {
             Self::NodeDevices(_) => LocalReadTool::NodeDevices.name(),
             Self::NodeResolver {} => LocalReadTool::NodeResolver.name(),
             Self::NodePci(_) => LocalReadTool::NodePci.name(),
+            Self::NodeKernelModules(_) => LocalReadTool::NodeKernelModules.name(),
+            Self::NodeFlatpakApplications(_) => LocalReadTool::NodeFlatpakApplications.name(),
+            Self::NodeFlatpakContext(_) => NODE_FLATPAK_CONTEXT_TOOL,
+            Self::NodeFlatpakRuntime(_) => NODE_FLATPAK_RUNTIME_TOOL,
             Self::NodeUsb(_) => LocalReadTool::NodeUsb.name(),
             Self::VolumeUsage { .. } => "volume.usage",
             Self::VolumeFiles { .. } => "volume.files",
@@ -229,13 +258,31 @@ impl LocalReadBinding {
             Self::NodeDevices(_) => Some(LocalReadTool::NodeDevices),
             Self::NodeResolver {} => Some(LocalReadTool::NodeResolver),
             Self::NodePci(_) => Some(LocalReadTool::NodePci),
+            Self::NodeKernelModules(_) => Some(LocalReadTool::NodeKernelModules),
+            Self::NodeFlatpakApplications(_) => Some(LocalReadTool::NodeFlatpakApplications),
             Self::NodeUsb(_) => Some(LocalReadTool::NodeUsb),
-            Self::VolumeUsage { .. }
+            Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
+            | Self::VolumeUsage { .. }
             | Self::VolumeFiles { .. }
             | Self::VolumeReadChunk { .. }
             | Self::ServiceInspect { .. }
             | Self::ApplicationInspect { .. } => None,
         }
+    }
+
+    pub fn requires_node_scope(&self) -> bool {
+        self.requires_exact_deployment()
+            || self
+                .unbound_tool()
+                .is_some_and(LocalReadTool::requires_node_scope)
+    }
+
+    pub fn requires_exact_deployment(&self) -> bool {
+        matches!(
+            self,
+            Self::NodeFlatpakContext(_) | Self::NodeFlatpakRuntime(_)
+        )
     }
 
     /// Resource ID and kind selected by deployment configuration.
@@ -251,6 +298,10 @@ impl LocalReadBinding {
             | Self::NodeInventory {}
             | Self::NodeResolver {}
             | Self::NodePci(_)
+            | Self::NodeKernelModules(_)
+            | Self::NodeFlatpakApplications(_)
+            | Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
             | Self::NodeUsb(_)
             | Self::NodeDevices(_) => None,
         }
@@ -261,7 +312,15 @@ impl LocalReadBinding {
         let Some((id, _)) = self.target() else {
             return Some(match self {
                 Self::NodeDevices(query) => json!(query),
-                Self::NodePci(query) | Self::NodeUsb(query) => {
+                Self::NodeFlatpakContext(query) | Self::NodeFlatpakRuntime(query) => json!(query),
+                Self::NodePci(query) => {
+                    let mut page = query.clone();
+                    page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
+                    json!(page)
+                }
+                Self::NodeUsb(query)
+                | Self::NodeKernelModules(query)
+                | Self::NodeFlatpakApplications(query) => {
                     let mut page = query.clone();
                     page.limit.get_or_insert(MAX_DEVICE_INVENTORY_PAGE);
                     json!(page)
@@ -307,6 +366,10 @@ impl LocalReadBinding {
             | Self::NodeInventory {}
             | Self::NodeResolver {}
             | Self::NodePci(_)
+            | Self::NodeKernelModules(_)
+            | Self::NodeFlatpakApplications(_)
+            | Self::NodeFlatpakContext(_)
+            | Self::NodeFlatpakRuntime(_)
             | Self::NodeUsb(_)
             | Self::NodeDevices(_) => unreachable!(),
         }

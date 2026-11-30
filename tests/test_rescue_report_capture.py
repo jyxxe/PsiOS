@@ -22,6 +22,12 @@ finally:
 
 
 class RescueReportCaptureTests(unittest.TestCase):
+    def test_direct_command_can_display_help(self):
+        result = subprocess.run([sys.executable, RESCUE / "inspect.py", "--help"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage: inspect.py", result.stdout)
+
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="psios-test-rescue-report-")
         self.addCleanup(work.cleanup)

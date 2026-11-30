@@ -1,8 +1,11 @@
 //! Linux observation and the operator's explicit systemd allowlist.
 pub mod block;
 pub(crate) mod block_device;
+pub(crate) mod credentials;
+pub(crate) mod flatpak;
 mod inventory;
 pub mod journal;
+pub(crate) mod modules;
 pub(crate) mod mounts;
 pub mod network;
 pub(crate) mod pci;
@@ -307,6 +310,11 @@ pub fn perform(w: &Work, checkpoint: impl FnOnce(&Value) -> Result<()>) -> Resul
         Action::Resolver {} => network::resolver::observe(),
         Action::Pci(query) => pci::observe(w, query),
         Action::Usb(query) => usb::observe(w, query),
+        Action::OciRuntime {} => crate::apps::observe_runtime(&w.cfg),
+        Action::KernelModules(query) => modules::observe(w, query),
+        Action::FlatpakApplications(query) => flatpak::observe(w, query),
+        Action::FlatpakContext(query) => flatpak::context::observe(query),
+        Action::FlatpakRuntime(query) => flatpak::runtime::observe(query),
         Action::RoutingRules(q) => network::observe_rules(q, w),
         Action::Processes(p) => process::page(&w.target.id, p),
         Action::InspectProcess(expected) => process::inspect(&w.target.id, expected),

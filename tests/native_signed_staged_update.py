@@ -14,9 +14,10 @@ import uuid
 
 import pefile
 
-from native_disk import REPO, password, sha
+from native_disk import REPO, check_deployment_os_release, password, sha
 from native_secure_boot import EFI_FILE, check_firmware, create_signer, secure_vm, signing_args
-from native_staged_update import digest_map, durable_fact, invoke, refused, succeeded, validate_bundle
+from native_staged_update import digest_map, durable_fact, invoke, refused, succeeded, validate_bundle, verify_staged_bundle
+from native_uefi_boot import read_firmware
 from native_upgrade import shutdown
 
 
@@ -40,19 +41,45 @@ def verify_uki(work, disk, build, cert, other_cert):
         image.close()
 
 
-def boot_operator(console, operator, admin, build):
+def boot_operator(console, operator, admin, build, *, check_native_status=True):
     console.login("root", admin)
-    check_firmware(console)
+    entries = None
+    if build.get("uefi_boot_entries"):
+        kernel = console.run("dmesg | grep -Ei 'secure.boot|lockdown' || true").lower()
+        assert "secure boot enabled" in kernel or "locked down from efi secure boot" in kernel, kernel
+        entries = read_firmware(console)
+        record = json.loads(console.run("cat /run/psios-boot.json"))
+        assert record["uefi_boot_entries"] == entries, (record, entries)
+    else:
+        check_firmware(console)
     console.send("exit")
     console.login("psios", operator)
     manifest = json.loads(console.run("cat /psios-deployment.json"))
     assert manifest["secure_boot"] == build["secure_boot"], manifest
     assert console.run("cat /psios-source") == build["source_commit"]
     assert console.run("sha256sum /psios-deployment.json").split()[0] == build["deployment_manifest_sha256"]
+    if build.get("secure_boot_enforcement_required"):
+        assert manifest["secure_boot_enforcement_required"] is True, manifest
+        record = json.loads(console.run("cat /run/psios-boot.json"))
+        assert record["format"] == 1 and record["secure_boot"] == "Enforced", record
+        assert record["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id"), record
+        assert record["deployment_manifest_sha256"] == "sha256:" + build["deployment_manifest_sha256"], record
+        if entries is not None:
+            assert record["uefi_boot_entries"] == entries, record
+        if check_native_status:
+            status = json.loads(console.run("psiosctl native-status"))
+            assert status["secure_boot_required"] is True and status["secure_boot_observation"] == "Enforced", status
+            if entries is not None:
+                assert status["uefi_boot_entries"] == entries, status
+            assert status["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id")
+            assert status["deployment_manifest_sha256"] == "sha256:" + build["deployment_manifest_sha256"]
+        assert console.run("stat -c '%u:%g:%a:%h' /run/psios-boot.json") == "0:0:444:1"
+        console.run("test ! -w /run/psios-boot.json")
     return durable_fact(console)
 
 
-def isolated_boot(work, disk, code, original_vars, credentials, build, baseline, token, *, pace_commands=False):
+def isolated_boot(work, disk, code, original_vars, credentials, build, baseline, token, *, pace_commands=False,
+                  verify_os_release=False, check_native_status=True):
     operator, admin = credentials
     with tempfile.TemporaryDirectory(dir=work, prefix="secure-boot-view-") as directory:
         view = Path(directory)
@@ -63,7 +90,9 @@ def isolated_boot(work, disk, code, original_vars, credentials, build, baseline,
         succeeded(invoke(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw",
                           "-b", str(disk), overlay], 30))
         with secure_vm(view, overlay, disk_format="qcow2", pace_commands=pace_commands) as console:
-            observed = boot_operator(console, operator, admin, build)
+            observed = boot_operator(console, operator, admin, build, check_native_status=check_native_status)
+            if verify_os_release:
+                check_deployment_os_release(console, json.loads(console.run("cat /psios-deployment.json")))
             assert observed[0] == baseline[0], observed
             assert observed[1]["task_id"] == baseline[1]["task_id"] and observed[1]["deduplicated"] is True
             assert observed[2] == baseline[2] and observed[4] == baseline[4], observed
@@ -94,10 +123,11 @@ def exercise(args, work):
 
     old = work / "signed-before.raw"
     previous = work / "signed-before.json"
+    profile = ("--uefi-boot-entries",) if args.uefi_boot_entries else ()
     built = succeeded(invoke([sys.executable, "-B", args.previous_installer, old,
         "--kernel-iso", args.kernel_iso, "--core-archive", args.previous_archive,
         "--core-sha256", sha(args.previous_archive), "--console-hash", operator_hash,
-        "--root-console-hash", admin_hash, *signer], 330))
+        "--root-console-hash", admin_hash, *profile, *signer], 330))
     previous.write_text(built)
     previous.chmod(0o600)
     original_build = json.loads(built)
@@ -105,8 +135,10 @@ def exercise(args, work):
     assert signed["certificate_sha256"] == signer_digest and signed["efi_stub_sha256"] == sha(args.efi_stub), signed
     assert sha(old) == original_build["initial_image_sha256"], original_build
     token = secrets.token_hex(12)
+    check_previous_native_status = not args.previous_without_native_status
     with secure_vm(work, old, vars_file=original_vars.name) as console:
-        baseline = boot_operator(console, operator, admin, original_build)
+        baseline = boot_operator(console, operator, admin, original_build,
+                                 check_native_status=check_previous_native_status)
         console.run(f"printf '%s\\n' {shlex.quote(token)} > $HOME/signed-staged-update-fact; sync")
         shutdown(console, admin)
 
@@ -139,6 +171,7 @@ def exercise(args, work):
     stdout = succeeded(invoke(stage(output), 850))
     assert {entry.name for entry in work.iterdir()} == before | {output.name}, "stage leaked private scratch paths"
     build = validate_bundle(args, output, stdout, original_build, frozen, old, previous, code, original_vars, baseline[0])
+    verify_staged_bundle(args.controller, output)
     receipt = json.loads((output / "staged-update.json").read_bytes())
     assert build["secure_boot"] == signed and receipt["candidate"]["secure_boot"] == signed, receipt
     assert receipt["trial"]["secure_boot"] == {**signed, "status": "Enforced"}, receipt["trial"]
@@ -148,8 +181,10 @@ def exercise(args, work):
     bundle = digest_map(output.iterdir())
     verify_uki(work, candidate, build, cert, other_cert)
     credentials = (operator, admin)
-    active_boot = isolated_boot(work, candidate, code, original_vars, credentials, build, baseline, token)
-    old_boot = isolated_boot(work, old, code, original_vars, credentials, original_build, baseline, token)
+    active_boot = isolated_boot(work, candidate, code, original_vars, credentials, build, baseline, token,
+                                verify_os_release=True)
+    old_boot = isolated_boot(work, old, code, original_vars, credentials, original_build, baseline, token,
+                             check_native_status=check_previous_native_status)
     assert active_boot != old_boot
     assert digest_map(frozen) == frozen and digest_map(bundle) == bundle
     print("PASS signed staged update, exact UKI validation, and independent enforced Secure Boot")
@@ -162,6 +197,10 @@ def main():
     for flag in ("--efi-stub", "--kernel-iso", "--previous-archive", "--archive"):
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"))
+    parser.add_argument("--uefi-boot-entries", action="store_true",
+                        help="verify the UEFI boot entry profile using a previous installer that supports it")
+    parser.add_argument("--previous-without-native-status", action="store_true",
+                        help="use firmware evidence for an original Core predating native-status")
     parser.add_argument("--expected-source-format", type=int)
     parser.add_argument("--expected-target-format", type=int)
     args = parser.parse_args()

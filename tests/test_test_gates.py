@@ -4,12 +4,14 @@ from pathlib import Path
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-STARTUP = "PSIOS_TEST_"
-GATE = re.compile(r'skipUnless\(\s*os\.(?:getenv|environ\.get)\(\s*"([A-Z][A-Z0-9_]*)"')
+QUOTED = r"['\"]"
+GATE = re.compile(r'skipUnless\(\s*os\.(?:getenv|environ\.get)\(\s*' + QUOTED +
+                  r'([A-Z][A-Z0-9_]*)' + QUOTED)
 ALIAS = re.compile(r'^\s*([A-Z][A-Z0-9_]{2,})\s*=\s*os\.(?:getenv|environ\.get)'
-                   r'\(\s*"([A-Z][A-Z0-9_]*)"', re.MULTILINE)
+                   r'\(\s*' + QUOTED + r'([A-Z][A-Z0-9_]*)' + QUOTED, re.MULTILINE)
 ALIAS_GATE = re.compile(r'skipUnless\(\s*([A-Z][A-Z0-9_]{2,})\s*[,)]')
-ASSIGNED = re.compile(r'\b([A-Z][A-Z0-9_]{3,})\s*[:=]')
+ASSIGNED_AT_START = re.compile(r'([A-Z][A-Z0-9_]{3,})\s*[:=]')
+ASSIGNED_INLINE = re.compile(r'(?:^|\s)([A-Z][A-Z0-9_]{3,})=')
 
 # Gates that deliberately never run in the workflows. Every entry must explain
 # why, and how the test is meant to run instead.
@@ -61,11 +63,25 @@ def guarded_gates():
     return gates
 
 
+def assigned_in_text(text):
+    """Collect variable names a workflow assigns, ignoring comment text."""
+    names = set()
+    for line in text.splitlines():
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        match = ASSIGNED_AT_START.match(body)
+        if match:
+            names.add(match.group(1))
+        names.update(ASSIGNED_INLINE.findall(body))
+    return names
+
+
 def wired_gates():
     """Collect variable names assigned by any GitHub workflow."""
     names = set()
     for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
-        names.update(ASSIGNED.findall(path.read_text(encoding="utf-8", errors="replace")))
+        names.update(assigned_in_text(path.read_text(encoding="utf-8", errors="replace")))
     return names
 
 
@@ -83,6 +99,18 @@ class TestGateTest(unittest.TestCase):
                  '@unittest.skipUnless(PRIOR, "needs a fixture")\n'
         self.assertIn("PSIOS_TEST_ALIASED", gates_in_text(source))
         self.assertIn("PSIOS_VOLUME_MKDIR_PRIOR_BIN_DIR", self.gates)
+
+    def test_single_quoted_gates_are_scanned(self):
+        source = "skipUnless(" + "os.getenv('PSIOS_TEST_SINGLE')" + ")"
+        self.assertIn("PSIOS_TEST_SINGLE", gates_in_text(source))
+        alias = "PRIOR = os.environ.get('PSIOS_TEST_SINGLE_ALIAS')\n" \
+                "@unittest.skipUnless(PRIOR)\n"
+        self.assertIn("PSIOS_TEST_SINGLE_ALIAS", gates_in_text(alias))
+
+    def test_a_comment_does_not_wire_a_gate(self):
+        self.assertEqual(assigned_in_text("# PSIOS_TEST_COMMENTED: 1\n"), set())
+        self.assertEqual(assigned_in_text("PSIOS_TEST_COMMENTED: 1\n"), {"PSIOS_TEST_COMMENTED"})
+        self.assertIn("PSIOS_TEST_INLINE", assigned_in_text("PSIOS_TEST_INLINE=1 python3 -m unittest\n"))
 
     def test_an_unassigned_alias_gate_is_reported(self):
         gates = {"PSIOS_TEST_ALIASED": {"test_example.py"}}

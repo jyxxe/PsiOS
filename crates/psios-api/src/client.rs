@@ -29,7 +29,9 @@ pub fn write_frame(w: &mut impl Write, body: &[u8]) -> ApiResult<()> {
     }
     w.write_all(&(body.len() as u32).to_be_bytes())
         .and_then(|_| w.write_all(body))
-        .map_err(|_| ApiError::new("DependencyUnavailable", "socket write failed").into())
+        .map_err(|e| {
+            ApiError::new("DependencyUnavailable", format!("socket write failed: {e}")).into()
+        })
 }
 
 pub struct Client {
@@ -866,6 +868,30 @@ mod tests {
         os::unix::net::UnixListener,
         thread::{self, JoinHandle},
     };
+
+    struct BrokenWriter;
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(32))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_failure_names_the_os_reason() {
+        let error = write_frame(&mut BrokenWriter, b"body").unwrap_err();
+        assert_eq!(error.code, "DependencyUnavailable");
+        assert!(
+            error.message.starts_with("socket write failed: "),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("Broken pipe"), "{}", error.message);
+    }
 
     #[test]
     fn prepared_submission_observes_original_receipts_after_cancellation() {

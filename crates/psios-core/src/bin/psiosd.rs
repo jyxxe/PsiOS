@@ -241,7 +241,9 @@ fn read_bounded_document(
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{e}");
+        // A diagnostic that cannot be written must not turn a handled error into a panic
+        // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
+        let _ = writeln!(std::io::stderr(), "{e}");
         std::process::exit(1)
     }
 }

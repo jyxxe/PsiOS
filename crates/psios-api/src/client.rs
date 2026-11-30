@@ -359,9 +359,14 @@ impl Client {
             )?;
             let page: ArtifactChunk = serde_json::from_value(result).map_err(|_| invalid_page())?;
             if page.total_bytes > max_bytes {
-                return Err(
-                    ApiError::new("QuotaExceeded", "artifact exceeds client byte limit").into(),
-                );
+                return Err(ApiError::new(
+                    "QuotaExceeded",
+                    format!(
+                        "artifact {} is {} bytes, over the {max_bytes}-byte client limit",
+                        reference.resource_id, page.total_bytes
+                    ),
+                )
+                .into());
             }
             let data = STANDARD
                 .decode(page.data_base64)

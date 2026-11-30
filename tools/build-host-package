@@ -7,6 +7,16 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
 fi
 out=$(realpath -m -- "$1")
 if [[ -e $out || -L $out ]]; then echo "output directory already exists" >&2; exit 2; fi
+parent=$(dirname -- "$out")
+if [[ ! -d $parent ]]; then
+    echo "output parent directory does not exist: $parent" >&2
+    exit 2
+fi
+if ! probe=$(mktemp -d -- "$parent/.build-host-package.XXXXXX" 2>/dev/null); then
+    echo "cannot create a directory in the output parent: $parent" >&2
+    exit 2
+fi
+rmdir -- "$probe"
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 if [[ $(git -C "$root" rev-parse --is-shallow-repository) != false ]]; then
     echo "package ordering requires a full commit history (git fetch --unshallow)" >&2

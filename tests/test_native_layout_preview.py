@@ -81,11 +81,15 @@ class LayoutPreviewTest(unittest.TestCase):
             self.assertEqual(touched, set())
 
     def test_preview_rejects_upgrade_only_options(self):
-        result, created, touched = self.preview("--upgrade-from", "previous.raw")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--preview-layout", result.stderr)
-        self.assertEqual(created, [])
-        self.assertEqual(touched, set())
+        for options in (("--upgrade-from", "previous.raw"),
+                        ("--previous-receipt", "previous.json"),
+                        ("--source-size-bytes", "0"), ("--source-size-bytes", "1048576")):
+            with self.subTest(options=options):
+                result, created, touched = self.preview(*options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--preview-layout", result.stderr)
+                self.assertEqual(created, [])
+                self.assertEqual(touched, set())
 
     def test_build_invocations_still_report_each_missing_argument(self):
         digest = "a" * 64

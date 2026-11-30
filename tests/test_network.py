@@ -290,7 +290,8 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(read(submit({"family": family, "limit": 128}))["rules"], observed)
             self.assertEqual([(r["order"], r["priority"], r["table"], r["action"], r["goto_priority"], bool(r["flags"] & 2))
                               for r in observed],
-                             [(i, r["priority"], int(r.get("table", 0)), int(r.get("action", 2 if "goto" in r else 1)),
+                             [(i, r["priority"], int(r.get("table", 0)),
+                               int(r.get("action", 2 if "goto" in r else 3 if "nop" in r else 1)),
                                r.get("goto"), "not" in r) for i, r in enumerate(expected)])
 
         if reference or os.getenv("PSIOS_TEST_MUTATE_RULES"):

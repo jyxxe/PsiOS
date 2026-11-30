@@ -77,14 +77,16 @@ pub struct Output {
 }
 
 pub fn capture(cmd: Command, effect: bool, adapter: &str, timeout_seconds: u64) -> Result<Output> {
-    capture_window(
-        cmd,
-        effect,
-        adapter,
-        Duration::from_secs(timeout_seconds),
-        192 * 1024,
-        false,
-    )
+    capture_for(cmd, effect, adapter, Duration::from_secs(timeout_seconds))
+}
+
+pub(crate) fn capture_for(
+    cmd: Command,
+    effect: bool,
+    adapter: &str,
+    timeout: Duration,
+) -> Result<Output> {
+    capture_window(cmd, effect, adapter, timeout, 192 * 1024, false)
 }
 
 pub(crate) fn capture_tail(

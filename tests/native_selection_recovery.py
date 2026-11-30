@@ -308,6 +308,11 @@ def recover_boot(work, fixture, state, selected):
         assert stream.write(bytes([byte[0] ^ 1])) == 1
         os.fsync(stream.fileno())
         try:
+            changed = no_qemu(fixture.inspect(state), trace("inspect-changed-material"))
+            assert changed.returncode == 1 and not changed.stderr, changed
+            observation = json.loads(changed.stdout)
+            assert observation["status"] == "RecoveryRequired" and "boot_proof_sha256" not in observation, observation
+            assert "does not match its recorded deployment or material" in observation["reason"], observation
             rejected(no_qemu(reconcile(), trace("changed-material")), r"digest|bytes|changed|firmware|material")
             assert selection_bytes(state) == boundary and snapshot(proof_bytes) == proof_bytes
         finally:

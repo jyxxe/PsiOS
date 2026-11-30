@@ -15,6 +15,13 @@ if [ -e /psios-trial-config.sha256 ] || [ -L /psios-trial-config.sha256 ]; then
     trial_boot=yes
 fi
 
+kernel_boot_id() {
+    local identity
+    identity=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    printf '%s\n' "$identity" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    printf '%s\n' "$identity"
+}
+
 record_boot_failure() (
     record=/var/lib/.psios-boot-failure
     pending=/var/lib/.psios-boot-failure.pending
@@ -26,13 +33,79 @@ record_boot_failure() (
             [ "$(stat -c '%u:%g:%a:%h' "$path")" = 0:0:600:1 ] || return 1
         fi
     done
-    boot_id=$(cat /proc/sys/kernel/random/boot_id) || return 1
-    printf '%s\n' "$boot_id" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    boot_id=$(kernel_boot_id) || return 1
     umask 077
     rm -f "$pending" || return 1
     set -C
     printf '{"format":1,"boot_id":"%s","stage":"%s"}\n' "$boot_id" "$stage" > "$pending" || return 1
     sync -f /var/lib && mv -T "$pending" "$record" && sync -f /var/lib
+)
+
+efi_words() (
+    file=$1
+    kind=$2
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    bytes=$("$bb" od -An -v -tu1 -N133 "$file") || return 1
+    printf '%s\n' "$bytes" | "$bb" awk -v kind="$kind" '
+        { for (i = 1; i <= NF; i++) word[++n] = $i }
+        END {
+            if (n < 6 || n > 132 || n % 2 || word[2] || word[3] || word[4]) exit 1
+            if (kind == "current") {
+                if (n != 6 || word[1] != 6) exit 1
+                printf "%d", word[5] + 256 * word[6]
+                exit
+            }
+            if (word[1] != 7) exit 1
+            for (i = 5; i <= n; i += 2) {
+                value = word[i] + 256 * word[i + 1]
+                if (seen[value]++) exit 1
+                printf "%s%d", (i == 5 ? "" : ","), value
+            }
+        }'
+)
+
+read_uefi_boot_entries() (
+    suffix=8be4df61-93ca-11d2-aa0d-00e098032b8c
+    efivars=$(mktemp -d /run/.psios-efivars.XXXXXX) || return 1
+    mounted=no
+    trap 'if [ "$mounted" = yes ]; then "$bb" umount "$efivars" || "$bb" umount -l "$efivars" || :; fi;
+        "$bb" rmdir "$efivars" || :' EXIT
+    if ! "$bb" grep -wq efivarfs /proc/filesystems; then
+        "$bb" insmod /psios-efivarfs.ko || return 1
+    fi
+    "$bb" mount -t efivarfs -o ro,nosuid,nodev,noexec efivarfs "$efivars" || return 1
+    mounted=yes
+    current_file=$efivars/BootCurrent-$suffix
+    order_file=$efivars/BootOrder-$suffix
+    if [ ! -e "$current_file" ] || [ ! -e "$order_file" ]; then
+        entries='{"status":"Unavailable"}'
+    elif current=$(efi_words "$current_file" current) && order=$(efi_words "$order_file" order) &&
+            [ "$(efi_words "$current_file" current)" = "$current" ] &&
+            [ "$(efi_words "$order_file" order)" = "$order" ]; then
+        entries=$(printf '{"status":"Observed","current":%s,"order":[%s]}' "$current" "$order")
+    else
+        entries='{"status":"Invalid"}'
+    fi
+    "$bb" umount "$efivars" || return 1
+    mounted=no
+    printf '%s' "$entries"
+)
+
+record_boot_evidence() (
+    boot_id=$(kernel_boot_id) || return 1
+    digest=$(sha256sum /psios-deployment.json) || return 1
+    observed=Unmeasured
+    if [ "$secure_boot_enforced" = yes ]; then observed=Enforced; fi
+    entries='{"status":"Unavailable"}'
+    if [ -f /psios-efivarfs.ko ] && [ ! -L /psios-efivarfs.ko ]; then
+        entries=$(read_uefi_boot_entries) || entries='{"status":"Unavailable"}'
+    fi
+    umask 077
+    pending=$(mktemp /run/.psios-boot.XXXXXX) || return 1
+    trap 'rm -f -- "$pending"' EXIT
+    printf '{"format":1,"boot_id":"%s","deployment_manifest_sha256":"sha256:%s","secure_boot":"%s","uefi_boot_entries":%s}\n' \
+        "$boot_id" "${digest%% *}" "$observed" "$entries" > "$pending" &&
+        chmod 0444 "$pending" && mv -T "$pending" /run/psios-boot.json
 )
 
 record_boot_log() (
@@ -81,42 +154,21 @@ abort_boot() {
     if [ "$trial_boot" = yes ]; then
         printf '\nPSIOS-TRIAL/1 {"status":"Failed","stage":"%s"}\n' "$stage" >/dev/console || :
     fi
-    echo "PsiOS boot stopped at $stage; use external rescue media" >/dev/console || :
     if [ "$state_verified" = yes ] && ! record_boot_failure; then
         echo "PsiOS could not persist the boot failure on the verified state volume" >/dev/console || :
     fi
     if [ "$state_verified" = yes ] && ! record_boot_log "$stage"; then
         echo "PsiOS could not persist the local boot log" >/dev/console || :
     fi
+    if [ "$payload_verified" = yes ] && [ "$state_verified" = yes ] && [ "$stage" = authority ] &&
+        "$bb" sh /psios-maintenance; then
+        exec "$bb" init
+    fi
+    echo "PsiOS boot stopped at $stage; use external rescue media" >/dev/console || :
     if [ "$payload_verified" = yes ]; then
         "$bb" sh /psios-shutdown --mounts-only || :
     fi
     "$bb" poweroff -f
-}
-
-configured_hostname() {
-    local path=/var/lib/etc/hostname name bytes
-    if [ ! -e "$path" ] && [ ! -L "$path" ]; then
-        return 0
-    fi
-    [ -f "$path" ] && [ ! -L "$path" ] || return 1
-    case "$(stat -c '%u:%g:%a:%h' "$path")" in
-        0:0:444:1|0:0:644:1) ;;
-        *) return 1 ;;
-    esac
-    bytes=$(stat -c '%s' "$path")
-    [ "$bytes" -ge 1 ] && [ "$bytes" -le 64 ] || return 1
-    name=$(cat "$path")
-    case "$name" in
-        ""|-*|*-|*[!A-Za-z0-9-]*) return 1 ;;
-    esac
-    [ "${#name}" -le 63 ] || return 1
-    # Compare the raw file so embedded control bytes cannot disappear during
-    # command substitution. Accept the label with or without a final newline.
-    if ! printf '%s\n' "$name" | cmp -s - "$path"; then
-        printf '%s' "$name" | cmp -s - "$path" || return 1
-    fi
-    "$bb" hostname "$name"
 }
 
 machine_identity() {
@@ -184,6 +236,45 @@ install_default_hosts() {
     sync -f /etc
 }
 
+install_default_certificates() {
+    local directory changed=no store=/etc/ssl/certs/ca-certificates.crt alias=/etc/ssl/cert.pem
+    for directory in /etc/ssl /etc/ssl/certs; do
+        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+            mkdir -m 0755 "$directory" || return 1
+            changed=yes
+        fi
+        [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+        case "$(stat -c '%u:%g:%a' "$directory")" in
+            0:0:700|0:0:750|0:0:755) ;;
+            *) return 1 ;;
+        esac
+    done
+    if [ ! -e "$store" ] && [ ! -L "$store" ]; then
+        ln -s /psios-ca-certificates.crt "$store" || return 1
+        changed=yes
+    fi
+    if [ ! -e "$alias" ] && [ ! -L "$alias" ]; then
+        ln -s certs/ca-certificates.crt "$alias" || return 1
+        changed=yes
+    fi
+    if [ "$changed" = yes ]; then sync -f /etc; fi
+}
+
+install_os_release_link() (
+    path=/etc/os-release
+    [ ! -L "$path" ] || return 0
+    if [ -e "$path" ]; then
+        [ -f "$path" ] && [ "$(stat -c '%u:%g:%a:%h' "$path")" = 0:0:644:1 ] || return 0
+        printf '%s\n' 'NAME=PsiOS' 'ID=psios' 'PRETTY_NAME="PsiOS amd64 development image"' |
+            cmp -s - "$path" || return 0
+    fi
+    umask 077
+    pending=$(mktemp -d /etc/.psios-os-release.XXXXXX) || return 1
+    trap 'rm -f "$pending/os-release"; rmdir "$pending"' EXIT
+    ln -s ../usr/lib/os-release "$pending/os-release" && sync -f /etc &&
+        mv -T "$pending/os-release" "$path" && sync -f /etc
+)
+
 run_trial() {
     local config=/var/lib/etc/psios/core.json dir path manifest_digest
     stage=trial-configuration
@@ -207,14 +298,15 @@ run_trial() {
 
     stage=trial-authority
     . /psios-enroll
+    core_service_identity
     enrollment_marker /var/lib/initialization-issued
     for path in /var/lib/initialize-once /var/lib/enrollment-preparing /var/lib/enrollment-ready; do
         absent "$path"
     done
-    enrollment_dir /var/lib/psios 1000:1000:700
-    enrollment_dir /var/lib/psios.witness 1000:1000:700
-    printf 'psios-trial:x:1000:1000::/:/bin/sh\n' >> /etc/passwd
-    printf 'psios-trial:x:1000:\n' >> /etc/group
+    enrollment_dir /var/lib/psios "$core_private"
+    enrollment_dir /var/lib/psios.witness "$core_private"
+    printf 'psios-trial:x:%s:%s::/:/bin/sh\n' "$core_uid" "$core_uid" >> /etc/passwd
+    printf 'psios-trial:x:%s:\n' "$core_uid" >> /etc/group
     su -s /bin/sh psios-trial -c \
         'SQLITE_TMPDIR=/tmp exec /bin/busybox timeout -k 5 120 /bin/psiosd --config /psios-trial-core.json check' >/dev/null
 
@@ -233,6 +325,15 @@ run_trial() {
         "${manifest_digest%% *}" >/dev/console
     trap - EXIT
     exec "$bb" poweroff -f
+}
+
+enable_local_framebuffer() {
+    local module
+    for module in drm_client_lib drm_shmem_helper drm_kms_helper syscopyarea sysfillrect sysimgblt fb_sys_fops; do
+        modprobe "$module" || return 1
+    done
+    insmod /psios-drm-sysfb-helper.ko && insmod /psios-simpledrm.ko &&
+        grep -Eq '^[0-9]+ simpledrmdrmfb$' /proc/fb
 }
 
 trap abort_boot EXIT
@@ -301,10 +402,27 @@ if [ "${1-}" != --mounted-root ]; then
     mount --move /dev "$system_root/dev"
     exec "$bb" switch_root "$system_root" /psios-init --mounted-root
 fi
+stage=deployment-identity
+ln -sfn ../usr/lib/os-release /etc/os-release
 stage=timezone-data
 mkdir -p /usr/share/zoneinfo
 tar -xf /psios-zoneinfo.tar -C /usr/share/zoneinfo
 "$bb" hostname psios
+if [ -e /psios-usb-profile ] || [ -L /psios-usb-profile ]; then
+    stage=usb-inventory
+    [ -f /psios-usb-profile ] && [ ! -L /psios-usb-profile ] || exit 1
+    "$bb" grep -Eq '^[0-9a-f]{64}  /psios-usb-profile$' /psios-payload.sha256
+    printf 'XhciInventory\n' | "$bb" cmp -s - /psios-usb-profile
+    # Load the USB core with its authorization policy before any controller
+    # can configure a device, including devices attached before boot.
+    [ ! -e /sys/module/usbcore ] || exit 1
+    /usr/sbin/modprobe usbcore authorized_default=0
+    /usr/sbin/modprobe xhci_pci
+    for hub in /sys/bus/usb/devices/usb*; do
+        [ -e "$hub" ] || continue
+        [ "$(cat "$hub/authorized_default")" = 0 ] || exit 1
+    done
+fi
 if [ -f /psios-core-limits ]; then
     stage=core-resource-limits
     /bin/sh /psios-core-cgroup setup
@@ -318,6 +436,9 @@ if [ "$trial_boot" = no ]; then
     mkdir -p /run
     [ -d /run ] && [ ! -L /run ] || exit 1
     mount -t tmpfs -o nodev,nosuid,noexec,size=8m,nr_inodes=1024,mode=0755 tmpfs /run
+    if ! record_boot_evidence; then
+        echo 'PsiOS could not publish the current native boot evidence' >/dev/console
+    fi
     stage=shared-memory
     mkdir -p /dev/shm
     mount -t tmpfs -o nodev,nosuid,noexec,size=16m,nr_inodes=1024,mode=1777 tmpfs /dev/shm
@@ -365,24 +486,44 @@ stage=host-config
 [ "$(stat -c '%u:%g:%a' /var/lib/etc)" = 0:0:755 ]
 [ "$(stat -c '%u:%g:%a' /var/lib/etc/shadow)" = 0:0:600 ]
 stage=host-name
-configured_hostname
+/usr/bin/psios-hostname --boot
 stage=machine-identity
 machine_identity
 stage=host-config
 mount -o bind /var/lib/etc /etc
+if ! install_os_release_link; then
+    echo 'PsiOS deployment identity remains available at /usr/lib/os-release' >/dev/console
+fi
 stage=host-resolution
 install_default_hosts
-if [ -f /psios-core-limits ]; then
+if ! install_default_certificates; then
+    echo 'PsiOS could not register default TLS certificate paths; verified bundle at /psios-ca-certificates.crt' >/dev/console
+fi
+stage=core-service-identity
+. /psios-enroll
+core_service_identity
+[ "$(id -u "$core_user")" = "$core_uid" ] && [ "$(id -g "$core_user")" = "$core_uid" ]
+if [ -f /psios-core-limits ] || [ "$core_uid" = 1001 ]; then
     stage=core-service-config
     [ -f /etc/inittab ] && [ ! -L /etc/inittab ] || exit 1
     case "$(stat -c '%u:%g:%a:%h' /etc/inittab)" in
         0:0:600:1|0:0:644:1) ;;
         *) exit 1 ;;
     esac
-    [ "$(grep -Fxc '::respawn:/bin/sh /psios-core-cgroup serve' /etc/inittab)" = 1 ]
+    if [ -f /psios-core-limits ]; then
+        launcher='::respawn:/bin/sh /psios-core-cgroup serve'
+    else
+        launcher="::respawn:/bin/su -s /bin/sh psios-core -c 'exec /bin/psiosd serve'"
+    fi
+    [ "$(grep -Fxc "$launcher" /etc/inittab)" = 1 ]
 fi
-chmod 0700 /run/psios
-chown 1000:1000 /run/psios
+if [ "$core_uid" = 1001 ]; then
+    chown 1001:1000 /run/psios
+    chmod 2750 /run/psios
+else
+    chown 1000:1000 /run/psios
+    chmod 0700 /run/psios
+fi
 stage=home-mount
 mount -t ext4 -o nodev,nosuid "$home_device" /mnt/psios-homes
 check_home_directories
@@ -390,8 +531,14 @@ mkdir -p /home/psios
 mount -o bind /mnt/psios-homes/psios /home/psios
 mount -o bind /mnt/psios-homes/root /root
 stage=authority
-. /psios-enroll
 enroll_authority
+if [ "$core_uid" = 1001 ]; then
+    stage=owner-credential
+    publish_owner_credential
+fi
+if [ -f /psios-simpledrm.ko ] && ! enable_local_framebuffer; then
+    echo "PsiOS local text console could not enable the EFI framebuffer" >&2
+fi
 if ! record_boot_log bootstrapped; then
     echo "PsiOS could not persist the local boot log" >/dev/console || :
 fi

@@ -18,9 +18,15 @@ VERIFIED_CORE_SHA256 是上述完整归档核验后记录的 SHA-256。
 
 将 node-build.json 保存在节点外。首次启动前可核对 initial_image_sha256，
 启动后可核对 /psios-deployment.json 的 SHA-256 和记录的 Core 修订。
+新盘可传入 --usb-inventory，启用 PCI xHCI 枚举并将新增 USB 设备保持未授权。
+停机升级沿用构建回执中记录的 USB 配置。
 新盘可用 --state-mib 与 --home-mib 分别设置状态分区和主目录容量。
 默认及最小容量为 192 MiB 和 64 MiB，整盘上限为 8192 MiB。
 构建回执和来宾部署清单记录 geometry_mib。
+
+本目录的 bundle-layout 声明原生工具的归档结构。新源版本中的顶层
+常规文件随选定提交全部封装并列入 SHA256SUMS。较早版本沿用原有
+文件清单，以便重建既有归档。
 
 新盘也可用 native/install.py 安装到空白 Virtio、PCIe NVMe 或
 具有可核验序列号和 NAA WWID 的 SATA AHCI 块设备。
@@ -51,10 +57,16 @@ core_limits，停机升级继承这些限额。
       -drive if=virtio,format=raw,file=node.raw -boot order=c,strict=on \
       -display none -serial stdio -monitor none -nic none
 
+构建时加 --local-vt 可让 psios 在本机 tty1 使用同一密码登录。需要
+unsquashfs 提取固定内核的 EFI 帧缓冲模块。运行上述 QEMU 示例时可将
+-display none 替换为 -device VGA,addr=0x2 -display gtk。串口仍可用于维护。
+构建回执格式 14 记录本地控制台，停机升级沿用该配置。
+
 登录后可执行 psiosctl whoami。含 psios-mcp 的独立 Core 归档也将
 /bin/psios-mcp 纳入部署清单。STDIO 客户端凭独立 Agent 凭据和委托
 按需启动该程序。使用早期归档建盘时保留该归档提供的程序。外部只读核验使用同一归档的
 rescue/inspect.py，选择 --partition 2 --state /psios --uid 1000。
+使用 --separate-core-owner 制作的盘记录 SeparateOwnerV1；救援时使用 --uid 1001。
 可用 --secure-boot-key、--secure-boot-cert、--efi-stub 和 --efi-stub-sha256 构建由目标 UEFI 已登记证书签名的统一内核镜像。需要 ukify、sbsign、sbverify 和 OpenSSL。密钥文件须为构建者私有文件。签名证据位于回执的 secure_boot 字段，离线升级沿用同一证书。
 
 救援参数见 rescue/README.txt。本开发盘的验收范围是 amd64 UEFI 虚机。

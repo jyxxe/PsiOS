@@ -7,7 +7,7 @@ use crate::{
 use psios_api::{VERSION, id};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, process::Command};
+use std::{collections::BTreeMap, os::unix::fs::FileTypeExt, process::Command};
 
 pub(crate) mod artifact_install;
 pub(crate) mod attached_read;
@@ -27,6 +27,9 @@ pub(crate) mod restore_archive;
 pub(crate) mod restore_image;
 pub(crate) mod stop;
 pub(crate) mod volume_rebind;
+
+pub(crate) const RUN_TMPFS_FORMAT: u32 = crate::node::credentials::FORMAT + 1;
+const MAX_EPHEMERAL_BYTES: u64 = 64 * 1024 * 1024;
 
 fn environment(env: &BTreeMap<String, String>) -> Result<()> {
     require(
@@ -89,13 +92,26 @@ pub fn validate(s: &Install) -> Result<()> {
         &format!("OCI pid limit {} must be between 4 and 256", s.pids_max),
     )?;
     require(
-        (4096..=64 * 1024 * 1024).contains(&s.ephemeral_max_bytes),
+        (4096..=MAX_EPHEMERAL_BYTES).contains(&s.ephemeral_max_bytes),
         "InvalidArgument",
         &format!(
-            "OCI ephemeral storage limit {} bytes must be between 4096 and 67108864 bytes",
-            s.ephemeral_max_bytes
+            "OCI ephemeral storage limit {} bytes must be between 4096 and {} bytes",
+            s.ephemeral_max_bytes, MAX_EPHEMERAL_BYTES
         ),
     )?;
+    if let Some(run) = s.run_max_bytes {
+        let page = rustix::param::page_size() as u64;
+        require(
+            (4096..=MAX_EPHEMERAL_BYTES).contains(&run)
+                && run.is_multiple_of(page)
+                && run + s.ephemeral_max_bytes.next_multiple_of(page) <= MAX_EPHEMERAL_BYTES,
+            "InvalidArgument",
+            &format!(
+                "OCI run tmpfs limit {} bytes must be page-aligned and leave room for the ephemeral storage limit",
+                run
+            ),
+        )?;
+    }
     if let Some(probe) = &s.health_check {
         probe.validate()?;
     }
@@ -232,6 +248,10 @@ fn launch_from_history(
             .and_then(|s| s.parse::<u64>().ok())
             .ok_or_else(|| err("InvalidArgument", "invalid release resource limit"))
     };
+    let run_max_bytes = r
+        .get("run_max_bytes")
+        .map(|_| count("run_max_bytes"))
+        .transpose()?;
     let launch = decode(&json!({
         "name": app.spec["name"],
         "release_version": release.body["release_version"],
@@ -243,6 +263,7 @@ fn launch_from_history(
         "memory_max_bytes": count("memory_max_bytes")?,
         "pids_max": count("pids_max")?,
         "ephemeral_max_bytes": count("ephemeral_max_bytes")?,
+        "run_max_bytes": run_max_bytes,
         "volume_access": access,
         "health_check": health::release(conn, &release, &spec, &image)?
     }))?;
@@ -366,10 +387,51 @@ pub fn preflight(db: &Db<'_>, w: &Work) -> Result<()> {
     Ok(())
 }
 struct Engine<'a>(&'a Config);
+
+pub(crate) const RUNTIME_OBSERVATION_TOOL: &str = "node.oci_runtime";
+pub(crate) const RUNTIME_OBSERVATION_FORMAT: u32 =
+    crate::cluster::COMPATIBILITY_EVIDENCE_FORMAT + 1;
+
+pub(crate) fn observe_runtime(config: &Config) -> Result<Value> {
+    let boot = crate::linux_clock::boot_id()?;
+    let mut report = if rustix::process::geteuid().is_root() {
+        json!({"status":"Unsupported", "reason":"NonRootCoreRequired"})
+    } else {
+        match Engine(config).check_engine() {
+            Ok(engine) => json!({
+                "status":"Available", "cgroup_version":if engine.unified_cgroups { 2 } else { 1 },
+                "seccomp_profile":"Builtin",
+            }),
+            Err(error) if error.0.code == "UnsupportedCapability" => {
+                json!({"status":"Unsupported", "reason":"RequiredEngineControlsUnavailable"})
+            }
+            Err(_) => json!({"status":"Unavailable", "reason":"EngineInformationUnavailable"}),
+        }
+    };
+    report["driver"] = json!("Docker");
+    report["boot_id"] = json!(boot);
+    report["observed_at"] = json!(now());
+    Ok(report)
+}
+
 struct EngineProfile {
     id: String,
     unified_cgroups: bool,
 }
+
+pub(crate) fn confirms_runtime_limits(limits: &Value) -> bool {
+    match limits["source"].as_str() {
+        Some("LinuxCgroupV2") => {
+            let isolation = &limits["process_isolation"];
+            isolation["seccomp_mode"] == 2
+                && isolation["no_new_privileges"] == true
+                && isolation["capability_sets_empty"] == true
+        }
+        Some("DockerCgroupV1") => true,
+        _ => false,
+    }
+}
+
 impl EngineProfile {
     fn observe_controls(
         &self,
@@ -493,25 +555,48 @@ impl Engine<'_> {
         Ok(inspection)
     }
     fn check_engine(&self) -> Result<EngineProfile> {
+        require(
+            self.0
+                .docker_socket
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_socket()),
+            "DependencyUnavailable",
+            "local OCI engine socket unavailable",
+        )?;
         let out = self.command(&["info", "--format", "{{json .}}"].map(String::from), false)?;
+        require(
+            !out.truncated,
+            "DependencyUnavailable",
+            "OCI engine information exceeds the observation limit",
+        )?;
         let v: Value = serde_json::from_slice(&out.stdout)
             .map_err(|_| err("DependencyUnavailable", "cannot inspect engine limits"))?;
-        require(
-            v["MemoryLimit"] == true
-                && v["SwapLimit"] == true
-                && v["CpuCfsQuota"] == true
-                && v["PidsLimit"] == true
-                && v["SecurityOptions"].as_array().is_some_and(|a| {
-                    a.iter()
-                        .any(|x| x.as_str().is_some_and(|x| x.contains("seccomp")))
-                }),
-            "UnsupportedCapability",
-            "engine lacks required cgroup or seccomp enforcement",
-        )?;
         let engine = v["ID"]
             .as_str()
             .filter(|id| (16..=128).contains(&id.len()))
-            .ok_or_else(|| err("UnsupportedCapability", "engine identity unavailable"))?;
+            .ok_or_else(|| err("DependencyUnavailable", "engine identity unavailable"))?;
+        require(
+            v["OSType"] == "linux"
+                && v["MemoryLimit"] == true
+                && v["SwapLimit"] == true
+                && v["CpuCfsQuota"] == true
+                && v["PidsLimit"] == true,
+            "UnsupportedCapability",
+            "OCI runtime requires a Linux engine with CPU, memory, swap, and PID controls",
+        )?;
+        require(
+            v["SecurityOptions"].as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|option| {
+                        *option == "name=seccomp" || option.starts_with("name=seccomp,")
+                    })
+                    .eq(["name=seccomp,profile=builtin"])
+            }),
+            "UnsupportedCapability",
+            "OCI runtime requires the built-in Docker seccomp profile",
+        )?;
         let unified_cgroups = match v["CgroupVersion"].as_str() {
             Some("1") => false,
             Some("2") => {
@@ -725,8 +810,12 @@ pub fn start(
             s.cpu_millicores / 1000,
             s.cpu_millicores % 1000
         ),
-        format!("--tmpfs=/tmp:{}", tmpfs_options(s.ephemeral_max_bytes)),
     ]);
+    args.extend(
+        tmpfs_mounts(s)
+            .into_iter()
+            .map(|(path, options)| format!("--tmpfs={path}:{options}")),
+    );
     if let Some(data) = &w.data {
         let path = data
             .to_str()
@@ -782,20 +871,26 @@ pub fn start(
         "OutcomeUnknown",
         "created OCI attempt identity differs from the checkpoint",
     )?;
-    if let Err(error) = verify_isolation(w, &v, s, &user) {
-        if error.0.code == "PreconditionFailed"
-            && e.discard_unstarted(w, &cid, &engine.id, &attempt)
-                .unwrap_or(false)
+    let verified = verify_isolation(w, &v, s, &user).and_then(|()| {
+        let current = e.check_engine()?;
+        require(
+            current.id == engine.id && current.unified_cgroups == engine.unified_cgroups,
+            "PreconditionFailed",
+            "OCI engine or cgroup profile changed after container creation",
+        )
+    });
+    if let Err(error) = verified {
+        if matches!(
+            error.0.code.as_str(),
+            "PreconditionFailed" | "UnsupportedCapability"
+        ) && e
+            .discard_unstarted(w, &cid, &engine.id, &attempt)
+            .unwrap_or(false)
         {
             return Err(error);
         }
         return Err(err("OutcomeUnknown", error.0.message));
     }
-    require(
-        e.identity().is_ok_and(|id| id == engine.id),
-        "OutcomeUnknown",
-        "engine changed after container creation",
-    )?;
     if let Err(denial) = checkpoint(host::Checkpoint::OciStart {
         engine: &engine.id,
         container: &cid,
@@ -852,6 +947,17 @@ pub fn start(
 }
 fn tmpfs_options(bytes: u64) -> String {
     format!("rw,noexec,nosuid,nodev,size={bytes}")
+}
+
+fn tmpfs_mounts(install: &Install) -> BTreeMap<&'static str, String> {
+    let mut mounts = BTreeMap::from([("/tmp", tmpfs_options(install.ephemeral_max_bytes))]);
+    if let Some(limit) = install.run_max_bytes {
+        let uid = rustix::process::geteuid().as_raw();
+        let gid = rustix::process::getegid().as_raw();
+        let options = tmpfs_options(limit);
+        mounts.insert("/run", format!("{options},mode=0700,uid={uid},gid={gid}"));
+    }
+    mounts
 }
 
 fn no_entries(value: &Value) -> bool {
@@ -918,7 +1024,7 @@ fn verify_static_isolation(
     });
     require(
         approved_mounts(data, v, s.volume_access())
-            && h["Tmpfs"] == json!({"/tmp":tmpfs_options(s.ephemeral_max_bytes)})
+            && h["Tmpfs"] == json!(tmpfs_mounts(s))
             && v["Config"]["User"] == user
             && h["NetworkMode"] == "none"
             && h["IpcMode"] == "none"
@@ -1144,7 +1250,7 @@ fn record_release(
     } else {
         json!([])
     };
-    let spec = json!({
+    let mut spec = json!({
         "schema_version": VERSION,
         "release_spec_id": specid,
         "execution": {"argv": s.argv, "working_directory": "/", "environment": s.environment},
@@ -1184,6 +1290,9 @@ fn record_release(
         "dependency_release_refs": [],
         "backup_scope_ref": db.get("local-backup")?.reference()
     });
+    if let Some(limit) = s.run_max_bytes {
+        spec["resources"]["run_max_bytes"] = json!(limit.to_string());
+    }
     let spec = db.create("ApplicationReleaseSpec", &specid, owner, json!({}), spec)?;
     let health_check_ref = health::pin(db, &spec, &image, s.health_check.as_ref())?;
     let volumes = if has_volume {

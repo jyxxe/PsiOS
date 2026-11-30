@@ -15,7 +15,9 @@ import subprocess
 import sys
 import tempfile
 
-from native_disk import REPO, boot, call, check_state, extract_partition, password, replace_partition, sha
+from native_disk import (
+    REPO, boot, call, check_deployment_os_release, check_state, extract_partition, password, replace_partition, sha,
+)
 from native_boot_tools import TOOLS
 from native_upgrade import STATE_MIB, STATE_OFFSET, shutdown
 
@@ -57,6 +59,60 @@ def refused(work, command, message, *, timeout=100, env=None):
     assert re.search(message, result.stderr + result.stdout, re.I), result.stderr[-2400:]
     assert {path.name for path in work.iterdir()} == before, "refusal left filesystem changes in the work directory"
     return result
+
+
+def verify_staged_bundle(controller, output, *, check_refusals=False):
+    stage_path = output / "staged-update.json"
+    stage = json.loads(stage_path.read_bytes())
+    candidate = output / "candidate.raw"
+    prefix = [sys.executable, "-B", controller.with_name("activate_update.py"), "verify-stage",
+              "--stage-dir", output, "--stage-receipt-sha256"]
+    command = [*prefix, sha(stage_path)]
+    before = digest_map(output.iterdir())
+    mode = candidate.stat().st_mode & 0o777
+    candidate.chmod(0o400)
+    try:
+        report = json.loads(succeeded(invoke(command, 90)))
+        assert (candidate.stat().st_mode & 0o777) == 0o400
+    finally:
+        candidate.chmod(mode)
+    assert report == {
+        "format": 1, "status": "VerifiedStage", "rollback_mode": "ManualRecoveryOnly",
+        "stage_receipt_sha256": sha(stage_path),
+        "candidate_receipt_sha256": sha(output / "candidate-build.json"),
+        "candidate_sha256": before[candidate], "source_sha256": stage["source"]["image_sha256"],
+        "deployment_manifest_sha256": stage["candidate"]["deployment_manifest_sha256"],
+        "firmware_code_sha256": stage["inputs"]["firmware_code_sha256"],
+        "firmware_vars_sha256": stage["inputs"]["firmware_vars_sha256"],
+        "node_id": stage["source"]["node_id"], "database_format": stage["trial"]["verified_authority"]["database_format"],
+        "size_bytes": candidate.stat().st_size, "secure_boot": stage["candidate"].get("secure_boot"),
+    }, report
+    if check_refusals:
+        assert not refused(output, [*prefix, "0" * 64], r"receipt SHA-256 mismatch").stdout
+        with candidate.open("r+b", buffering=0) as stream:
+            original = stream.read(1)
+            stream.seek(0)
+            stream.write(bytes([original[0] ^ 1]))
+            try:
+                assert not refused(output, command, r"candidate image SHA-256 mismatch").stdout
+            finally:
+                stream.seek(0)
+                stream.write(original)
+            stream.truncate(report["size_bytes"] + 1)
+            try:
+                assert not refused(output, command, r"candidate size differs").stdout
+            finally:
+                stream.truncate(report["size_bytes"])
+        saved = candidate.with_suffix(".saved")
+        candidate.rename(saved)
+        try:
+            candidate.symlink_to(saved.name)
+            assert not refused(output, command, r"candidate.raw").stdout
+        finally:
+            candidate.unlink(missing_ok=True)
+            saved.rename(candidate)
+    assert digest_map(output.iterdir()) == before
+    print("PASS read-only staged bundle verification with receipt and candidate bytes pinned", flush=True)
 
 
 def durable_fact(console):
@@ -101,7 +157,7 @@ def install_large_wal(work, disk, build):
         return data.stat().st_size + wal.stat().st_size
 
 
-def boot_view(work, disk, source_vars, receiver, operator, admin, build, baseline, token):
+def boot_view(work, disk, source_vars, receiver, operator, admin, build, baseline, token, *, verify_os_release=False):
     # Preserve both the sealed raw bytes and the original private EFI variables
     # while still booting the actual disk through the normal native path.
     image = work / f"{receiver}.qcow2"
@@ -123,6 +179,8 @@ def boot_view(work, disk, source_vars, receiver, operator, admin, build, baselin
         assert console.run("cat /psios-source") == build["source_commit"]
         deployment = console.run("sha256sum /psios-deployment.json").split()[0]
         assert deployment == build["deployment_manifest_sha256"], (receiver, deployment)
+        if verify_os_release:
+            check_deployment_os_release(console, json.loads(console.run("cat /psios-deployment.json")))
         shutdown(console, admin)
     image.unlink()
     vars_file.unlink()
@@ -150,8 +208,11 @@ def validate_bundle(args, output, stdout, old, frozen, source, receipt, code, va
     if "secure_boot" in build:
         assembly_tools.remove("grub-mkstandalone")
         assembly_tools.update(("openssl", "sbsign", "sbverify", "ukify"))
-    if build.get("wired_driver") == "e1000e":
+    assert build.get("uefi_boot_entries") == old.get("uefi_boot_entries"), build
+    if build.get("wired_driver") == "e1000e" or old.get("uefi_boot_entries") is True:
         assembly_tools.add("unsquashfs")
+    if getattr(args, "expand_home", False):
+        assembly_tools.add("resize2fs")
     executable_hashes = {name: sha(Path(shutil.which(name))) for name in assembly_tools}
     assert build["boot_assembly_tools"] == {"format": 1, "executable_sha256": executable_hashes}, build
     assert selected["image_sha256"] == frozen[source], selected
@@ -327,6 +388,7 @@ def exercise(args, work):
     assert {path.name for path in work.iterdir()} == before | {output.name}, "stage leaked private scratch paths"
     candidate = validate_bundle(args, output, stdout, old_build, frozen, old, receipt, code,
                                 vars_file, baseline[0])
+    verify_staged_bundle(args.controller, output, check_refusals=not args.larger_source)
     if args.larger_source:
         from activation_storage import BootStorage
 
@@ -352,7 +414,7 @@ def exercise(args, work):
     bundle = digest_map(output.iterdir())
 
     updated_boot = boot_view(work, output / "candidate.raw", vars_file, "candidate-boot",
-                                 operator, admin, candidate, baseline, token)
+                             operator, admin, candidate, baseline, token, verify_os_release=True)
     prior_boot = boot_view(work, old, vars_file, "previous-boot",
                                operator, admin, old_build, baseline, token)
     assert updated_boot != prior_boot

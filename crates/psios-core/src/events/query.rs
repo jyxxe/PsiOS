@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn generic_events_and_snapshots_exclude_private_project_authority() {
+    fn generic_events_and_snapshots_exclude_private_authority_records() {
         let conn = db();
         let public = insert(&conn, "public", "Task", policy::SYSTEM);
         for kind in [
@@ -182,6 +182,7 @@ mod tests {
             "WorkItemEvidence",
             crate::project::review_signal::REQUEST,
             crate::project::review_signal::RECEIPT,
+            crate::cluster::JOIN_CHALLENGE_KIND,
         ] {
             insert(&conn, kind, kind, policy::OWNER);
             for target in [None, Some(kind)] {
@@ -292,9 +293,11 @@ mod tests {
                 (second, second)
             ]
         );
-        // This includes two scopes' SQLite setup for the private-kind filter.
-        // The scan must remain independent of the 12,000 revisions.
-        assert!(steps < 440, "{steps}");
+        // SQLite inserts each private kind into two temporary filter indexes.
+        // Allow three instructions per inserted value in each scope and keep
+        // the same fixed budget for the seek across 12,000 revisions.
+        let filter_steps = 6 * i32::try_from(policy::PRIVATE_RESOURCE_KINDS.len()).unwrap();
+        assert!(steps < 374 + filter_steps, "{steps}");
         scope.actor = policy::OWNER.into();
         let (items, steps) = page(&conn, &scope, View::Snapshot, 8);
         assert_eq!(

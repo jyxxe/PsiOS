@@ -2,12 +2,15 @@ import { chatView } from "./shell-chat.js";
 import { projectView } from "./shell-projects.js";
 import { sessionsView } from "./shell-sessions.js";
 import { filesView } from "./shell-files.js";
+import {
+  decodeLayout, LAYOUT_FILE_NAME, MAX_LAYOUT_BYTES, MAX_WORKSPACES, workspaceName as normalizeWorkspaceName,
+} from "./shell-layout.js";
 
 const byId = (id) => document.getElementById(id);
 const chat = chatView(request, byId, element, message);
 const projects = projectView(request, byId, element, message, fields, downloadEvidence);
 const agentRuntime = sessionsView(request, byId, element, message, fields);
-const files = filesView(request, byId, element, message);
+const files = filesView(request, byId, element, message, downloadVolumeFile, openFileTask);
 const pairing = byId("pairing");
 const workspace = byId("workspace");
 const desktop = byId("desktop");
@@ -20,6 +23,8 @@ const workspaceList = byId("workspace-list");
 const workspaceWindows = byId("workspace-windows");
 const workspaceName = byId("workspace-name");
 const workspaceMessage = byId("workspace-message");
+const workspaceLayout = byId("workspace-layout");
+const layoutFile = byId("layout-file");
 const code = byId("code");
 const status = byId("status");
 const nodeView = byId("node-view");
@@ -35,6 +40,46 @@ const pciNotice = byId("node-pci-status");
 const pciTable = byId("node-pci-table");
 const pciRows = byId("node-pci-rows");
 const pciMeta = byId("node-pci-meta");
+const pciIncludeModule = byId("node-pci-include-module");
+const pciModuleColumn = byId("node-pci-module-column");
+let pciUpdate = 0;
+let pciCursors = [null];
+let pciNextCursor = null;
+const pci = { clear: clearPci, setVisible(visible) {
+  pciPanel.hidden = !visible;
+  if (!visible) {
+    pciIncludeModule.checked = false;
+    clearPci();
+  }
+} };
+const usb = inventoryView("node-usb", device => [
+  device.location, device.bus_number + ":" + device.device_address, device.vendor_id + " / " + device.product_id,
+  device.class_code, device.speed_mbps === null ? "—" : device.speed_mbps + " Mb/s",
+  device.authorized ? "已授权" : "未授权",
+], "当前未发现 USB 设备。");
+const flatpak = byId("node-flatpak");
+const flatpakRead = byId("node-flatpak-read");
+const flatpakNotice = byId("node-flatpak-status");
+const flatpakView = byId("node-flatpak-view");
+const flatpakPage = byId("node-flatpak-pagination");
+const flatpakPrevious = byId("node-flatpak-previous");
+const flatpakNext = byId("node-flatpak-next");
+const flatpakDetails = {
+  context: {
+    panel: byId("node-flatpak-context"),
+    view: byId("node-flatpak-context-view"),
+    notice: byId("node-flatpak-context-status"),
+    title: "静态权限",
+    render: renderFlatpakContext,
+  },
+  runtime: {
+    panel: byId("node-flatpak-runtime"),
+    view: byId("node-flatpak-runtime-view"),
+    notice: byId("node-flatpak-runtime-status"),
+    title: "已安装运行时",
+    render: renderFlatpakRuntime,
+  },
+};
 const taskRows = byId("task-rows");
 const taskDetail = byId("task-detail");
 const taskContent = byId("task-content");
@@ -45,6 +90,8 @@ const applicationDetail = byId("application-detail");
 const applicationContent = byId("application-content");
 
 let bearer = null;
+let layoutScope = null;
+let layoutRead = 0;
 let sessionRequests = new AbortController();
 let canCancelPending = false;
 let canManageApplications = false;
@@ -59,9 +106,11 @@ let nextWorkspace = 1;
 let recentApps = [];
 let nodeUpdate = 0;
 let resolverUpdate = 0;
-let pciUpdate = 0;
-let pciCursors = [null];
-let pciNextCursor = null;
+let flatpakUpdate = 0;
+let flatpakDetailUpdate = 0;
+let flatpakDetailKinds = [];
+let flatpakCursors = [null];
+let nextFlatpakCursor = null;
 let taskUpdate = 0;
 let detailUpdate = 0;
 let cursors = [null];
@@ -80,16 +129,40 @@ function message(element, text, error = false) {
   element.classList.toggle("error", error);
 }
 
+function bindDialogTextInput(dialog, input, submit) {
+  let composingKey = false;
+  const releaseKey = () => { composingKey = false; };
+  input.addEventListener("keydown", event => {
+    // Native dialog actions can follow a key used by the input method.
+    composingKey = event.isComposing || event.keyCode === 229;
+  });
+  input.addEventListener("keyup", releaseKey);
+  input.addEventListener("blur", releaseKey);
+  dialog.addEventListener("cancel", event => {
+    if (composingKey) event.preventDefault();
+  });
+  input.form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!composingKey) submit();
+  });
+}
+
 function leave(text, error = false) {
   bearer = null;
+  layoutScope = null;
+  workspaceLayout.hidden = true;
+  layoutFile.value = "";
   sessionRequests.abort();
   sessionRequests = new AbortController();
   canCancelPending = false;
   canManageApplications = false;
   resolver.hidden = true;
   clearResolver();
-  pciPanel.hidden = true;
-  clearPci();
+  pci.setVisible(false);
+  usb.setVisible(false);
+  flatpak.hidden = true;
+  flatpakDetailKinds = [];
+  clearFlatpak();
   launcher.close();
   launcherQuery.value = "";
   launcherApps.replaceChildren();
@@ -141,14 +214,14 @@ async function observeSession(token) {
   if (bearer === token) leave("本机会话已结束。请在终端重新启动 Shell。");
 }
 
-async function post(path, body, token = bearer) {
+async function post(path, body, token = bearer, signal) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers.Authorization = "Bearer " + token;
   let response;
   try {
     response = await fetch(path, {
       method: "POST",
-      signal: sessionRequests.signal,
+      signal: signal ? AbortSignal.any([sessionRequests.signal, signal]) : sessionRequests.signal,
       headers,
       body: JSON.stringify(body),
       cache: "no-store",
@@ -269,16 +342,21 @@ const lifecycles = {
   Succeeded: "成功", Failed: "失败", Cancelling: "正在取消", Cancelled: "已取消", Paused: "已暂停",
 };
 
-async function saveVerifiedArtifact(response, reference, host) {
+async function saveVerifiedArtifact(response, reference, host, signal) {
   const bytes = await response.arrayBuffer();
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
   if ("sha256:" + hex !== reference.digest) throw new Error("下载内容与所选制品的 SHA-256 不符。");
-  if (!host.isConnected) return false;
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  if (!host.isConnected || signal?.aborted) return false;
+  downloadFile(new Blob([bytes], { type: "application/octet-stream" }), "psios-" + hex + ".bin", host);
+  return true;
+}
+
+function downloadFile(blob, filename, host) {
+  const url = URL.createObjectURL(blob);
   const link = element("a");
   link.href = url;
-  link.download = "psios-" + hex + ".bin";
+  link.download = filename;
   host.append(link);
   try {
     link.click();
@@ -286,11 +364,15 @@ async function saveVerifiedArtifact(response, reference, host) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
-  return true;
 }
 
 async function downloadEvidence(reference, artifact, host) {
   return saveVerifiedArtifact(await post("/api/work-item-evidence", { reference }), artifact, host);
+}
+
+async function downloadVolumeFile(path, volumeVersion, host, signal) {
+  const response = await post("/api/volume-download", { path, volume_version: volumeVersion }, bearer, signal);
+  return saveVerifiedArtifact(response, { digest: response.headers.get("x-psios-digest") }, host, signal);
 }
 
 function artifactView(taskId, references) {
@@ -515,6 +597,12 @@ async function inspectTask(id, focus = false) {
   }
 }
 
+async function openFileTask(id) {
+  openWindow("tasks");
+  await loadTasks([null], null);
+  if (!apps.get("tasks").window.hidden) await inspectTask(id, true);
+}
+
 function renderTasks(items) {
   const rows = document.createDocumentFragment();
   for (const task of items) {
@@ -589,6 +677,7 @@ function clearPci() {
   pciRead.disabled = false;
   pciPrevious.disabled = pciNext.disabled = true;
   pciTable.hidden = true;
+  pciModuleColumn.hidden = !pciIncludeModule.checked;
   pciRows.replaceChildren();
   pciMeta.replaceChildren();
   message(pciNotice, "");
@@ -597,18 +686,24 @@ function clearPci() {
 async function loadPci(page = [null]) {
   clearPci();
   const revision = pciUpdate;
+  const includeDriverModule = pciIncludeModule.checked;
   pciRead.disabled = true;
   message(pciNotice, "正在读取…");
   try {
-    const result = await request("/api/node-pci", { cursor: page.at(-1) });
+    const result = await request("/api/node-pci", {
+      cursor: page.at(-1), include_driver_module: includeDriverModule,
+    });
     if (revision !== pciUpdate) return;
     for (const device of result.devices) {
       const row = element("tr");
       const address = element("th", device.address, "mono");
       address.scope = "row";
       row.append(address, element("td", device.vendor_id + " / " + device.device_id, "mono"),
-        element("td", device.class_code, "mono"), element("td", device.driver ?? "未绑定", "mono"),
-        element("td", device.parent_address ?? "—", "mono"));
+        element("td", device.class_code, "mono"), element("td", device.driver ?? "未绑定", "mono"));
+      if (includeDriverModule) {
+        row.append(element("td", device.driver_module ?? "—", "mono pci-driver-module"));
+      }
+      row.append(element("td", device.parent_address ?? "—", "mono"));
       pciRows.append(row);
     }
     pciTable.hidden = result.devices.length === 0;
@@ -623,6 +718,190 @@ async function loadPci(page = [null]) {
     message(pciNotice, error.code === "ResyncRequired" ? "设备已变化，请重新读取首页。" : error.message, true);
   } finally {
     if (revision === pciUpdate) pciRead.disabled = false;
+  }
+}
+
+function inventoryView(prefix, columns, empty) {
+  const panel = byId(prefix);
+  const read = byId(prefix + "-read");
+  const prev = byId(prefix + "-prev");
+  const next = byId(prefix + "-next");
+  const notice = byId(prefix + "-status");
+  const table = byId(prefix + "-table");
+  const rows = byId(prefix + "-rows");
+  const meta = byId(prefix + "-meta");
+  let update = 0;
+  let cursors = [null];
+  let nextCursor = null;
+
+  function clear() {
+    update += 1;
+    cursors = [null];
+    nextCursor = null;
+    read.disabled = false;
+    prev.disabled = next.disabled = true;
+    table.hidden = true;
+    rows.replaceChildren();
+    meta.replaceChildren();
+    message(notice, "");
+  }
+
+  async function load(page = [null]) {
+    clear();
+    const revision = update;
+    read.disabled = true;
+    message(notice, "正在读取…");
+    try {
+      const result = await request("/api/" + prefix, { cursor: page.at(-1) });
+      if (revision !== update) return;
+      for (const device of result.devices) {
+        const [location, ...values] = columns(device);
+        const row = element("tr");
+        const label = element("th", location, "mono");
+        label.scope = "row";
+        row.append(label, ...values.map(value => element("td", value, "mono")));
+        rows.append(row);
+      }
+      table.hidden = result.devices.length === 0;
+      meta.append(fields([["观测时间", result.observed_at], ["启动 ID", result.boot_id, true]]));
+      cursors = page;
+      nextCursor = result.next_cursor;
+      prev.disabled = page.length <= 1;
+      next.disabled = nextCursor === null;
+      message(notice, result.devices.length ? "" : empty);
+    } catch (error) {
+      if (revision === update) {
+        message(notice, error.code === "ResyncRequired" ? "设备已变化，请重新读取首页。" : error.message, true);
+      }
+    } finally {
+      if (revision === update) read.disabled = false;
+    }
+  }
+
+  read.addEventListener("click", () => load());
+  prev.addEventListener("click", () => load(cursors.slice(0, -1)));
+  next.addEventListener("click", () => load([...cursors, nextCursor]));
+  return { clear, setVisible(visible) {
+    panel.hidden = !visible;
+    if (!visible) clear();
+  } };
+}
+
+function renderFlatpakContext(view, report) {
+  view.append(fields([["应用", report.reference, true], ["活动提交", report.commit, true], ["观测时间", report.observed_at]]));
+  for (const [title, group] of [["沙箱", "context"], ["会话总线", "session_bus_policy"], ["系统总线", "system_bus_policy"]]) {
+    const entries = Object.entries(report.permissions[group]);
+    const section = element("section", undefined, "card");
+    section.append(element("h2", title));
+    section.append(entries.length ? fields(entries.map(([name, value]) => [name, value, true])) : element("p", "没有报告条目。"));
+    view.append(section);
+  }
+}
+
+function renderFlatpakRuntime(view, report) {
+  view.append(fields([
+    ["应用", report.application.reference, true],
+    ["应用提交", report.application.commit, true],
+    ["运行时", report.runtime.reference, true],
+    ["运行时提交", report.runtime.commit, true],
+    ["观测时间", report.observed_at],
+  ]));
+}
+
+function clearFlatpakDetails() {
+  flatpakDetailUpdate += 1;
+  for (const {panel, view, notice} of Object.values(flatpakDetails)) {
+    panel.hidden = true;
+    view.replaceChildren();
+    message(notice, "");
+  }
+}
+
+async function loadFlatpakDetail(app, kind) {
+  clearFlatpakDetails();
+  const revision = flatpakDetailUpdate;
+  const {panel, view, notice, title, render} = flatpakDetails[kind];
+  panel.hidden = false;
+  message(notice, "正在读取…");
+  try {
+    const report = await request("/api/node-flatpak-" + kind, {reference: app.reference, expected_commit: app.commit});
+    if (revision !== flatpakDetailUpdate) return;
+    render(view, report);
+    message(notice, "");
+  } catch (error) {
+    if (revision !== flatpakDetailUpdate) return;
+    const messages = {
+      PermissionDenied: "当前会话无权读取此应用的" + title + "。",
+      PreconditionFailed: "应用部署已变化。请重新读取应用清单。",
+      Conflict: "观测期间状态已变化。请重新读取。",
+    };
+    message(notice, messages[error.code] || error.message, true);
+  }
+}
+
+function clearFlatpak() {
+  flatpakUpdate += 1;
+  clearFlatpakDetails();
+  flatpakView.replaceChildren();
+  flatpakCursors = [null];
+  nextFlatpakCursor = null;
+  flatpakPage.hidden = true;
+  flatpakRead.disabled = false;
+  flatpakPrevious.disabled = flatpakNext.disabled = true;
+  message(flatpakNotice, "");
+}
+
+async function loadFlatpak(cursors = [null]) {
+  const revision = ++flatpakUpdate;
+  clearFlatpakDetails();
+  flatpakView.replaceChildren();
+  flatpakRead.disabled = flatpakPrevious.disabled = flatpakNext.disabled = true;
+  message(flatpakNotice, "正在读取…");
+  try {
+    const page = await request("/api/node-flatpak", {cursor: cursors.at(-1)});
+    if (revision !== flatpakUpdate) return;
+    flatpakCursors = cursors;
+    nextFlatpakCursor = page.next_cursor;
+    flatpakPage.hidden = cursors.length === 1 && !nextFlatpakCursor;
+    if (page.applications.length) {
+      const list = element("div", undefined, "node-grid");
+      for (const app of page.applications) {
+        const entry = card(app.reference, [["来源", app.origin], ["活动提交", app.commit, true]]);
+        for (const kind of flatpakDetailKinds) {
+          const {title} = flatpakDetails[kind];
+          const read = element("button", "查看" + title);
+          read.type = "button";
+          read.dataset.flatpakRef = app.reference;
+          read.dataset.flatpakDetail = kind;
+          read.setAttribute("aria-label", app.reference + " 的" + title);
+          read.addEventListener("click", () => loadFlatpakDetail(app, kind));
+          entry.append(read);
+        }
+        list.append(entry);
+      }
+      flatpakView.append(list);
+    } else {
+      flatpakView.append(element("p", "没有已安装的系统 Flatpak 应用。"));
+    }
+    flatpakView.append(fields([["观测时间", page.observed_at]]));
+    message(flatpakNotice, "");
+  } catch (error) {
+    if (revision !== flatpakUpdate) return;
+    flatpakCursors = [null];
+    nextFlatpakCursor = null;
+    flatpakPage.hidden = true;
+    const messages = {
+      ResyncRequired: "应用清单已变化。请重新读取首页。",
+      PermissionDenied: "当前会话无权读取系统 Flatpak 应用。",
+      DependencyUnavailable: "当前节点的 Flatpak 后端不可用。",
+    };
+    message(flatpakNotice, messages[error.code] || error.message, true);
+  } finally {
+    if (revision === flatpakUpdate) {
+      flatpakRead.disabled = false;
+      flatpakPrevious.disabled = flatpakCursors.length === 1;
+      flatpakNext.disabled = !nextFlatpakCursor;
+    }
   }
 }
 
@@ -832,7 +1111,9 @@ function showWindow(id, app, shown) {
     nodeUpdate += 1;
     nodeView.replaceChildren();
     clearResolver();
-    clearPci();
+    pci.clear();
+    usb.clear();
+    clearFlatpak();
   } else if (id === "tasks") {
     taskUpdate += 1;
     clearTaskView();
@@ -1076,6 +1357,68 @@ function moveWindow(id, destination) {
   updateDesktop();
 }
 
+function exportLayout() {
+  if (!layoutScope || !workspaceDialog.open) return;
+  const ids = new Map(Array.from(workspaces.keys(), (id, index) => [id, index]));
+  const windows = [];
+  for (const [id, app] of apps) {
+    if (app.state === "closed") continue;
+    windows.push({ id, workspace: ids.get(app.workspace), state: app.state,
+      tile: app.tile, geometry: app.geometry });
+  }
+  const layout = {
+    version: 1, scope: layoutScope, current: ids.get(currentWorkspace),
+    workspaces: Array.from(workspaces.values()), windows,
+  };
+  downloadFile(new Blob([JSON.stringify(layout)], { type: "application/json" }), LAYOUT_FILE_NAME, workspaceLayout);
+}
+
+function restoreLayout(layout) {
+  for (const [id, app] of apps) {
+    showWindow(id, app, false);
+    app.state = "closed";
+    app.workspace = app.tile = app.geometry = null;
+  }
+  cursors = [null];
+  nextCursor = selectedTask = null;
+  resetApplications();
+  workspaces.clear();
+  for (const [id, saved] of layout.workspaces.entries()) workspaces.set(id, saved);
+  const unavailable = [];
+  for (const saved of layout.windows) {
+    const app = apps.get(saved.id);
+    if (app.dock.hidden || app.dock.disabled) {
+      unavailable.push(saved);
+      continue;
+    }
+    app.state = saved.state;
+    app.workspace = saved.workspace;
+    app.tile = saved.tile;
+    app.geometry = saved.geometry;
+  }
+  for (const saved of unavailable) leaveWindowScope(saved.id, saved.workspace);
+  nextWorkspace = workspaces.size;
+  switchWorkspace(layout.current);
+  message(status, unavailable.length ? "已恢复布局。部分应用在此会话中不可用。" : "已恢复布局。");
+}
+
+async function importLayout() {
+  const [file] = layoutFile.files;
+  layoutFile.value = "";
+  if (!file || !layoutScope || !workspaceDialog.open) return;
+  const signal = sessionRequests.signal;
+  const read = ++layoutRead;
+  try {
+    if (file.size > MAX_LAYOUT_BYTES) throw new Error("布局文件超过 8 KiB。");
+    const text = await file.text();
+    if (signal.aborted || read !== layoutRead || !workspaceDialog.open) return;
+    const layout = decodeLayout(text, layoutScope, new Set(apps.keys()));
+    restoreLayout(layout);
+  } catch (error) {
+    if (!signal.aborted && read === layoutRead && workspaceDialog.open) message(workspaceMessage, error.message, true);
+  }
+}
+
 function renderWorkspaces() {
   const assigned = Array.from(apps.values(), app => app.workspace);
   workspaceList.replaceChildren();
@@ -1223,6 +1566,16 @@ new ResizeObserver(placeWindows).observe(desktop);
 wideDesktop.addEventListener("change", placeWindows);
 desktop.addEventListener("scroll", placeWindows, { passive: true });
 
+byId("skip-to-desktop").addEventListener("click", event => {
+  event.preventDefault();
+  const app = apps.get(workspaces.get(currentWorkspace).active);
+  (app && !app.window.hidden ? app.title : desktop).focus();
+});
+byId("skip-to-dock").addEventListener("click", event => {
+  event.preventDefault();
+  apps.get("node").dock.focus();
+});
+
 byId("open-launcher").addEventListener("click", () => {
   if (!bearer || launcher.open) return;
   launcherQuery.value = "";
@@ -1232,8 +1585,7 @@ byId("open-launcher").addEventListener("click", () => {
 });
 byId("close-launcher").addEventListener("click", () => launcher.close());
 launcherQuery.addEventListener("input", renderLauncher);
-byId("launcher-form").addEventListener("submit", event => {
-  event.preventDefault();
+bindDialogTextInput(launcher, launcherQuery, () => {
   launcherApps.querySelector("button")?.click();
 });
 
@@ -1245,15 +1597,19 @@ byId("open-workspaces").addEventListener("click", () => {
   workspaceList.querySelector('[aria-current="true"]').focus();
 });
 byId("close-workspaces").addEventListener("click", () => workspaceDialog.close());
-byId("workspace-form").addEventListener("submit", event => {
-  event.preventDefault();
-  const name = workspaceName.value.normalize("NFKC").trim();
-  if (!name || name.length > 32 || Array.from(workspaces.values()).some(scope => scope.name === name)) {
+byId("export-layout").addEventListener("click", exportLayout);
+byId("import-layout").addEventListener("click", () => {
+  if (layoutScope && workspaceDialog.open) layoutFile.click();
+});
+layoutFile.addEventListener("change", importLayout);
+bindDialogTextInput(workspaceDialog, workspaceName, () => {
+  const name = normalizeWorkspaceName(workspaceName.value);
+  if (!name || Array.from(workspaces.values()).some(scope => scope.name === name)) {
     message(workspaceMessage, "请输入 1–32 个字符且未使用的名称。", true);
     workspaceName.focus();
     return;
   }
-  if (workspaces.size >= 8) {
+  if (workspaces.size >= MAX_WORKSPACES) {
     message(workspaceMessage, "本次会话最多可打开 8 个工作区。", true);
     return;
   }
@@ -1276,12 +1632,18 @@ byId("pair-form").addEventListener("submit", async (event) => {
     const session = await request("/api/session", { code: submitted }, null);
     if (pairingSignal.aborted) return;
     bearer = session.token;
+    layoutScope = /^[0-9a-f]{64}$/.test(session.layout_scope) ? session.layout_scope : null;
+    workspaceLayout.hidden = !layoutScope;
     void observeSession(bearer);
     canCancelPending = session.cancel_pending_tasks === true;
     canManageApplications = session.manage_applications === true;
-    files.capability(session.browse_files === true, session.preview_files === true);
+    files.capability(session.browse_files === true, session.preview_files === true,
+      session.download_files === true, session.edit_files === true);
     resolver.hidden = session.observe_resolver !== true;
-    pciPanel.hidden = session.observe_pci !== true;
+    pci.setVisible(session.observe_pci === true);
+    usb.setVisible(session.observe_usb === true);
+    flatpak.hidden = session.observe_flatpak !== true;
+    flatpakDetailKinds = Object.keys(flatpakDetails).filter(kind => session["observe_flatpak_" + kind] === true);
     chat.capability(session.send_chat === true);
     projects.setReviewer(session.review_work_items === true ? session.principal_id : null);
     agentRuntime.capability(session.manage_agent_sessions === true);
@@ -1301,8 +1663,12 @@ byId("pair-form").addEventListener("submit", async (event) => {
 
 resolverRead.addEventListener("click", loadResolver);
 pciRead.addEventListener("click", () => loadPci());
+pciIncludeModule.addEventListener("change", clearPci);
 pciPrevious.addEventListener("click", () => loadPci(pciCursors.slice(0, -1)));
 pciNext.addEventListener("click", () => loadPci([...pciCursors, pciNextCursor]));
+flatpakRead.addEventListener("click", () => loadFlatpak());
+flatpakPrevious.addEventListener("click", () => loadFlatpak(flatpakCursors.slice(0, -1)));
+flatpakNext.addEventListener("click", () => loadFlatpak([...flatpakCursors, nextFlatpakCursor]));
 
 byId("close-task").addEventListener("click", () => {
   const current = taskRows.querySelector('button[aria-pressed="true"]');

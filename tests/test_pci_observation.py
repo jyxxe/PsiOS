@@ -16,14 +16,31 @@ ATTRIBUTES = {
 }
 
 
-def linux_devices():
+def linux_devices(include_driver_module=False):
     paths = sorted(DEVICES.iterdir())
     addresses = {path.name for path in paths}
-    return [dict(address=entry.name,
-                 parent_address=parent if (parent := entry.resolve().parent.name) in addresses else None,
-                 driver=Path(os.readlink(entry / "driver")).name if (entry / "driver").is_symlink() else None,
-                 **{key: (entry / attribute).read_text().strip() for key, attribute in ATTRIBUTES.items()})
-            for entry in paths]
+    devices = []
+    for entry in paths:
+        parent = entry.resolve().parent.name
+        driver = entry / "driver"
+        row = dict(address=entry.name, parent_address=parent if parent in addresses else None,
+                   driver=driver.resolve().name if driver.is_symlink() else None,
+                   **{key: (entry / attribute).read_text().strip() for key, attribute in ATTRIBUTES.items()})
+        module = driver / "module"
+        if include_driver_module and module.is_symlink():
+            row["driver_module"] = module.resolve(strict=True).name
+        devices.append(row)
+    return devices
+
+
+def verified_database(node):
+    return json.loads(subprocess.check_output(
+        [*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
+
+
+def verified_database(node):
+    return json.loads(subprocess.check_output(
+        [*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
 
 
 class PciObservation(unittest.TestCase):
@@ -35,6 +52,18 @@ class PciObservation(unittest.TestCase):
     def scoped(self, node, principal, scope, tool=TOOL):
         return node.call("Grant.Issue", dict(principal_id=principal, tool_targets=[scope],
                          actions=[tool, "task.submit", "task.read"], units=3, ttl_seconds=180))
+
+    def assert_current_database(self, node):
+        fresh = Node(node.binaries)
+        try:
+            fresh.stop()
+            expected = verified_database(fresh)
+        finally:
+            fresh.close()
+        actual = verified_database(node)
+        self.assertGreaterEqual(expected["database_format"], 151)
+        self.assertEqual((actual["database_format"], actual["witness"], actual["migration_required"]),
+                         (expected["database_format"], "Confirmed", False))
 
     @unittest.skipUnless(DEVICES.is_dir(), "requires Linux PCI sysfs")
     def test_scoped_observation_matches_real_devices_and_preserves_an_exact_result(self):
@@ -99,10 +128,7 @@ class PciObservation(unittest.TestCase):
         self.denied("NotFound", lambda: node.get("tool-" + TOOL))
         node.stop()
 
-        def verify():
-            return json.loads(subprocess.check_output([*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
-
-        self.assertEqual(verify()["database_format"], 149)
+        self.assertEqual(verified_database(node)["database_format"], 149)
         node.binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         node.daemon[0] = str(node.binaries / "psiosd")
         node.start()
@@ -114,12 +140,20 @@ class PciObservation(unittest.TestCase):
         self.assertEqual(node.get("tool-" + TOOL)["resource"]["spec"]["effect_class"], "ReadOnly")
         self.denied("PermissionDenied", lambda: node.prepare(TOOL, {}))
         node.stop()
-        status = verify()
-        self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual((status["migration_required"], status["witness"]), (False, "Confirmed"))
+        self.assert_current_database(node)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_USB_PREVIOUS_BIN_DIR"), "requires exact format 150 executables")
     def test_usb_catalog_upgrade_preserves_a_pci_page_and_cursor(self):
+        devices = linux_devices()
+        limits = [1]
+        if 1 < len(devices) <= 32:
+            # Exercise an old page without a cursor even on a multi-device runner.
+            limits.append(len(devices))
+        for limit in limits:
+            with self.subTest(limit=limit):
+                self.check_usb_catalog_upgrade(devices, limit)
+
+    def check_usb_catalog_upgrade(self, devices, limit):
         node = Node(Path(os.environ["PSIOS_TEST_USB_PREVIOUS_BIN_DIR"]))
         self.addCleanup(node.close)
         node_id = node.call("Node.Get", {})["reference"]["resource_id"]
@@ -134,22 +168,26 @@ class PciObservation(unittest.TestCase):
             reference, = outcome["result"]["artifact_refs"]
             return reference, node.call("Artifact.Read", {"reference": reference})
 
-        def verify():
-            return json.loads(subprocess.check_output([*node.daemon, "verify", "--scratch-dir", node.base], timeout=30))
-
-        reference, first = page({"limit": 1})
-        self.assertIsNotNone(first["next_cursor"])
+        parameters = {"limit": limit}
+        reference, first = page(parameters)
+        self.assertEqual(first["devices"], devices[:limit])
+        cursor = first["next_cursor"]
+        self.assertEqual(cursor is not None, len(devices) > limit)
         node.stop()
-        self.assertEqual(verify()["database_format"], 150)
+        self.assertEqual(verified_database(node)["database_format"], 150)
         node.binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         node.daemon[0] = str(node.binaries / "psiosd")
         node.start()
         self.assertEqual(node.call("Artifact.Read", {"reference": reference}), first)
-        _, second = page({"limit": 1, "cursor": first["next_cursor"]})
-        self.assertEqual(second["snapshot_digest"], first["snapshot_digest"])
+        remaining = devices
+        if cursor is not None:
+            parameters["cursor"] = cursor
+            remaining = devices[limit:]
+        _, observed = page(parameters)
+        self.assertEqual(observed["devices"], remaining[:limit])
+        self.assertEqual(observed["next_cursor"] is not None, len(remaining) > limit)
+        self.assertEqual(observed["snapshot_digest"], first["snapshot_digest"])
         self.assertEqual(node.get("tool-node.usb")["resource"]["spec"]["effect_class"], "ReadOnly")
         self.denied("PermissionDenied", lambda: node.prepare("node.usb", {}))
         node.stop()
-        status = verify()
-        self.assertGreaterEqual(status["database_format"], 151)
-        self.assertEqual((status["migration_required"], status["witness"]), (False, "Confirmed"))
+        self.assert_current_database(node)

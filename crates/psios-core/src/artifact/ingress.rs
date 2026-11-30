@@ -370,7 +370,7 @@ fn validate_stage(size: u32, digest: &str, media_type: &str, ttl: u32, maximum: 
     require(
         (1..=maximum).contains(&size),
         "QuotaExceeded",
-        "artifact size outside ingress profile",
+        &format!("artifact size {size} bytes is outside the 1..={maximum}-byte ingress profile"),
     )
 }
 

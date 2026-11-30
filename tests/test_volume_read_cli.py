@@ -72,6 +72,28 @@ class VolumeReadCli(unittest.TestCase):
         self.node.call("Grant.Revoke", target(self.grant["grant_ref"]))
         self.expect_refusal(self.read(), "PermissionDenied")
 
+    def test_missing_and_non_directory_paths_name_the_path_and_cause(self):
+        (self.data / "present").write_bytes(b"ok")
+        for path, cause in (("missing", "entity not found"), ("present/nested", "not a directory")):
+            with self.subTest(path=path):
+                refusal = self.read(path, limit=96 * 1024)
+                self.expect_refusal(refusal, "StorageUnavailable")
+                message = refusal.stderr.decode()
+                self.assertIn(path, message)
+                self.assertIn(cause, message)
+                self.assertNotIn("chunk did not complete", message)
+
+    def test_byte_limit_names_the_path_size_and_requested_limit(self):
+        payload = bytes(range(256)) * 511
+        (self.data / "payload").write_bytes(payload)
+        refusal = self.read(limit=len(payload) - 1)
+        self.expect_refusal(refusal, "QuotaExceeded")
+        message = refusal.stderr.decode()
+        self.assertIn('"payload"', message)
+        self.assertIn(str(len(payload)), message)
+        self.assertIn(str(len(payload) - 1), message)
+        self.assertNotIn("exceeds client byte limit", message)
+
     def read_with_change_between_chunks(self, change):
         proxy = self.node.base / "read-gate.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(1) as pool:

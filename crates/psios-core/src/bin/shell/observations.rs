@@ -82,10 +82,13 @@ fn read<T: DeserializeOwned>(
     check()?;
     let settled = client.wait(task, Duration::from_secs(6))?;
     if settled["lifecycle"] != "Succeeded" || settled["outcome_knowledge"] != "Known" {
-        let code = settled["conditions"][0]["type"]
-            .as_str()
-            .unwrap_or("ResultUnavailable");
-        return Err(ApiError::new(code, "local observation Task did not complete").into());
+        return Err(super::task_failure(
+            &settled,
+            "local observation Task",
+            "local observation Task did not complete",
+            "ResultUnavailable",
+        )
+        .into());
     }
     let Some([reference]) = settled["result"]["artifact_refs"]
         .as_array()

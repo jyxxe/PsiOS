@@ -56,6 +56,21 @@ impl Fault {
     }
 }
 
+/// Report a failed local-read Task with the condition the authority already published, keeping
+/// the caller's fallback code and wording when the Task carries no detail.
+fn task_failure(task: &Value, what: &str, fallback: &str, default_code: &str) -> ApiError {
+    let condition = &task["conditions"][0];
+    let code = condition["type"].as_str().unwrap_or(default_code);
+    let message = match condition["message"]
+        .as_str()
+        .filter(|detail| !detail.is_empty())
+    {
+        Some(detail) => format!("{what} failed: {detail}"),
+        None => fallback.to_owned(),
+    };
+    ApiError::new(code, message)
+}
+
 const UNAUTHENTICATED: Fault = Fault(
     StatusCode::UNAUTHORIZED,
     "AuthenticationRequired",
@@ -1410,4 +1425,56 @@ async fn serve(
     .await;
     connections.abort_all();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_failure_keeps_the_condition_code_and_detail() {
+        let task = json!({"conditions":[{"type":"StorageUnavailable","message":"local I/O: entity not found"}]});
+        let error = task_failure(
+            &task,
+            "volume file read of \"missing.txt\"",
+            "volume read did not complete",
+            "DependencyUnavailable",
+        );
+        assert_eq!(error.code, "StorageUnavailable");
+        assert_eq!(
+            error.message,
+            "volume file read of \"missing.txt\" failed: local I/O: entity not found"
+        );
+    }
+
+    #[test]
+    fn task_failure_falls_back_to_the_callers_wording_and_code() {
+        for task in [
+            json!({}),
+            json!({"conditions":[]}),
+            json!({"conditions":[{"message":""}]}),
+        ] {
+            let error = task_failure(
+                &task,
+                "volume directory read",
+                "volume read did not complete",
+                "DependencyUnavailable",
+            );
+            assert_eq!(error.code, "DependencyUnavailable");
+            assert_eq!(error.message, "volume read did not complete");
+        }
+    }
+
+    #[test]
+    fn task_failure_uses_the_condition_code_even_without_a_detail() {
+        let task = json!({"conditions":[{"type":"Cancelled"}]});
+        let error = task_failure(
+            &task,
+            "local observation Task",
+            "local observation Task did not complete",
+            "ResultUnavailable",
+        );
+        assert_eq!(error.code, "Cancelled");
+        assert_eq!(error.message, "local observation Task did not complete");
+    }
 }

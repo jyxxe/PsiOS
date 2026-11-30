@@ -41,11 +41,17 @@ impl Directory {
                 ApiError::new("InvalidArgument", "invalid directory page parameters").into(),
             );
         }
+        let path = self.query.path.clone();
         let binding = LocalReadBinding::VolumeFiles {
             target_id: access.volume.clone(),
             query: self.query,
         };
-        let page = access.result(binding, &self.key, client, check)?;
+        let what = if path.is_empty() {
+            "volume directory read".to_owned()
+        } else {
+            format!("volume directory read of {path:?}")
+        };
+        let page = access.result(binding, &self.key, client, check, &what)?;
         if !page["entries"].is_array() {
             return Err(ApiError::new("RecoveryRequired", "invalid directory result").into());
         }
@@ -74,7 +80,8 @@ impl Preview {
             target_id: access.volume.clone(),
             query: Some(query),
         };
-        let result = access.result(binding, &self.key, client, check)?;
+        let what = format!("volume file read of {:?}", self.path);
+        let result = access.result(binding, &self.key, client, check, &what)?;
         if result["path"] != self.path
             || result["offset"] != 0
             || !result["data_base64"].is_string()
@@ -93,6 +100,7 @@ impl VolumeAccess {
         key: &str,
         client: &Client,
         check: &impl Fn() -> ApiResult<()>,
+        what: &str,
     ) -> ApiResult<Value> {
         let current = client.call("Resource.Get", json!({"id":self.volume}))?;
         let reference: ResourceRef = serde_json::from_value(current["reference"].clone())
@@ -117,10 +125,13 @@ impl VolumeAccess {
         check()?;
         let task = client.call("Task.Wait", json!({"id":id,"timeout_ms":6_000}))?;
         if task["lifecycle"] != "Succeeded" {
-            let code = task["conditions"][0]["type"]
-                .as_str()
-                .unwrap_or("DependencyUnavailable");
-            return Err(ApiError::new(code, "volume read did not complete").into());
+            return Err(super::task_failure(
+                &task,
+                what,
+                "volume read did not complete",
+                "DependencyUnavailable",
+            )
+            .into());
         }
         let [artifact] = task["result"]["artifact_refs"]
             .as_array()

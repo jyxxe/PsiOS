@@ -330,6 +330,38 @@ class CliPaths(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"input exceeds frame limit", result.stderr)
 
+    def test_connect_failure_names_the_socket_and_os_reason(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = base / "token"
+            token.write_text("token\n")
+            os.chmod(token, 0o600)
+            directory = base / "directory"
+            directory.mkdir()
+            for label, endpoint in (("absent", base / "absent.sock"),
+                                    ("regular file", token),
+                                    ("directory", directory)):
+                with self.subTest(endpoint=label):
+                    result = self.connect(binaries, endpoint, token)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn(b"cannot connect to psiosd at", result.stderr)
+                    self.assertIn(str(endpoint).encode(), result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+                    if label == "absent":
+                        self.assertIn(b"No such file or directory", result.stderr)
+            newline = base / "sock\nname"
+            result = self.connect(binaries, newline, token)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(b"sock\\nname", result.stderr)
+
+    def connect(self, binaries, endpoint, token):
+        return subprocess.run([
+            binaries / "psiosctl", "--socket", endpoint, "--token-file", token, "list",
+        ], capture_output=True, timeout=5)
+
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")
         self.addCleanup(n.close)

@@ -391,9 +391,12 @@ impl Client {
 
     pub(crate) fn call_params<T: Serialize>(&self, method: &str, params: T) -> ApiResult<Value> {
         let req = self.request(method, params);
-        let mut stream = self
-            .connect()
-            .map_err(|_| ApiError::new("DependencyUnavailable", "cannot connect to psiosd"))?;
+        let mut stream = self.connect().map_err(|e| {
+            ApiError::new(
+                "DependencyUnavailable",
+                format!("cannot connect to psiosd at {:?}: {e}", self.socket),
+            )
+        })?;
         let peer = rustix::net::sockopt::socket_peercred(&stream)
             .map_err(|_| invalid("socket peer unavailable"))?;
         if peer.uid.as_raw() != self.service_uid {

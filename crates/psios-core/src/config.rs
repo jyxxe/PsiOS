@@ -238,7 +238,10 @@ impl Config {
                 match fs::symlink_metadata(file) {
                     Ok(_) => Self::load(file),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-                    Err(e) => Err(e.into()),
+                    Err(e) => Err(err(
+                        "StorageUnavailable",
+                        format!("cannot read configuration {file:?}: {e}"),
+                    )),
                 }
             }
         }
@@ -291,11 +294,25 @@ impl Config {
         let mut source = OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
+            .open(path)
+            .map_err(|e| {
+                err(
+                    "StorageUnavailable",
+                    format!("cannot read configuration {path:?}: {e}"),
+                )
+            })?;
         require(
-            source.metadata()?.is_file(),
+            source
+                .metadata()
+                .map_err(|e| {
+                    err(
+                        "StorageUnavailable",
+                        format!("cannot read configuration {path:?}: {e}"),
+                    )
+                })?
+                .is_file(),
             "InvalidArgument",
-            "configuration must be a regular file",
+            &format!("configuration must be a regular file: {path:?}"),
         )?;
         let mut bytes = Vec::new();
         (&mut source)

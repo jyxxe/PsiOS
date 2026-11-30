@@ -812,9 +812,13 @@ fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err("JSON input must be a regular file".into());
+            .open(path)
+            .map_err(|e| format!("cannot read JSON input {path:?}: {e}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| format!("cannot read JSON input {path:?}: {e}"))?;
+        if !metadata.is_file() {
+            return Err(format!("JSON input must be a regular file: {path:?}").into());
         }
         read_json(file)
     }
@@ -845,13 +849,19 @@ fn secret_input(path: &Path) -> Result<Zeroizing<String>, Box<dyn std::error::Er
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-            .open(path)?;
-        let metadata = file.metadata()?;
+            .open(path)
+            .map_err(|e| format!("cannot read secret value file {path:?}: {e}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| format!("cannot read secret value file {path:?}: {e}"))?;
         if !metadata.is_file()
             || metadata.uid() != rustix::process::geteuid().as_raw()
             || metadata.mode() & 0o077 != 0
         {
-            return Err("expected a private regular secret value file owned by the caller".into());
+            return Err(format!(
+                "expected a private regular secret value file owned by the caller: {path:?}"
+            )
+            .into());
         }
         file.take(limit).read_to_end(&mut bytes)?;
     }
@@ -866,9 +876,13 @@ fn detached_signature(path: &Path) -> Result<OciPublisherSignature, Box<dyn std:
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err("expected a regular publisher signature file".into());
+        .open(path)
+        .map_err(|e| format!("cannot read publisher signature file {path:?}: {e}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("cannot read publisher signature file {path:?}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("expected a regular publisher signature file: {path:?}").into());
     }
     serde_json::from_value(read_json(file)?)
         .map_err(|_| "expected publisher signature fields key_ref and signature_base64".into())
@@ -959,13 +973,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(token_file)?;
-    let m = f.metadata()?;
+        .open(&token_file)
+        .map_err(|e| format!("cannot read credential file {token_file:?}: {e}"))?;
+    let m = f
+        .metadata()
+        .map_err(|e| format!("cannot read credential file {token_file:?}: {e}"))?;
     if !m.is_file() || m.mode() & 0o077 != 0 || m.len() > 128 {
-        return Err("expected a private credential file".into());
+        return Err(format!("expected a private credential file: {token_file:?}").into());
     }
     let mut token = String::new();
-    f.take(129).read_to_string(&mut token)?;
+    f.take(129)
+        .read_to_string(&mut token)
+        .map_err(|e| format!("cannot read credential file {token_file:?}: {e}"))?;
     let c = Client::new(socket, token.trim()).with_service_uid(
         o.service_uid
             .unwrap_or_else(|| rustix::process::geteuid().as_raw()),

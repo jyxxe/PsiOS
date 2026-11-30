@@ -305,3 +305,45 @@ class CliPaths(unittest.TestCase):
                 finally:
                     process.terminate()
                     self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_missing_named_inputs_name_the_failing_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            absent = base / "absent.json"
+            token = base / "absent.token"
+            config = base / "absent.config"
+            commands = (
+                ("psiosctl token", [binaries / "psiosctl", "--socket", base / "absent.sock",
+                                    "--token-file", token, "whoami"]),
+                ("psiosctl config", [binaries / "psiosctl", "--config", config, "whoami"]),
+                ("psiosd config", [binaries / "psiosd", "--config", config, "check"]),
+                ("psiosctl json", [binaries / "psiosctl", "validate", "task-submit", absent]),
+                ("psiosd json", [binaries / "psiosd", "compact-state", "--plan-file", absent,
+                                 "--scratch-dir", base]),
+            )
+            for label, command in commands:
+                with self.subTest(command=label):
+                    result = subprocess.run(command, capture_output=True, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                    expected = (token if "token" in label else config if "config" in label
+                                else absent)
+                    self.assertIn(os.fsencode(expected), result.stderr)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE"):
+                        self.assertNotIn(leak, result.stderr)
+
+    def test_named_input_path_with_newlines_stays_on_one_line(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            odd = Path(temp) / "odd\nname.json"
+            for command in ([binaries / "psiosctl", "validate", "task-submit", odd],
+                            [binaries / "psiosd", "compact-state", "--plan-file", odd,
+                             "--scratch-dir", temp]):
+                with self.subTest(binary=command[0].name):
+                    result = subprocess.run(command, capture_output=True, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    self.assertIn(rb"odd\nname.json", result.stderr)
+

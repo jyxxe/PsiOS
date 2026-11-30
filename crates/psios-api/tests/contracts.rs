@@ -74,3 +74,122 @@ fn strict_input_and_bounded_framing() {
         assert!(read_frame(&mut &f[..]).is_err())
     }
 }
+
+#[test]
+fn published_semantic_negative_examples_are_rejected() {
+    let manifest = file(&root().join("manifest.json"));
+    let mut seen: Vec<String> = Vec::new();
+    for example in manifest["examples"].as_array().unwrap() {
+        if example["expected"] != "Invalid" || example["validation"] != "Semantic" {
+            continue;
+        }
+        let name = example["schema"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(".schema.json");
+        let path = root().join(example["path"].as_str().unwrap());
+        let result = parse(&fs::read(&path).unwrap()).and_then(|v| contract(name, &v));
+        assert!(
+            result.is_err(),
+            "{} ({}) was accepted",
+            path.display(),
+            name
+        );
+        seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
+    }
+    seen.sort();
+    let expected: Vec<String> = [
+        "chat-counter-overflow.json",
+        "dispatch-mismatched-task.json",
+        "resource-observed-future.json",
+        "revocation-false-complete.json",
+        "workflow-cycle.json",
+        "workflow-duplicate-step.json",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    assert_eq!(
+        seen, expected,
+        "published Semantic negative fixtures changed; update this guard deliberately"
+    );
+}
+
+fn workflow_node(step_id: &str, kind: &str, extra: Value) -> Value {
+    let mut node = json!({
+        "step_id": step_id,
+        "kind": kind,
+        "depends_on": [],
+        "deadline_seconds": "600",
+        "retry_policy": {
+            "max_attempts": "1",
+            "backoff_seconds": "0",
+            "retry_unknown_effects": false
+        },
+        "failure_policy": "Stop"
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        node.as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
+    node
+}
+
+/// `Join.predecessors` and `Condition.default_activate` point at each other,
+/// but neither `depends_on` has an edge. The Python validator accepts this
+/// shape; the Rust contract must reach the same conclusion.
+fn activation_reference_fixture(base_cycle: bool) -> Value {
+    let mut definition = file(&root().join("positive/workflow-definition.json"));
+    let schema_ref = definition["input_schema_ref"].clone();
+    let join_depends_on = if base_cycle {
+        json!(["condition"])
+    } else {
+        json!([])
+    };
+    let condition_depends_on = if base_cycle {
+        json!(["join"])
+    } else {
+        json!([])
+    };
+    definition["nodes"] = json!([
+        workflow_node(
+            "join",
+            "Join",
+            json!({
+                "depends_on": join_depends_on,
+                "strategy": "AllSuccess",
+                "nonselected_policy": "Exclude",
+                "loser_policy": "NotApplicable",
+                "predecessors": ["condition"],
+                "aggregate_schema_ref": schema_ref
+            })
+        ),
+        workflow_node(
+            "condition",
+            "Condition",
+            json!({
+                "depends_on": condition_depends_on,
+                "expression": {"kind": "literal", "value": true},
+                "branches": [{"value": true, "activate": ["join"]}],
+                "default_activate": ["join"]
+            })
+        )
+    ]);
+    let d = digest("workflow-definition", "definition_digest", &definition).unwrap();
+    definition["definition_digest"] = json!(d);
+    definition
+}
+
+#[test]
+fn activation_references_are_not_base_dependency_edges() {
+    contract("workflow-definition", &activation_reference_fixture(false))
+        .unwrap_or_else(|e| panic!("activation-only cross-references must be accepted: {e}"));
+
+    let cyclic = activation_reference_fixture(true);
+    let err = contract("workflow-definition", &cyclic).unwrap_err();
+    assert!(
+        format!("{err}").contains("cyclic base dependency graph"),
+        "unexpected error for a genuine base-dependency cycle: {err}"
+    );
+}

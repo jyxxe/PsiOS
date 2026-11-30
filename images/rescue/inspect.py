@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 """Inspect a stopped PsiOS authority or native boot failure without booting the target OS."""
+import importlib
+import sys
+from pathlib import Path, PurePosixPath
+
+# This entry point shares its name with the standard module used by dataclasses.
+_import_paths = sys.path[:]
+try:
+    sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != Path(__file__).resolve().parent]
+    importlib.import_module("inspect")
+finally:
+    sys.path[:] = _import_paths
+
 import argparse
 import base64
 from functools import partial
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import resource
 import selectors
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import uuid

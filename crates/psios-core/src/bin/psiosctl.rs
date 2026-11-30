@@ -920,7 +920,9 @@ fn model_worker(
                         "Fenced" | "OutcomeUnknown" | "DependencyUnavailable" | "DeadlineExceeded"
                     ) =>
             {
-                eprintln!("model worker: {}", e.code);
+                // Same contract as `main`: a retry note that cannot reach stderr must not turn
+                // an already handled, retryable error into a panic (exit 101) inside the loop.
+                let _ = writeln!(std::io::stderr(), "model worker: {}", e.code);
                 std::thread::sleep(Duration::from_secs(1));
             }
             Err(e) => return Err(e),

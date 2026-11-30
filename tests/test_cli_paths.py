@@ -3,8 +3,10 @@ import json
 import os
 from pathlib import Path
 import resource
+import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -81,6 +83,86 @@ class CliPaths(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=sink, timeout=2)
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, b"valid\n")
+
+    def test_model_worker_retry_does_not_panic_when_stderr_is_unwritable(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            decision = base / "decision"
+            decision.mkdir()
+            os.chmod(decision, 0o700)
+            token = base / "owner.token"
+            token.write_text("token\n")
+            os.chmod(token, 0o600)
+            model = base / "model.json"
+            model.write_text(json.dumps({
+                "resource_id": "model-stderr", "version": "r1",
+                "digest": "sha256:" + "0" * 64}))
+            socket_path = base / "api.sock"
+            served = []
+            stop = threading.Event()
+
+            def serve():
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                server.bind(str(socket_path))
+                server.listen(8)
+                server.settimeout(0.2)
+                try:
+                    while not stop.is_set():
+                        try:
+                            conn, _ = server.accept()
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            break
+                        served.append(1)
+                        # Consume one request frame, then drop the connection so the worker
+                        # sees a retryable DependencyUnavailable and enters its retry branch.
+                        try:
+                            conn.settimeout(1.0)
+                            header = conn.recv(4)
+                            if len(header) == 4:
+                                remaining = int.from_bytes(header, "big")
+                                while remaining > 0:
+                                    chunk = conn.recv(min(remaining, 65536))
+                                    if not chunk:
+                                        break
+                                    remaining -= len(chunk)
+                        except OSError:
+                            pass
+                        finally:
+                            conn.close()
+                finally:
+                    server.close()
+
+            worker = threading.Thread(target=serve, daemon=True)
+            worker.start()
+            process = None
+            try:
+                time.sleep(0.05)
+                command = [str(binaries / "psiosctl"), "--socket", str(socket_path),
+                           "--token-file", str(token), "model-worker", str(model),
+                           "--decision-dir", str(decision), "--wait-ms", "1000"]
+                with open("/dev/full", "wb") as sink:
+                    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=sink)
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline and process.poll() is None:
+                    time.sleep(0.05)
+                self.assertIsNone(
+                    process.poll(),
+                    f"model worker exited {process.returncode} instead of retrying")
+                self.assertGreaterEqual(len(served), 1)
+            finally:
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                if process is not None:
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=3)
+                stop.set()
+                worker.join(timeout=3)
 
     def test_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()

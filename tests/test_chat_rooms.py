@@ -183,6 +183,59 @@ class RoomTests(unittest.TestCase):
         self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
             self.version(swept), membership_id=expiring["membership_id"]), self.a)
 
+    def test_principal_revoke_skips_expired_invitation_and_removes_live_invitation(self):
+        n = self.node
+        expired_room = self.create(capacity=2)
+        expiring = self.invite(expired_room, self.bob, ttl_seconds=1)
+        swept_room = self.create(capacity=2)
+        swept_expiring = self.invite(swept_room, self.bob, ttl_seconds=1)
+        deadline = max(
+            self.get(expired_room, self.b)["members"][0]["invitation_valid_until"],
+            self.get(swept_room, self.b)["members"][0]["invitation_valid_until"],
+        )
+        after(deadline)
+        expired_before = self.get(expired_room, self.a)
+        expired_member = next(
+            m for m in expired_before["members"] if m["membership_id"] == expiring["membership_id"])
+        self.assertEqual((expired_member["lifecycle"], expired_member["reason"]), ("Expired", "InvitationExpired"))
+        swept_before = self.invite(self.get(swept_room, self.a), self.carol, ttl_seconds=60)["conversation"]
+
+        live_room = self.create(capacity=2)
+        live = self.invite(live_room, self.bob, ttl_seconds=60)
+        live_before = live["conversation"]
+        self.rejected("QueueFull", "Conversation.Invite", dict(
+            self.version(live_before), principal_id=self.carol["principal_id"], ttl_seconds=60), self.a)
+
+        active_room = self.join(self.create(capacity=2), self.bob)
+        active_before = self.get(active_room, self.a)
+
+        n.call("Principal.Revoke", target(n.get(self.bob["principal_id"])["reference"]))
+
+        expired_after = self.get(expired_room, self.a)
+        self.assertEqual(expired_after["resource_version"], expired_before["resource_version"])
+        self.assertEqual(expired_after["membership_revision"], expired_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in expired_after["members"]], [self.alice["principal_id"]])
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(expired_after), membership_id=expiring["membership_id"]), self.a)
+        self.invite(expired_before, self.carol, ttl_seconds=60)
+
+        swept_after = self.get(swept_room, self.a)
+        self.assertEqual(swept_after, swept_before)
+        self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
+            self.version(swept_after), membership_id=swept_expiring["membership_id"]), self.a)
+
+        live_after = self.get(live_room, self.a)
+        self.assertNotEqual(live_after["resource_version"], live_before["resource_version"])
+        self.assertNotEqual(live_after["membership_revision"], live_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in live_after["members"]], [self.alice["principal_id"]])
+        self.invite(live_after, self.carol, ttl_seconds=60)
+
+        active_after = self.get(active_room, self.a)
+        self.assertNotEqual(active_after["resource_version"], active_before["resource_version"])
+        self.assertNotEqual(active_after["membership_revision"], active_before["membership_revision"])
+        self.assertEqual([m["principal_id"] for m in active_after["members"]], [self.alice["principal_id"]])
+        self.invite(active_after, self.carol, ttl_seconds=60)
+
     def test_owner_transfer_preserves_new_owners_history_boundary(self):
         n = self.node
         room = self.create()

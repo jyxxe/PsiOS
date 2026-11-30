@@ -48,6 +48,17 @@ class VolumeReadCli(unittest.TestCase):
         self.expect_refusal(self.read(limit=len(payload) - 1), "QuotaExceeded")
         self.expect_refusal(self.read(limit=384 * 1024 + 1), "InvalidArgument")
 
+    def test_out_of_range_limit_names_the_parameter_and_the_accepted_range(self):
+        for limit in (0, 384 * 1024 + 1, 10 ** 12):
+            with self.subTest(limit=limit):
+                refusal = self.read(limit=limit)
+                self.expect_refusal(refusal, "InvalidArgument")
+                message = refusal.stderr.decode()
+                self.assertIn("max_bytes", message)
+                self.assertIn("1..=393216", message)
+                self.assertIn(str(limit), message)
+                self.assertNotIn("invalid bounded volume file read", message)
+
     def test_scope_revision_and_path_refusals(self):
         (self.data / "payload").write_bytes(b"expected")
         outside = self.node.base / "external"

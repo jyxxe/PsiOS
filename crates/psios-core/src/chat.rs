@@ -403,6 +403,12 @@ pub fn archive(db: &Db<'_>, actor: &str, request: &Value) -> Result<Value> {
 
 pub(crate) fn principal_revoked(db: &Db<'_>, principal: &str) -> Result<()> {
     room::archive_owned(db, principal)?;
+    let stamp = Utc::now().timestamp();
+    db.c.execute(
+        "UPDATE room_memberships SET phase='Expired',reason='InvitationExpired'
+         WHERE principal=?1 AND role='Member' AND phase='Invited' AND invitation_until<=?2",
+        params![principal, stamp],
+    )?;
     db.c.execute(
         "UPDATE chat_rooms SET revision=revision+1,membership_revision=membership_revision+1
          WHERE id IN (SELECT conversation FROM room_memberships WHERE principal=?1
@@ -423,4 +429,196 @@ fn transition(db: &Db<'_>, actor: &str, chat: Chat, phase: &str) -> Result<Value
         params![chat.id, phase],
     )?;
     Ok(member(db, actor, &chat.id)?.view())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Store};
+
+    #[test]
+    fn principal_revoked_expires_stale_room_invitation_without_advancing_room_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config::local(&directory.path().join("authority"));
+        Store::init(&config).unwrap();
+        let mut store = Store::open(config.clone()).unwrap();
+        store
+            .transaction("chat-principal-revoked-expired-invitation", |db| {
+                policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": policy::OWNER,
+                        "actions": [INVITE, READ],
+                        "units": 1,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+                let bob = policy::register(db, policy::OWNER, &json!({"name": "bob"}))?;
+                let bob_id = bob["principal_id"].as_str().unwrap();
+                policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": bob_id,
+                        "actions": [READ],
+                        "units": 1,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+                let carol = policy::register(db, policy::OWNER, &json!({"name": "carol"}))?;
+                let carol_id = carol["principal_id"].as_str().unwrap();
+
+                let expired_room = open_room(
+                    db,
+                    policy::OWNER,
+                    &json!({"key": "room-expired", "name": "expired", "ttl_seconds": 120, "capacity": 2}),
+                )?;
+                let expired_room_id = expired_room["id"].as_str().unwrap();
+                let expired_invite = invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": expired_room_id,
+                        "expected_resource_version": expired_room["resource_version"],
+                        "principal_id": bob_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+                let expired_membership_id = expired_invite["membership_id"].as_str().unwrap();
+                db.c.execute(
+                    "UPDATE room_memberships SET invitation_until=?2 WHERE id=?1",
+                    params![expired_membership_id, Utc::now().timestamp() - 1],
+                )?;
+                let expired_before = get(db, policy::OWNER, &json!({"id": expired_room_id}))?;
+
+                let live_room = open_room(
+                    db,
+                    policy::OWNER,
+                    &json!({"key": "room-live", "name": "live", "ttl_seconds": 120, "capacity": 2}),
+                )?;
+                let live_room_id = live_room["id"].as_str().unwrap();
+                let live_invite = invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": live_room_id,
+                        "expected_resource_version": live_room["resource_version"],
+                        "principal_id": bob_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+                let live_membership_id = live_invite["membership_id"].as_str().unwrap();
+                let live_before = &live_invite["conversation"];
+
+                let active_room = open_room(
+                    db,
+                    policy::OWNER,
+                    &json!({"key": "room-active", "name": "active", "ttl_seconds": 120, "capacity": 2}),
+                )?;
+                let active_room_id = active_room["id"].as_str().unwrap();
+                let active_invite = invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": active_room_id,
+                        "expected_resource_version": active_room["resource_version"],
+                        "principal_id": bob_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+                let active_membership_id = active_invite["membership_id"].as_str().unwrap();
+                let active_before = respond(
+                    db,
+                    bob_id,
+                    &json!({
+                        "id": active_room_id,
+                        "expected_resource_version": active_invite["conversation"]["resource_version"],
+                        "membership_id": active_membership_id,
+                        "accept": true
+                    }),
+                )?;
+
+                let bob_doc = db.of(bob_id, "Principal")?;
+                policy::disable(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": bob_id,
+                        "expected_resource_version": bob_doc.version()
+                    }),
+                )?;
+
+                let expired_stored: (String, Option<String>) = db.c.query_row(
+                    "SELECT phase,reason FROM room_memberships WHERE id=?1",
+                    [expired_membership_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(
+                    expired_stored,
+                    ("Expired".into(), Some("InvitationExpired".into()))
+                );
+                let expired_after = get(db, policy::OWNER, &json!({"id": expired_room_id}))?;
+                assert_eq!(
+                    expired_after["resource_version"],
+                    expired_before["resource_version"]
+                );
+                assert_eq!(
+                    expired_after["membership_revision"],
+                    expired_before["membership_revision"]
+                );
+                invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": expired_room_id,
+                        "expected_resource_version": expired_before["resource_version"],
+                        "principal_id": carol_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+
+                let live_stored: (String, Option<String>) = db.c.query_row(
+                    "SELECT phase,reason FROM room_memberships WHERE id=?1",
+                    [live_membership_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(
+                    live_stored,
+                    ("Removed".into(), Some("PrincipalRevoked".into()))
+                );
+                let live_after = get(db, policy::OWNER, &json!({"id": live_room_id}))?;
+                assert_ne!(
+                    live_after["resource_version"],
+                    live_before["resource_version"]
+                );
+                assert_ne!(
+                    live_after["membership_revision"],
+                    live_before["membership_revision"]
+                );
+
+                let active_stored: (String, Option<String>) = db.c.query_row(
+                    "SELECT phase,reason FROM room_memberships WHERE id=?1",
+                    [active_membership_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(
+                    active_stored,
+                    ("Removed".into(), Some("PrincipalRevoked".into()))
+                );
+                let active_after = get(db, policy::OWNER, &json!({"id": active_room_id}))?;
+                assert_ne!(
+                    active_after["resource_version"],
+                    active_before["resource_version"]
+                );
+                assert_ne!(
+                    active_after["membership_revision"],
+                    active_before["membership_revision"]
+                );
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        Store::verify(&config, directory.path(), 64 * 1024 * 1024).unwrap();
+    }
 }

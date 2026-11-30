@@ -12,6 +12,50 @@ from support import Node
 
 
 class CliPaths(unittest.TestCase):
+    def error_contract_document(self, base):
+        document = base / "error.json"
+        document.write_text(json.dumps({
+            "schema_version": "1.0.0", "code": "InvalidArgument", "message": "issue70",
+            "request_id": "r-issue70", "retryable": False, "retry_condition": "Never"}) + "\n")
+        return document
+
+    def assert_stdout_failure_contract(self, result):
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn(b"cannot write result to stdout", result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result)
+        for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE", b"StorageFull", b"BrokenPipe"):
+            self.assertNotIn(leak, result.stderr)
+
+    def test_stdout_write_failure_reports_one_line_error_without_a_panic(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            command = [binaries / "psiosctl", "validate", "error",
+                       self.error_contract_document(Path(temp))]
+            with self.subTest(sink="/dev/full"):
+                with open("/dev/full", "wb") as sink:
+                    result = subprocess.run(command, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=2)
+                self.assert_stdout_failure_contract(result)
+            with self.subTest(sink="closed pipe"):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    result = subprocess.run(command, stdout=write,
+                                            stderr=subprocess.PIPE, timeout=2)
+                finally:
+                    os.close(write)
+                self.assert_stdout_failure_contract(result)
+
+    def test_stdout_still_receives_the_whole_result_when_the_sink_is_writable(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
+                [binaries / "psiosctl", "validate", "error", self.error_contract_document(Path(temp))],
+                capture_output=True, timeout=2)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout, b"valid\n")
+            self.assertEqual(result.stderr, b"")
+
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:
@@ -135,6 +179,22 @@ class CliPaths(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"configuration exceeds frame limit", result.stderr)
+
+    def test_psiosd_reports_api_errors_without_a_debug_dump(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            bad = base / "bad.json"
+            bad.write_text("not json\n")
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", bad, "--scratch-dir", base],
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 1, result)
+            self.assertFalse(result.stdout, result)
+            self.assertIn(b"InvalidArgument: malformed or ambiguous JSON", result.stderr)
+            self.assertNotIn(b"ApiError {", result.stderr)
 
     def test_named_json_file_rejects_input_over_the_frame_limit(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()

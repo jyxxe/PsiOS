@@ -6,6 +6,9 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 STARTUP = "PSIOS_TEST_"
 GATE = re.compile(r'skipUnless\(\s*os\.(?:getenv|environ\.get)\(\s*"([A-Z][A-Z0-9_]*)"')
+ALIAS = re.compile(r'^\s*([A-Z][A-Z0-9_]{2,})\s*=\s*os\.(?:getenv|environ\.get)'
+                   r'\(\s*"([A-Z][A-Z0-9_]*)"', re.MULTILINE)
+ALIAS_GATE = re.compile(r'skipUnless\(\s*([A-Z][A-Z0-9_]{2,})\s*[,)]')
 ASSIGNED = re.compile(r'\b([A-Z][A-Z0-9_]{3,})\s*[:=]')
 
 # Gates that deliberately never run in the workflows. Every entry must explain
@@ -25,14 +28,31 @@ WAIVED = {
         "needs pinned format-137 binaries that are not archived here",
     "PSIOS_ENTRY_RETIREMENT_PRIOR_BIN_DIR":
         "needs genuine format-112 binaries that are not archived here",
+    "PSIOS_VOLUME_MKDIR_PRIOR_BIN_DIR":
+        "needs genuine format-119 binaries that are not archived here",
 }
+
+
+def gates_in_text(text):
+    """Collect direct and same-file module-level alias gates from one test file."""
+    names = set(GATE.findall(text))
+    aliases = dict(ALIAS.findall(text))
+    names.update(aliases[alias] for alias in ALIAS_GATE.findall(text)
+                 if alias in aliases)
+    return names
+
+
+def unassigned_gates(gates, wired, waived):
+    """Return gates that neither a workflow assigns nor WAIVED explains."""
+    return sorted(name for name in gates if name not in wired and name not in waived)
 
 
 def guarded_gates():
     """Map each gate variable to the test files that skip on it."""
     gates = {}
     for path in sorted((REPO / "tests").glob("test_*.py")):
-        for name in GATE.findall(path.read_text(encoding="utf-8", errors="replace")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for name in gates_in_text(text):
             gates.setdefault(name, set()).add(path.name)
     return gates
 
@@ -61,9 +81,20 @@ class TestGateTest(unittest.TestCase):
         self.assertIn("PSIOS_TEST_SHELL_BROWSER", self.gates)
         self.assertGreaterEqual(len(self.gates), 40, "the gate scan stopped finding known tests")
 
+    def test_alias_gates_are_scanned(self):
+        source = 'PRIOR = os.getenv("PSIOS_TEST_ALIASED")\n' \
+                 '@unittest.skipUnless(PRIOR, "needs a fixture")\n'
+        self.assertIn("PSIOS_TEST_ALIASED", gates_in_text(source))
+        self.assertIn("PSIOS_VOLUME_MKDIR_PRIOR_BIN_DIR", self.gates)
+
+    def test_an_unassigned_alias_gate_is_reported(self):
+        gates = {"PSIOS_TEST_ALIASED": {"test_example.py"}}
+        self.assertEqual(unassigned_gates(gates, set(), {}), ["PSIOS_TEST_ALIASED"])
+        self.assertEqual(unassigned_gates(gates, {"PSIOS_TEST_ALIASED"}, {}), [])
+        self.assertEqual(unassigned_gates(gates, set(), {"PSIOS_TEST_ALIASED": "reason"}), [])
+
     def test_every_gate_runs_in_ci_or_is_waived_with_a_reason(self):
-        missing = sorted(name for name in self.gates
-                         if name not in self.wired and name not in WAIVED)
+        missing = unassigned_gates(self.gates, self.wired, WAIVED)
         self.assertEqual(missing, [], "add the gate to a workflow or to WAIVED with a reason: "
                          + ", ".join(f"{name} ({', '.join(sorted(self.gates[name]))})" for name in missing))
         without_reason = sorted(name for name, reason in WAIVED.items() if not reason.strip())

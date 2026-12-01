@@ -619,6 +619,36 @@ class CliPaths(unittest.TestCase):
             binaries / "psiosctl", "--socket", endpoint, "--token-file", token, "list",
         ], capture_output=True, timeout=5)
 
+    def test_json_structure_errors_carry_the_invalid_argument_code(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = base / "token"
+            token.write_text("token\n")
+            os.chmod(token, 0o600)
+            socket_path = base / "absent.sock"
+            cases = (
+                ("project create", "missing.json", "{}", b"missing field"),
+                ("project create", "null.json", "null", b"invalid type"),
+                ("project create", "array.json", "[1,2,3]", b"invalid type"),
+                ("schedule-renew", "schedule.json", "{}", b"missing field"),
+            )
+            for command, name, payload, detail in cases:
+                path = base / name
+                path.write_text(payload)
+                with self.subTest(command=command, payload=payload):
+                    result = subprocess.run([
+                        binaries / "psiosctl", "--socket", socket_path,
+                        "--token-file", token, *command.split(), path,
+                    ], capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertTrue(
+                        result.stderr.startswith(
+                            b"InvalidArgument: invalid JSON structure: "),
+                        result.stderr)
+                    self.assertIn(detail, result.stderr)
+
     def test_config_and_explicit_credentials(self):
         n = Node("target/debug")
         self.addCleanup(n.close)

@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 
 RELEASES = Path(__file__).resolve().parents[1] / "docs/releases"
+TOOLS = Path(__file__).resolve().parents[1] / "docs/v1/tools"
 spec = importlib.util.spec_from_file_location("psios_docs_release", RELEASES / "restore_v1.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
@@ -202,3 +204,39 @@ class DocumentationReleaseTests(unittest.TestCase):
             (docs / "chapter").symlink_to(other)
             with self.assertRaisesRegex(RuntimeError, "indirect"):
                 release.verify_tree(docs, {"chapter": release.digest(other.read_bytes())})
+
+    def test_contract_builder_handles_help_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            for options, code in ((["-h"], 0), (["--help"], 0), (["--unknown"], 2)):
+                with self.subTest(options=options):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(tool), *options],
+                        cwd=root, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertIn("usage: build_contracts.py",
+                                  result.stdout if code == 0 else result.stderr)
+                    self.assertFalse((root / "schemas").exists())
+                    self.assertFalse((root / "examples").exists())
+
+    def test_contract_builder_without_options_still_generates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(tool)],
+                cwd=root, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "schemas": 33, "positive_examples": 35,
+                "negative_examples": 35, "digest_vectors": 5,
+            })
+            self.assertTrue((root / "schemas" / "catalog.json").is_file())
+            self.assertTrue((root / "examples" / "manifest.json").is_file())

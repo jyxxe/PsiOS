@@ -181,7 +181,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
     message(status, "");
   }
 
-  async function load(attempt) {
+  async function load(attempt, resume = null) {
     const version = ++revision;
     clear();
     location.textContent = "/" + attempt.path;
@@ -234,7 +234,23 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       next.disabled = continuation === null;
       pending = null;
       message(status, "");
-      if (attempt.focus) location.focus();
+      let restored = false;
+      if (resume) {
+        const entry = page.entries.find(item => item.kind === "file" && item.name === resume.name);
+        const opener = entry && [...rows.querySelectorAll("button")].find(button => button.textContent === resume.name);
+        if (opener) await openPreview(entry, page.volume_version, opener);
+        if (version !== revision) return;
+        if (opener && !edit.hidden && editable) {
+          edit.hidden = previewText.hidden = true;
+          editForm.hidden = false;
+          editText.value = resume.draft;
+          editText.focus();
+          restored = true;
+        } else {
+          message(status, "刷新后未能恢复编辑草稿。", true);
+        }
+      }
+      if (attempt.focus && !restored) location.focus();
     } catch (error) {
       if (version !== revision) return;
       parent.disabled = path === "";
@@ -245,8 +261,10 @@ export function filesView(request, byId, element, message, downloadFile, openTas
   }
 
   function start(target, checkpoints = [null], focus = true) {
+    const resume = target === path && !editForm.hidden && editable
+      ? { name: editable.name, draft: editText.value } : null;
     pending = { path: target, pages: checkpoints, focus, key: crypto.randomUUID() };
-    void load(pending);
+    void load(pending, resume);
   }
 
   parent.addEventListener("click", () => start(path.split("/").slice(0, -1).join("/")));

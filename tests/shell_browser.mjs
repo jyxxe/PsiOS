@@ -633,6 +633,10 @@ async function verifyFileEdit() {
   assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
   assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
   await send("Input.insertText", { text: "discard this private draft" });
+  await click('#window-files [data-action="refresh"]');
+  await waitFor("draft survives refresh", '!document.getElementById("files-edit-form").hidden && ' +
+    'document.getElementById("files-edit-text").value.endsWith("discard this private draft")');
+  await waitFor("draft focus after refresh", 'document.activeElement.id === "files-edit-text"');
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value === ""'));

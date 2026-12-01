@@ -22,7 +22,7 @@
 - 格式 75 将新增的 `Event.Ack` 消费者确认位置限制为每主体 128 个、每权威 4096 个。确认位置持续保留，达到上限仍可推进已有位置。`Event.Offset` 传入 `include_revision: true` 可取得当前修订。用 `Event.OffsetDelete` 提交 `consumer` 和 `expected_revision` 精确清理。相同删除请求在位置仍不存在时返回 `deleted: false`。同一消费者重建或推进后，旧修订会得到 `Conflict`。
 - `Event.OffsetList` 按消费者 ID 分页，使用返回的 `next_consumer` 作为下一页的 `after`。本机所有者可为已撤销的主体传入 `owner`，列出其位置并逐项删除。实际删除记入审计。[确认位置容量与清理验收](../tests/test_event_offset_capacity.py)
 - 推进已有位置时，`Event.Ack` 可将 `Event.Offset` 返回的 `revision` 作为 `expected_revision`，同时传入 `previous` 游标。成功后返回当前 `cursor` 和 `revision`。同名消费者删除并重建后，即使游标相同，旧修订也会得到 `Conflict`。若回复丢失，原请求仅在其直接后继仍为当前确认位置、且游标仍属于当前授权时重放成功。首次创建及原有仅游标确认保持既有请求格式。命令为 `psiosctl event-ack CONSUMER CURSOR --previous PREVIOUS --expected-revision REVISION`，Rust SDK 使用 `Client::acknowledge_events_checked`。[确认位置修订验收](../tests/test_event_offset_generation_ack.py)
-- CLI 使用 `psiosctl event-offset CONSUMER` 或 `psiosctl event-offsets` 取得修订，再以 `psiosctl event-offset-delete CONSUMER --expected-revision REVISION` 精确删除。Rust SDK 提供 `Client::event_offset`、`Client::event_offsets` 和 `Client::delete_event_offset`。
+- CLI 使用 `psiosctl event-offset CONSUMER` 或 `psiosctl event-offsets` 取得修订，再以 `psiosctl event-offset-delete CONSUMER --expected-revision REVISION` 精确删除。消费者 ID 必须非空、不超过 200 字节且不含控制字符；`Event.Offset` 对非法 ID 与 `Event.Ack`、`Event.OffsetList`、`Event.OffsetDelete` 一样返回 `InvalidArgument`，合法但未登记的消费者返回空 `cursor`（`include_revision: true` 时 `revision` 也为空）。Rust SDK 提供 `Client::event_offset`、`Client::event_offsets` 和 `Client::delete_event_offset`。
 - 消费者处理事件后，可用 `psiosctl event-ack CONSUMER CURSOR --previous PREVIOUS_CURSOR` 或 `Client::acknowledge_events` 确认位置。初次确认省略前一游标。回执丢失时，同一主体在原授权代次及恢复世代内可重送已确认的相同游标。即使短期作用域已回收，回执仍可核验，不产生新修订或重复提交审计。游标失效后，继续订阅仍需要重新列举。[作用域清理与回执恢复验收](../tests/test_bounded_watch_scopes.py)
 - 格式 52 开始，新建的多资源快照按资源首次提交顺序分页，每项解析为快照边界时的修订。高频状态更新不会改变既有资源在列表中的位置。升级前签发的有效分页游标继续使用原有顺序，事件订阅继续按修订提交顺序投递。[固定快照和事件续读](../tests/resource_snapshot_upgrade.py)
 - `Task.Wait` 接受 Task 的 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选 `after_version`。传入此前读到的 `task_revision` 可等待新修订。省略时等待 `Succeeded`、`Failed`、`Cancelled`、`Paused`、`WaitingApproval` 或 `WaitingInput`。到期返回最新快照。每次唤醒均复核 `Task.Get` 的同一读取权限，连接关闭会释放名额。CLI 和 Rust SDK 的完成等待使用此接口，等待名额用完时按退避间隔读取任务。
@@ -398,7 +398,7 @@ Core 通过已打开的目录和文件描述符流式校验私有普通文件。
 
 资源规格和制品安装预览记录该限额。Docker 启动参数与后续启动、重启和核验的预期配置从同一份 Release 读取。回退到原 Release 时沿用原来的临时空间。数据库格式 152 保留既有 Release，并要求支持此字段的 Core 处理之后的部署。[实测 OCI 安装与回退](../tests/oci.py)
 
-配置 `oci_effective_volume_observation: true` 可为带卷的 OCI 启动、重启与检查启用 Linux 实际挂载核验。此配置默认关闭。启用需要本机 cgroup v2 和服务 UID 对容器进程的 `/proc` 观测权限。Core 在启动后固定进程身份，对照卷已登记的设备与 inode，核实独立挂载命名空间中的 `/data` 具有批准的访问模式、采用私有传播且没有嵌套挂载。运行实例的 `mount_observation` 保存卷引用、挂载 ID、启动标识和采样时间。
+配置 `oci_effective_volume_observation: true` 可为带卷的 OCI 启动、重启与检查启用 Linux 实际挂载核验。此配置默认关闭。启用需要本机 cgroup v2 和服务 UID 对容器进程的 `/proc` 观测权限。Core 在启动后固定进程身份，对照卷已登记的设备与 inode，核实独立挂载命名空间中的 `/data` 具有批准的访问模式、采用私有传播且没有嵌套挂载。运行实例的 `mount_observation` 保存卷引用、挂载 ID、启动标识和采样时间。该核验只确认挂载形态，不限制可写应用经 `/data` 写入的字节或 inode；部署侧的容量隔离与告警方式见 [应用卷的写入边界与容量隔离](core-local.md#应用卷的写入边界与容量隔离)。
 
 从格式 140 起，安装时可对批准的卷声明 `"volume_access":"ReadOnly"`，签名安装制品也可携带这一字段。选定 Release 保存请求的访问模式。暂存新版本时省略该字段会继承当前选定版本的模式。只读模式下必须同时通过 Docker 配置和实际 Linux 挂载核验，卷继续由该应用独占绑定，停止后释放占用。启动回执丢失后，原检查点仍要求观察原容器的只读挂载，再对账原 Operation。[容器实际写入拒绝、重启、签名版本与回执恢复验收](../tests/oci_read_only_volume.py)
 
@@ -598,7 +598,7 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 `Artifact.UploadCapacity` 和 `psiosctl artifact-upload-capacity` 显示调用主体的暂存字节、发布保留字节、开放的暂存、历史回执和剩余回执数。本机所有者还可查看节点总量。历史回执默认每主体最多 4096 条、每节点最多 65536 条，可在 Core 配置的 `artifact_upload_history` 中以 `per_principal` 和 `node` 设置更低的上限。上限作用于新建暂存，已受理的阶段可继续结算或按原键重放。使用普通提交键的上传在丢弃、过期和撤回后保留历史回执。 [Unix API 与并发验收](../tests/test_artifact_upload_capacity.py)
 
-格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内把返回的 `key` 和原始字段提交给 `Artifact.Stage`，或传给既有 `psiosctl artifact-upload --key KEY` 并使用相同的声明参数。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
+格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键，其中 `ttl_seconds` 取 5 至 3600 秒。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内把返回的 `key` 和原始字段提交给 `Artifact.Stage`，或传给既有 `psiosctl artifact-upload --key KEY` 并使用相同的声明参数。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
 
 格式 143 在发布时保留准备窗口。制品经明确授权撤回或放弃后，Core 等准备窗口结束，再原子释放原暂存回执名额。已发布且仍保留的内容继续可读。制品的不可变元数据、撤回或损坏放弃回执与审计记录仍可按原权限核对。相同的撤回或放弃请求继续返回原回执。缺少原准备窗口的早期发布回执和普通提交键仍按原方式保存。[撤回、回收与故障验收](../tests/test_artifact_stage_windows.py)
 
@@ -607,6 +607,8 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 本机 SQLite 上传发生已确认的内容丢失时，同一撤回授权可调用 `Artifact.AbandonUpload`。使用固定的 Artifact 引用和非空理由。`psiosctl artifact-abandon-upload --reason REASON` 从标准输入读取引用。安装、发布版本或 Agent 会话仍持有该引用时，Core 拒绝释放。回执保留原清单、损坏证据以及释放的逻辑和剩余字节。[损坏上传与安装保留验收](../tests/test_artifact_abandonment.py)
 
 `psiosctl artifact-upload ./bundle.bin --key build-1` 和 Rust SDK 的 `Client::upload_artifact` 从已提交偏移继续，`psiosctl artifact` 使用返回的引用导出并校验原始字节。安装适配器可以按固定引用读取已发布制品。[中断、权限、配额和损坏验收](../tests/test_artifact_ingress.py) · [格式 53 升级](../tests/artifact_ingress_upgrade.py)
+
+`artifact-upload` 与 `artifact-repair` 的本地来源必须是常规文件。CLI 以 `O_NONBLOCK` 打开后从已打开的描述符读取文件类型：目录、字符设备以及没有 writer 的 FIFO 会在连接 Core 之前被拒绝，错误同时给出路径与原因；指向常规文件的符号链接仍按原文件处理。[来源类型验收](../tests/test_cli_paths.py)
 
 `Artifact.UploadProfile` 提供 `exact_delegation` 时，`Artifact.Stage` 可携带完整的 `delegation_ref`。CLI 对应 `psiosctl artifact-upload ./bundle.bin --key build-1 --delegation-ref delegation.json`。受绑定的暂存每次接收分块或发布前都会复核原委托版本、主体和本机 Node 范围。原委托失效后拒绝继续写入或发布，后台原子释放未发布分块并保留 `AuthorityRevoked` 终态回执和原提交键。已发布制品继续遵循独立的读取、留存及回收权限。未绑定的暂存仍支持持有当前 Node 上传授权的原主体续传。
 
@@ -973,6 +975,8 @@ jq -n --arg id "$session" '{id:$id}' | agentctl call Session.Get
 ```
 
 `SessionModel` 是 Rust Provider 接口。其他语言可以用同一协议实现 `Model.Claim` 和 `Model.Respond`，提交 `tool`、`finish` 或 `fail` 决策。Model 登记可用 `max_in_flight` 设置 1 至 32 个并发租约，默认 4。每次签发租约计入会话次数和共享的根 `model_calls` 预算。当 Claim 返回 `usage_format: "tokens.v1"` 时，Provider 可以随决策提交 `usage`，其中 `input_tokens` 和 `output_tokens` 各为 0 至 4294967295 的整数。Core 在接受决策的同一事务中更新本次调用原有的 ModelUsage，回执的 `usage_ref` 固定该修订。相同租约只能重放原决策和原用量。缺少报告或租约被围栏隔离时，实际 Token 数保持未知。Token 数由 Provider 声明，供应商账单待实现。当前传输是经过本机认证的 Provider 进程，Provider 的网络隔离由部署管理。Core 没有配置自动云端回退。
+`Skill.Publish` 的 `instructions` 取 1 至 16384 字节、`tools` 取 1 至 16 个受支持工具；`Model.Register` 另需 `max_context_bytes` 取 1024 至 131072、`max_output_bytes` 取 128 至 65536、`lease_seconds` 取 1 至 300。
+
 
 `Grant.Issue` 可选 `model_lease_ms` 为同一根预算下的所有会话和委托设置租约时间额度。`Budget.Get` 返回最大额度、已记账时间和剩余时间。领取时预扣本次租约的完整上限，剩余额度较少时缩短签发的租约。当前租约响应获接受时，权威按同一 Linux 启动与时间命名空间的经过时间结算并退回剩余预扣，`usage_ref` 记录 `authority_elapsed_lease_ms`。取消、过期或无法确认结束的租约保留原预扣。暂时占满额度的根预算仍可等待退款，其他预算可继续领取。格式 37 保留原调用次数、在途租约和未指定时间额度的授权。[时间预算与故障验收](../tests/test_model_queue.py) · [真实旧格式升级](../tests/model_time_upgrade.py)
 

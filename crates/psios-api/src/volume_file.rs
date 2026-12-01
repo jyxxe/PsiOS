@@ -10,6 +10,20 @@ pub const MAX_VOLUME_FILE_READ_CHUNK_BYTES: usize = 96 * 1024;
 pub const MAX_VOLUME_FILE_READ_BYTES: usize = 4 * MAX_VOLUME_FILE_READ_CHUNK_BYTES;
 const MAX_CHUNK_RECORD_BYTES: usize = MAX_VOLUME_FILE_READ_CHUNK_BYTES.div_ceil(3) * 4 + 16 * 1024;
 
+/// Validate the whole-file `max_bytes` bound. Shared by the CLI and the API so an
+/// out-of-range argument is rejected before any credential or transport setup.
+pub fn validate_max_bytes(max_bytes: usize) -> ApiResult<()> {
+    if (1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            "InvalidArgument",
+            format!("max_bytes must be 1..={MAX_VOLUME_FILE_READ_BYTES} bytes, got {max_bytes}"),
+        )
+        .into())
+    }
+}
+
 /// Test whether a string fits the lossless small-file editing profile.
 pub fn valid_volume_edit_text(text: &str) -> bool {
     text.len() <= crate::MAX_VOLUME_FILE_CHUNK
@@ -63,15 +77,7 @@ impl Client {
             volume_version: Some(version.to_owned()),
             file_revision: None,
         };
-        if !(1..=MAX_VOLUME_FILE_READ_BYTES).contains(&max_bytes) {
-            return Err(ApiError::new(
-                "InvalidArgument",
-                format!(
-                    "max_bytes must be 1..={MAX_VOLUME_FILE_READ_BYTES} bytes, got {max_bytes}"
-                ),
-            )
-            .into());
-        }
+        validate_max_bytes(max_bytes)?;
         if !query.within_limits() {
             return Err(ApiError::new(
                 "InvalidArgument",

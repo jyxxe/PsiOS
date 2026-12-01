@@ -46,6 +46,9 @@ class QemuRunTests(unittest.TestCase):
     def launch(self, firmware="SeaBIOS", *arguments):
         self.manifest["firmware"] = firmware
         (self.instance / "manifest.json").write_text(json.dumps(self.manifest))
+        return self.run_instance(*arguments)
+
+    def run_instance(self, *arguments):
         self.launched.unlink(missing_ok=True)
         return subprocess.run([sys.executable, str(RUNNER), str(self.instance), "--accel", "tcg", *arguments],
                               cwd=self.work, env=self.environment, capture_output=True, text=True, timeout=5)
@@ -56,6 +59,44 @@ class QemuRunTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(self.launched.exists(), "QEMU ran despite invalid prepared input")
 
+    def test_unreadable_or_invalid_manifest_reports_path_before_qemu(self):
+        manifest = self.instance / "manifest.json"
+        self.assert_rejected(self.run_instance(), f"cannot read instance manifest {manifest}")
+        manifest.mkdir()
+        self.assert_rejected(self.run_instance(), f"cannot read instance manifest {manifest}")
+        manifest.rmdir()
+
+        for content, message in (
+            (b'{"architecture":', "invalid JSON"),
+            (b"\xff", "invalid UTF-8"),
+            (b"[]", "expected a JSON object"),
+        ):
+            with self.subTest(content=content):
+                manifest.write_bytes(content)
+                result = self.run_instance()
+                self.assert_rejected(result, message)
+                self.assertIn(str(manifest), result.stderr)
+                if message == "invalid JSON":
+                    self.assertIn("line 1 column 17", result.stderr)
+
+    def test_invalid_manifest_fields_report_path_before_qemu(self):
+        path = self.instance / "manifest.json"
+        for overrides, field in (
+            ({"architecture": None}, "architecture"),
+            ({"firmware": None}, "firmware"),
+            ({"firmware": []}, "firmware"),
+            ({"seed_sha256": None}, "seed_sha256"),
+            ({"firmware": "OVMF", "ovmf": []}, "ovmf.code_sha256"),
+            ({"firmware": "OVMF", "ovmf": {}}, "ovmf.code_sha256"),
+            ({"firmware": "OVMF", "ovmf": {"code_sha256": "x" * 64}}, "ovmf.code_sha256"),
+        ):
+            with self.subTest(overrides=overrides):
+                manifest = self.manifest | overrides
+                path.write_text(json.dumps({key: value for key, value in manifest.items() if value is not None}))
+                result = self.run_instance()
+                self.assert_rejected(result, field)
+                self.assertIn(str(path), result.stderr)
+
     def test_valid_seed_launches_both_firmwares_with_mutated_guest_state(self):
         for firmware, attachment in (("SeaBIOS", "media=cdrom"), ("OVMF", "if=virtio")):
             with self.subTest(firmware=firmware):
@@ -65,6 +106,18 @@ class QemuRunTests(unittest.TestCase):
                 self.assertIn(f"file=seed.iso,format=raw,{attachment},readonly=on", arguments)
                 self.assertIn("file:" + str(self.work / "serial.log"), arguments)
                 self.assertIn("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:2345-:22", arguments)
+
+    def test_unavailable_qemu_executable_reports_name_and_reason(self):
+        executable = self.bin / "qemu-system-x86_64"
+        self.environment["PATH"] = str(self.bin)
+        self.environment["LC_ALL"] = "C"
+        executable.unlink()
+        for reason in ("No such file or directory", "Permission denied"):
+            with self.subTest(reason=reason):
+                if reason == "Permission denied":
+                    executable.write_text("not executable\n")
+                    executable.chmod(0o644)
+                self.assert_rejected(self.launch(), f"cannot execute {executable.name}: {reason}")
 
     def test_replaced_or_truncated_seed_is_rejected_before_qemu_for_both_firmwares(self):
         for firmware in ("SeaBIOS", "OVMF"):

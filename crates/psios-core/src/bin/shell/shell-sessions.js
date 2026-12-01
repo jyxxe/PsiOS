@@ -149,7 +149,7 @@ export function sessionsView(request, byId, element, message, fields) {
     opener?.focus();
   });
   return {
-    show, hide, refresh: () => show([null]),
+    show, hide, refresh: () => show(selected === null ? [null] : pages),
     capability(enabled) { canManage = enabled; },
     reset() { pages = [null]; nextCursor = selected = null; hide(); },
   };

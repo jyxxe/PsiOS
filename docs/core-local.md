@@ -83,6 +83,10 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 `psiosd` 与 `psiosctl` 的命名输入必须是常规文件：`--config`、`--token-file` 以及各类 JSON 与文档输入都以非阻塞方式打开，FIFO、设备节点或目录会被立即拒绝，不会等待写入方（提示如 `JSON input must be a regular file`）。令牌文件还须是常规文件、权限位不对组或其他用户开放、且不超过 128 字节，否则报 `expected a private credential file`。
 
+命名 JSON 输入可用 `-` 从标准输入读取，此时不受常规文件限制，但仍受 512 KiB 帧上限约束（超限报 `input exceeds frame limit`）。
+
+`psiosctl` 与 `psiosd` 的运行期失败只写到标准错误，保持一行诊断并以退出码 1 结束；结果写入失败（例如管道读端提前关闭或设备已满）也按同一契约报告，不会 panic 或转储调用栈。`--help` 与 `--version` 写标准输出并以退出码 0 结束。未知子命令、缺少参数或非法取值由命令行解析报告：标准错误上先给出 `error:` 行，再给出用法提示，进程以退出码 2 结束。
+
 ## 本机 PsiOS Shell
 
 启动 Core 后，在终端执行 `ctl shell`（沿用上面的 `ctl` 函数）。也可使用同一个 `psiosctl` 的 `--config` 或 `--socket`、`--token-file` 和 `--service-uid`。在同一台机器的浏览器打开终端第一行给出的地址，输入第二行的一次性配对码。
@@ -219,6 +223,12 @@ target/debug/psiosctl --socket "$workdir/core/api.sock" --token-file "$workdir/a
 volume.write、volume.delete、volume.activate、backup.delete、application.install、application.start 和 application.uninstall 会等待审批。读 Task 的 ApprovalRequired 条件可取得审批请求 ID，Resource.Get 读取该请求和 OperationPlan。检查 plan 的 allowed_effects、输入、目标版本、预算和期限后，向 Approval.Decide 提交审批请求的 id、expected_resource_version、plan_digest 和布尔值 approve。服务端在实际执行前再次验证这些条件。
 
 单机 OCI 适配器接受已在本机引擎中的 Linux 镜像配置摘要，生成固定的 ApplicationManifest 与 ReleaseSpec。Deployment 固定 Release、配置和卷世代，RuntimeInstance 记录引擎容器身份及运行观测。启动从该 Release 解析 argv 和资源限制，在引擎创建容器后核验配置，再启动进程。隔离配置包括非 root UID、只读根、禁用网络、移除 capabilities、no-new-privileges、CPU/内存/PID 限制和有界 tmpfs。health 提供进程存活观测，logs 返回有界尾部。支持显式 /data 绑定，拒绝隐式镜像卷。安装来源记录为 UserSuppliedUnverified，组件清单覆盖所见镜像层。
+
+### 应用卷的写入边界与容量隔离
+
+带卷应用的 `/data` 是宿主文件系统上的直接读写绑定。容器写入不经过 Core 的 `reserve()` 准入，也不受单卷字节或 inode 上限约束；`volume.write` 的 64 KiB 单文件限制只作用于 Core 中介的写入。卷池固定在 `state_dir/volumes`，与权威数据库、备份和制品共享同一文件系统，因此一个已批准的低信任应用可以持续写满该文件系统，影响其他卷、备份、制品和权威状态提交。`oci_effective_volume_observation` 只核对实际挂载，不限制写入量。
+
+需要强制隔离时由部署者在文件系统层施加配额，例如对 `state_dir/volumes` 子树启用 XFS project quota 并要求新目录继承项目 ID。把整个 `--state` 放到独立文件系统不能隔离应用与权威状态，因为卷池也在其中。运行期可用 `volume.usage` 读取单卷分配字节与 inode、用 `StoragePool.Get` 读取池级余量，据此设置告警。Core 尚未实现单卷配额，此限制在部署方施加文件系统级配额前保持不变。[卷用量与扫描边界验收](../tests/test_volume_usage.py)
 
 应用停止后，backup.create 才能取得排他占用。后端保存文件内容、长度、模式、目录和摘要，支持服务 UID/GID 的普通文件及目录。遇到符号链接、硬链接文件、扩展属性或嵌套挂载会拒绝备份。单份备份默认上限为 256 MiB，可通过 `backup_max_bytes` 调整，并限 4096 个条目。发布前重新核对源卷身份、目录与普通文件的 inode、大小、权限、修改及状态变更时间。发现变化会终止本次备份并清理暂存。直接访问宿主文件系统的写入者仍须在备份期间停写，此后端未提供原子文件系统快照。恢复核验权威记录的清单摘要和每个文件的内容摘要，使用目录文件描述符逐级创建文件并恢复权限。新备份还保留普通文件、目录及卷根的纳秒级修改时间。对旧清单继续按原格式恢复；访问时间、状态变更时间及创建时间不在此配置的恢复范围。Core 在暂存目录完成核验后发布新卷。工作负载创建的深层目录可按原路径还原。故障域为同一本机文件系统，故障保证为单卷离线 crash_consistent。卸载应用保留卷，原卷与恢复卷具有不同身份及数据世代。
 

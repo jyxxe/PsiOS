@@ -120,6 +120,54 @@ class SignedBackupTransfer(unittest.TestCase):
     def write_attestation(self, envelope):
         self.attestation.write_text(json.dumps(envelope))
 
+    def test_key_file_diagnostics_name_path_size_and_range(self):
+        # Produce one real envelope so the key file is what the command rejects.
+        self.source.stop()
+        self.write_attestation(self.sign())
+
+        def import_with(trusted_key):
+            return subprocess.run(self.receiver.daemon + [
+                "import-backup", "--directory", str(self.archive),
+                "--manifest-digest", self.manifest,
+                "--attestation-file", str(self.attestation),
+                "--trusted-source-key", str(trusted_key),
+                "--expected-source-authority", self.source_id,
+            ], capture_output=True, timeout=30)
+
+        big = self.receiver.base / "trusted-33.pub"
+        big.write_bytes(b"\x00" * 33)
+        big.chmod(0o644)
+        result = import_with(big)
+        self.assertNotEqual(result.returncode, 0)
+        text = result.stderr.decode()
+        self.assertIn("InvalidArgument", text)
+        self.assertIn(str(big), text)
+        self.assertIn("33 bytes", text)
+        self.assertIn("exactly 32 bytes", text)
+
+        missing = self.receiver.base / "absent.pub"
+        result = import_with(missing)
+        self.assertNotEqual(result.returncode, 0)
+        text = result.stderr.decode()
+        self.assertIn("cannot read backup transfer key", text)
+        self.assertIn(str(missing), text)
+        self.assertIn("No such file or directory", text)
+        self.assertNotIn("PermissionDenied", text)
+
+        empty = self.source.base / "empty.der"
+        empty.write_bytes(b"")
+        empty.chmod(0o600)
+        result = subprocess.run(self.source.daemon + [
+            "attest-backup-transfer", "--recipient-authority", self.receiver_id,
+            "--signing-key-file", str(empty),
+        ], input=json.dumps(self.backup).encode(), capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        text = result.stderr.decode()
+        self.assertIn("InvalidArgument", text)
+        self.assertIn(str(empty), text)
+        self.assertIn("0 bytes", text)
+        self.assertIn("between 1 and 8192 bytes", text)
+
     def test_exact_receiver_and_verifier_before_publication_then_restore(self):
         self.sign(error="Conflict")
         self.source.stop()

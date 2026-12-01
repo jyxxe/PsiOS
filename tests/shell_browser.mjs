@@ -1032,6 +1032,15 @@ async function test() {
     assert.equal(usage["报告输入 Token"], "12");
     assert.equal(usage["已签发调用"], "1");
     assert.equal(usage["状态"], "成功");
+    const detailReads = () => requests.filter(url => new URL(url).pathname === "/api/agent-session").length;
+    const beforeRefresh = detailReads();
+    await keyboardActivate('#window-agent-runtime [data-action="refresh"]');
+    await waitFor("refreshed second-page session usage", opener + '?.getAttribute("aria-pressed") === "true" && ' +
+      values + '["报告输出 Token"] === "3"');
+    assert.equal(detailReads(), beforeRefresh + 1);
+    assert.ok(await evaluate('!document.querySelector("#agent-sessions-previous").disabled && ' +
+      'document.querySelector("#agent-sessions-next").disabled'));
+    assert.ok(!requests.some(url => new URL(url).pathname === "/api/control-agent-session"));
     assert.ok(!await evaluate('document.querySelector("[data-session-action]")'));
     assert.ok(!await evaluate(content + '.textContent.includes("private")'));
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 750, deviceScaleFactor: 1, mobile: true });

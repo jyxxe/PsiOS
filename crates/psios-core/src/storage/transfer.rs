@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{Metadata, OpenOptions},
-    io::Read,
+    io::{ErrorKind, Read},
+    ops::RangeInclusive,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
@@ -78,23 +79,51 @@ fn private_key_metadata(meta: &Metadata, secret: bool) -> bool {
         }
 }
 
-fn key_bytes(path: &Path, secret: bool, max: u64) -> Result<Zeroizing<Vec<u8>>> {
+fn key_bytes(path: &Path, secret: bool, range: RangeInclusive<u64>) -> Result<Zeroizing<Vec<u8>>> {
+    let max = *range.end();
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(flags.bits() as i32)
         .open(path)
-        .map_err(|_| err("PermissionDenied", "cannot open backup transfer key safely"))?;
+        .map_err(|error| {
+            // A missing path is an operator mistake, not an unsafe key; keep the
+            // PermissionDenied code for symlinks/permissions and name the real cause.
+            let code = if error.kind() == ErrorKind::NotFound {
+                "InvalidArgument"
+            } else {
+                "PermissionDenied"
+            };
+            err(
+                code,
+                format!("cannot read backup transfer key {path:?}: {error}"),
+            )
+        })?;
     let before = file.metadata()?;
     require(
         private_key_metadata(&before, secret),
         "PermissionDenied",
-        "backup transfer key file ownership, type, link count or permissions are unsafe",
+        &format!(
+            "backup transfer key {path:?} ownership, type, link count or permissions are unsafe"
+        ),
     )?;
     require(
-        (1..=max).contains(&before.len()),
+        range.contains(&before.len()),
         "InvalidArgument",
-        "invalid backup transfer key file size",
+        &if range.start() == range.end() {
+            format!(
+                "backup transfer key {path:?} is {} bytes; expected exactly {} bytes",
+                before.len(),
+                range.start()
+            )
+        } else {
+            format!(
+                "backup transfer key {path:?} is {} bytes; expected between {} and {} bytes",
+                before.len(),
+                range.start(),
+                range.end()
+            )
+        },
     )?;
     let mut bytes = Zeroizing::new(Vec::new());
     (&mut file).take(max + 1).read_to_end(&mut bytes)?;
@@ -207,7 +236,7 @@ impl ReceiverAdmission {
             "PreconditionFailed",
             "backup transfer does not cover the requested manifest",
         )?;
-        let bytes = key_bytes(trusted_key, false, 32)?;
+        let bytes = key_bytes(trusted_key, false, 32..=32)?;
         let public_key = bytes.as_slice().try_into().map_err(|_| {
             err(
                 "InvalidArgument",
@@ -349,7 +378,7 @@ pub(crate) fn attest(
     )?;
     info.verify_archive(&archive)?;
 
-    let key = key_bytes(key_file, true, MAX_SIGNING_KEY_BYTES)?;
+    let key = key_bytes(key_file, true, 1..=MAX_SIGNING_KEY_BYTES)?;
     let pair = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key)
         .map_err(|_| err("InvalidArgument", "signing key must be Ed25519 PKCS#8 DER"))?;
     let statement = Statement {

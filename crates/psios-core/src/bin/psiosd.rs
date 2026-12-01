@@ -26,8 +26,10 @@ macro_rules! emit {
 #[derive(Parser)]
 #[command(version, about = "PsiOS single-node system authority")]
 struct Opts {
+    /// Use an isolated state directory and its sibling witness.
     #[arg(long, global = true, conflicts_with = "config")]
     state: Option<PathBuf>,
+    /// Use the daemon configuration for the state and socket paths.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -221,20 +223,39 @@ fn read_bounded_document(
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
+            .open(path)
+            .map_err(|e| format!("cannot read {name} {path:?}: {e}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| format!("cannot read {name} {path:?}: {e}"))?;
+        if !metadata.is_file() {
             return Err(psios_core::err(
                 "InvalidArgument",
-                format!("{name} must be a regular file"),
+                format!("{name} must be a regular file: {path:?}"),
+            )
+            .into());
+        }
+        // The opened descriptor is a regular file, so its length is exact and lets the
+        // rejection name the real size instead of the read bound.
+        let size = metadata.len();
+        if size > limit as u64 {
+            return Err(psios_core::err(
+                "InvalidArgument",
+                format!("{name} {path:?} is {size} bytes, above the {limit}-byte input limit"),
             )
             .into());
         }
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     }
     if bytes.len() > limit {
-        return Err(
-            psios_core::err("InvalidArgument", format!("{name} exceeds size limit")).into(),
-        );
+        // stdin stops at the limit plus one byte, and a file can only reach this branch by
+        // growing after the descriptor was checked, so the observed length is a lower bound.
+        let size = bytes.len();
+        return Err(psios_core::err(
+            "InvalidArgument",
+            format!("{name} input is at least {size} bytes, above the {limit}-byte input limit"),
+        )
+        .into());
     }
     Ok(psios_api::parse(&bytes)?)
 }
@@ -249,7 +270,22 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let o = Opts::parse();
+    let o = match Opts::try_parse() {
+        Ok(o) => o,
+        // Help and version text is a result written to stdout; a failed write must not be
+        // reported as success like clap's default `exit(0)` would.
+        Err(e)
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            e.print()
+                .map_err(|err| format!("cannot write result to stdout: {err}"))?;
+            return Ok(());
+        }
+        Err(e) => e.exit(),
+    };
     let cfg = || Config::resolve(o.config.as_deref(), o.state.as_deref());
     match o.cmd {
         Cmd::Init => {

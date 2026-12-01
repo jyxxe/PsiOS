@@ -23,10 +23,13 @@ struct Change<'a> {
 }
 
 fn validate_value(value: &str) -> ApiResult<()> {
-    if (1..=MAX_SECRET_BYTES).contains(&value.len()) {
+    let size = value.len();
+    if (1..=MAX_SECRET_BYTES).contains(&size) {
         Ok(())
     } else {
-        Err(invalid("secret size outside limit"))
+        Err(invalid(format!(
+            "secret is {size} bytes, outside the 1..={MAX_SECRET_BYTES}-byte limit"
+        )))
     }
 }
 

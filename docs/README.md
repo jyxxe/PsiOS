@@ -34,6 +34,14 @@ PsiOS Shell 定位为类似 macOS 的浏览器桌面工作环境：菜单栏、D
 
 The v1 package is preserved under `docs/v1/` with its **original internal relative links**.
 
+## Contributing
+
+- [File and track issues in Forgejo](development/issue-lifecycle.md)
+- [Develop, test and open a pull request](development/agent-development.md)
+- [Review a candidate independently](development/independent-review.md)
+- [Verify required checks before merging](development/quality-gates.md)
+- [How Forgejo `dev` and GitHub `main` are synchronized](development/dual-line-sync.md)
+
 ## Getting the original ZIP and two oversized source files
 
 The exact original 5,566,788-byte ZIP is stored byte-for-byte as five Git blobs in [releases](releases/README.md). It can be rebuilt offline. Two unusually large **historical/registry files** (`registries/legacy-requirements.json` and `sources/archive/xelab-package-history.zip`) are stored inside that ZIP rather than as ordinary single GitHub files. All current normative chapters, ADRs, schemas, tests, examples and the complete Markdown/HTML reader are directly browsable in GitHub.

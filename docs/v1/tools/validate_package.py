@@ -227,7 +227,8 @@ class ReaderInspector(HTMLParser):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--contracts-only',action='store_true')
+    parser.add_argument('--contracts-only',action='store_true',
+                        help='check only schemas, examples and digest vectors')
     parser.add_argument('--report',type=Path)
     parser.add_argument('--original-delivery', type=Path, help='sealed v1 ZIP for checking historical source excerpts')
     args=parser.parse_args()
@@ -397,8 +398,9 @@ def main():
                 digest,rel=line.split('  ',1);p=ROOT/rel
                 if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:fail('MANIFEST.sha256','Mismatch '+rel)
                 checks['manifest_files']+=1
+    scope='DocumentationContractsStaticValidationOnly' if args.contracts_only else 'DocumentationPackageStaticValidationOnly'
     report={'document_version':'1.0.0','checked_at':datetime.now(timezone.utc).isoformat(),
-            'scope':'DocumentationPackageStaticValidationOnly','result':'Passed' if not failures else 'Failed',
+            'scope':scope,'result':'Passed' if not failures else 'Failed',
             'counts':dict(checks),'failures':failures,'example_results':results,
             'product_implementation_status':'NotVerified','product_test_status':'NotRun',
             'not_proven':['Authorization and signature authenticity','Database transactions and distributed races',

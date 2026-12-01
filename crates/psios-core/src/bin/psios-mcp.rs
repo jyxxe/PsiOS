@@ -41,14 +41,19 @@ enum Protocol {
 #[derive(Parser)]
 #[command(about = "Serve explicitly delegated local PsiOS tools on MCP STDIO")]
 struct Options {
+    /// STDIO protocol revision advertised to the MCP client during initialization.
     #[arg(long, value_enum, default_value = "2025-11-25")]
     protocol: Protocol,
+    /// Connect to the Core socket at this path.
     #[arg(long)]
     socket: PathBuf,
+    /// Run as this service UID when resolving the local owner credential.
     #[arg(long)]
     service_uid: Option<u32>,
+    /// Read the principal credential from this private token file.
     #[arg(long)]
     token_file: PathBuf,
+    /// Delegation ID that authorizes the listed tool calls.
     #[arg(long)]
     delegation: String,
     /// Include an unbound diagnostic. Defaults to system.status when no tools are selected.

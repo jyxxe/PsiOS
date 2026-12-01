@@ -310,3 +310,15 @@ class McpStdioTests(McpFixture, unittest.TestCase):
         self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
         self.assertIn(b"select one or two distinct tools", result.stderr)
         self.assertNotIn(b"Custom {", result.stderr)
+
+    def test_startup_errors_survive_an_unwritable_stderr(self):
+        if not os.path.exists("/dev/full"):
+            self.skipTest("needs /dev/full to reject stderr writes")
+        command = [str(self.node.binaries / "psios-mcp"), "--socket", str(self.node.socket),
+                   "--delegation", "delegation-probe", "--protocol", PROFILE,
+                   "--token-file", str(self.node.base / "missing.token")]
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=full, timeout=15)
+        self.assertEqual(result.returncode, 1,
+                         "an unwritable stderr must not turn a handled error into a panic")
+        self.assertEqual(result.stdout, b"")

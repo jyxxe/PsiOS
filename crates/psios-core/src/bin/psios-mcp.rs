@@ -836,7 +836,9 @@ fn run() -> io::Result<()> {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("{error}");
+        // A diagnostic that cannot be written must not turn a handled error into a panic
+        // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
+        let _ = writeln!(std::io::stderr(), "{error}");
         std::process::exit(1);
     }
 }

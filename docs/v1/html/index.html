@@ -3,8 +3,9 @@
     *{box-sizing:border-box}body{margin:0;font-family:Inter,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:#edf3f5;line-height:1.75}
     aside{position:fixed;inset:0 auto 0 0;width:285px;background:var(--nav);color:#d6e8ee;overflow:auto;padding:26px 20px}aside h1{font-size:27px;line-height:1.2;margin:0 0 8px;color:white}aside p{font-size:12px;opacity:.85}aside a{display:block;color:#cde0e6;text-decoration:none;font-size:12px;line-height:1.5;padding:7px 9px;border-radius:4px}aside a:hover,aside a:focus{background:#1f485b;color:#fff}
     .topbar{position:sticky;top:0;z-index:3;background:#f8fbfcf5;border-bottom:1px solid var(--line);padding:14px 30px;display:flex;gap:16px;align-items:center;margin-left:285px;backdrop-filter:blur(8px)}input{min-width:180px;flex:1;max-width:680px;border:1px solid #a9c1cb;border-radius:6px;padding:11px 14px;font:inherit;font-size:14px}button{padding:10px 15px;background:#fff;color:var(--ink);border:1px solid #a9c1cb;border-radius:6px;cursor:pointer}.result-count{font-size:12px;color:var(--muted)}
-    main{margin-left:285px;padding:28px 34px 80px;max-width:1560px}.document{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:32px 40px;margin-bottom:26px;box-shadow:0 5px 16px #17384506;scroll-margin-top:100px;overflow-wrap:anywhere}.source-path{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);letter-spacing:.02em;margin:0 0 12px}h1{font-size:29px;line-height:1.35;margin:0 0 24px;letter-spacing:-.02em}h2{font-size:22px;margin:35px 0 15px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:17px;margin-top:27px;color:#123e50}p{margin:12px 0}a{color:#087884;text-underline-offset:3px}strong{font-weight:650}.table-scroll{overflow:auto;margin:17px 0 22px}table{border-collapse:collapse;font-size:13px;min-width:100%;background:white}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:#eaf4f6;font-weight:650;white-space:nowrap}tr:nth-child(even) td{background:#f8fbfc}code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:.9em;background:#eef4f6;padding:.1em .3em;border-radius:3px}pre{overflow:auto;line-height:1.65;font-size:12px;background:#102e3d;color:#e3f0f4;padding:20px;border-radius:8px}pre code{background:none;padding:0;color:inherit}blockquote{border-left:4px solid #72a9b4;padding:1px 18px;margin:18px 0;color:var(--muted);background:#f5f9fa}li{margin:6px 0}.hidden{display:none!important}:focus-visible{outline:3px solid #f4b64b;outline-offset:3px}
-    @media(max-width:900px){aside{position:relative;width:100%;max-height:260px;padding:18px}aside nav{columns:2}.topbar,main{margin-left:0}.topbar{padding:10px 16px;flex-wrap:wrap}main{padding:18px 12px}.document{padding:22px 18px}h1{font-size:24px}.result-count{width:100%}}
+    main{margin-left:285px;padding:28px 34px 80px;max-width:1560px}.document{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:32px 40px;margin-bottom:26px;box-shadow:0 5px 16px #17384506;overflow-wrap:anywhere}.source-path{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);letter-spacing:.02em;margin:0 0 12px}h1{font-size:29px;line-height:1.35;margin:0 0 24px;letter-spacing:-.02em}h2{font-size:22px;margin:35px 0 15px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:17px;margin-top:27px;color:#123e50}p{margin:12px 0}a{color:#087884;text-underline-offset:3px}strong{font-weight:650}.table-scroll{overflow:auto;margin:17px 0 22px}table{border-collapse:collapse;font-size:13px;min-width:100%;background:white}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:#eaf4f6;font-weight:650;white-space:nowrap}tr:nth-child(even) td{background:#f8fbfc}code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:.9em;background:#eef4f6;padding:.1em .3em;border-radius:3px}pre{overflow:auto;line-height:1.65;font-size:12px;background:#102e3d;color:#e3f0f4;padding:20px;border-radius:8px}pre code{background:none;padding:0;color:inherit}blockquote{border-left:4px solid #72a9b4;padding:1px 18px;margin:18px 0;color:var(--muted);background:#f5f9fa}li{margin:6px 0}.hidden{display:none!important}:focus-visible{outline:3px solid #f4b64b;outline-offset:3px}
+    .document,.document :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:calc(var(--reader-toolbar-height,84px) + 1rem)}
+    @media(max-width:900px){:root{--reader-toolbar-height:11rem}aside{position:relative;width:100%;max-height:260px;padding:18px}aside nav{columns:2}.topbar,main{margin-left:0}.topbar{padding:10px 16px;flex-wrap:wrap}main{padding:18px 12px}.document{padding:22px 18px}h1{font-size:24px}.result-count{width:100%}}
     @media print{aside,.topbar{display:none}main{margin:0;padding:0;max-width:none}.document{box-shadow:none;border:0;border-radius:0;padding:0;break-before:page}.source-path{color:#333}pre{white-space:pre-wrap;color:#000;background:#f3f3f3}table{font-size:10px}a{color:#000}}
     </style></head><body><aside aria-label="文档目录"><h1>PsiOS / v1</h1><p>完整规范 · 2026-11-22<br>设计基线，待工程验证</p><nav><a href="#doc-README">PsiOS v1｜完整规范与工程交付基线</a>
 <a href="#doc-CHANGELOG">v1.0.0 修订说明</a>
@@ -77,8 +78,8 @@
 <p><strong>文档版本1.0.0 · 2026-11-22 · 设计基线，待工程验证</strong></p>
 <p>本包整合v0.1～v0.6、Project导入材料、完整Space规划与风险台账，统一当前规则并保留历史来源。推荐先用<a href="../html/index.html">离线阅读器</a>浏览，或阅读<a href="../PsiOS-v1-complete.md">完整Markdown合订本</a>。精确文件目录见<a href="#doc-DIRECTORY">DIRECTORY.md</a>。</p>
 <p>v1是文档版本；当前没有宣称软件已发布、最新仓库已审计、硬件已通过或技术选型已经批准。</p>
-<p>当前 Shell 方向为类似 macOS 的浏览器桌面；规范见<a href="#doc-docs-07-applications-packages-gui">第 07 章第 5 节</a>。新增桌面能力尚待实现与验收，修订历史见<a href="#doc-CHANGELOG">CHANGELOG</a>。</p>
-<p>Agent 可经通用接口交付 Artifacts 并安装为受管理应用；设计见<a href="#doc-docs-07-applications-packages-gui">应用第 6 节</a>及<a href="#doc-docs-09-agents-models-protocols">Agent 第 9.11 节</a>。WI-028 跟踪接口冻结与实现，新增产品验收仍为 NotRun。GitHub 当前文档为唯一规范权威，原始 ZIP 仅为历史快照。</p>
+<p>当前 Shell 方向为类似 macOS 的浏览器桌面；规范见<a href="#doc-docs-07-applications-packages-gui-5-psios-shell%E6%B5%8F%E8%A7%88%E5%99%A8%E6%A1%8C%E9%9D%A2%E5%B7%A5%E4%BD%9C%E7%8E%AF%E5%A2%83">第 07 章第 5 节</a>。新增桌面能力尚待实现与验收，修订历史见<a href="#doc-CHANGELOG">CHANGELOG</a>。</p>
+<p>Agent 可经通用接口交付 Artifacts 并安装为受管理应用；设计见<a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">应用第 6 节</a>及<a href="#doc-docs-09-agents-models-protocols-911-agent-%E9%80%9A%E7%94%A8%E4%BA%A7%E7%89%A9%E6%8E%A5%E5%8F%A3">Agent 第 9.11 节</a>。WI-028 跟踪接口冻结与实现，新增产品验收仍为 NotRun。GitHub 当前文档为唯一规范权威，原始 ZIP 仅为历史快照。</p>
 <h2 id="doc-README-本包包含什么">本包包含什么</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -264,6 +265,8 @@
 <li>新增 WI-028 与 AT-AIF-001～010，优先静态 Web/OCI；接入消息 Schema、运行实现和验收仍待完成。</li>
 <li>同步架构、接口目录、任务结果边界、实现差距及派生文档；明确 GitHub 当前文档为唯一权威，历史 ZIP 保持不变。文档版本为 1.0.0，新增功能为 NotVerified/NotRun。</li>
 </ul>
+<h2 id="doc-CHANGELOG-oci-私有运行目录2026-11-28">OCI 私有运行目录（2026-11-28）</h2>
+<p>Release 资源规格新增可选 <code>run_max_bytes</code>，用于声明独立的 <code>/run</code> 临时空间。旧规格可继续验证。该字段按字节编码，具体页对齐、临时目录上限和运行身份由适用的 Runtime Profile 校验。此修订对应 AT-STA-013 中的临时挂载要求。<a href="../schemas/application-release-spec.schema.json">Release 资源规格</a></p>
 </section>
 <section class="document" id="doc-DIRECTORY" data-title="完整目录与职责"><p class="source-path">DIRECTORY.md</p><h1 id="doc-DIRECTORY-完整目录与职责">完整目录与职责</h1>
 <p>这是一份可离线审查、可追溯的文档包。当前规范在docs，辅助登记表与机器合同按各目录README维护；sources/archive只作历史证据。下面列出每个交付文件，未包括运行Python临时产生的缓存。</p>
@@ -741,9 +744,9 @@
 <p><strong>V1-BASE-002｜容器化边界。</strong> 普通应用、Agent 执行、第三方工具及可选数据服务原则上隔离。内核、驱动、设备管理、启动器、最小授权代理和 Argon 的 KWin 等属于明确的宿主可信计算基；不承诺全部组件都在容器内，也不把 OCI 格式本身当作完整安全隔离。</p>
 <p><strong>V1-BASE-003｜数据边界。</strong> Host Storage → Storage Service → 可选 Data Services 分层。TableFS 是可选 Volume 后端；基础文件 API 不依赖 Dataset。Knowledge 是 Dataset 的授权子集/视图与派生索引；Embedding 是独立服务。主记录保留 <code>uid/name?/content/tag/score/vector?/extra_data?</code>；<code>extra_data</code> 是通用 JSON，不能收缩为评分器专有对象。</p>
 <p><strong>V1-BASE-004｜协作边界。</strong> Conversation 存交流；WorkItem 存长期目标与验收条件；WorkflowRun 存编排；Task 存执行目标；Run 存尝试；Operation 存系统副作用执行事实。Agent 可主动 @、私聊和有界委托，不能以群成员身份继承发言者权限。外部 PR、CI、合并事实由其供应系统证明。</p>
-<p>PsiOS Shell 的产品定位是<strong>类似 macOS 的浏览器桌面工作环境</strong>。登录后进入用户桌面，以菜单栏、Dock、应用启动器、多窗口和工作区组织日常工作；文件、Agent Chat、PsiFlow、终端及应用是主要入口。系统设置、活动监视器、存储和节点管理作为独立应用提供，默认首页不采用服务器资源仪表盘或全局模块侧栏。视觉与交互要求见<a href="#doc-docs-07-applications-packages-gui">第 07 章第 5 节</a>。</p>
+<p>PsiOS Shell 的产品定位是<strong>类似 macOS 的浏览器桌面工作环境</strong>。登录后进入用户桌面，以菜单栏、Dock、应用启动器、多窗口和工作区组织日常工作；文件、Agent Chat、PsiFlow、终端及应用是主要入口。系统设置、活动监视器、存储和节点管理作为独立应用提供，默认首页不采用服务器资源仪表盘或全局模块侧栏。视觉与交互要求见<a href="#doc-docs-07-applications-packages-gui-5-psios-shell%E6%B5%8F%E8%A7%88%E5%99%A8%E6%A1%8C%E9%9D%A2%E5%B7%A5%E4%BD%9C%E7%8E%AF%E5%A2%83">第 07 章第 5 节</a>。</p>
 <p>Shell 的窗口层在浏览器内运行，不依赖远程桌面视频流；KDE Plasma 负责 Argon 本机原生窗口、显示和输入。远程图形应用通过可选 GUI Bridge 接入桌面。三版共享交互模型，按实际服务、权限和后端能力呈现应用。</p>
-<p>Agent 产物应用化是统一应用模型的设计目标：原生或第三方 Agent 通过通用接口交付 Artifacts，PsiOS 完成清单适配、权限裁决和受控安装，用户即可在应用启动器打开。Artifact 内容、ApplicationRelease 运行合同、Deployment 与用户数据各自管理，应用不依赖原生成会话存活；详见<a href="#doc-docs-07-applications-packages-gui">第 07 章第 6 节</a>及<a href="#doc-docs-09-agents-models-protocols">第 09 章第 9.11 节</a>。此增补不表示接口或安装体验已经实现。</p>
+<p>Agent 产物应用化是统一应用模型的设计目标：原生或第三方 Agent 通过通用接口交付 Artifacts，PsiOS 完成清单适配、权限裁决和受控安装，用户即可在应用启动器打开。Artifact 内容、ApplicationRelease 运行合同、Deployment 与用户数据各自管理，应用不依赖原生成会话存活；详见<a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">第 07 章第 6 节</a>及<a href="#doc-docs-09-agents-models-protocols-911-agent-%E9%80%9A%E7%94%A8%E4%BA%A7%E7%89%A9%E6%8E%A5%E5%8F%A3">第 09 章第 9.11 节</a>。此增补不表示接口或安装体验已经实现。</p>
 <h2 id="doc-docs-01-product-and-architecture-2-逻辑组件与信任边界">2. 逻辑组件与信任边界</h2>
 <pre class="mermaid"><code>flowchart TD
   UI[&quot;CLI / Shell / KDE / SDK&quot;] --&gt; API[&quot;System API 与身份验证&quot;]
@@ -2862,7 +2865,7 @@
 </tr>
 </tbody>
 </table></div>
-<p>Agent 生成的可安装产物沿用以上对象：Artifact 保存不可变内容，ApplicationRelease 描述如何运行，Deployment 记录安装结果。通用接入与应用化规则见本章第 6 节及 <a href="#doc-docs-09-agents-models-protocols">Agent 第 9.11 节</a>。</p>
+<p>Agent 生成的可安装产物沿用以上对象：Artifact 保存不可变内容，ApplicationRelease 描述如何运行，Deployment 记录安装结果。通用接入与应用化规则见本章第 6 节及 <a href="#doc-docs-09-agents-models-protocols-911-agent-%E9%80%9A%E7%94%A8%E4%BA%A7%E7%89%A9%E6%8E%A5%E5%8F%A3">Agent 第 9.11 节</a>。</p>
 <h3 id="doc-docs-07-applications-packages-gui-v1-app-002清单与生效权限">V1-APP-002：清单与生效权限</h3>
 <p>清单必须用版本化 Schema 校验，并保存以下内容：</p>
 <div class="table-scroll"><table>
@@ -3779,7 +3782,7 @@
 <p><strong>V1-TSK-009（必须）</strong>：Run 结果提交包含 Task 修订、Run ID、领取代次、恢复世代、输入/执行版本摘要和结果引用。Broker 拒绝过期写入者改变当前 Task，但须将可信迟到回执作为独立对账证据保存；“拒绝旧结果”不能等于“忽略已经发生的外部效果”。失败或重复结果不能释放其他活跃 Run 的资源。</p>
 <h2 id="doc-docs-08-tasks-events-86-结果与-artifact">8.6 结果与 Artifact</h2>
 <p><strong>V1-TSK-010（必须）</strong>：大结果先上传到隔离暂存位置，验证大小、内容摘要和安全域，再提交不可变 Artifact 引用。成功状态提交与引用生效之间须有恢复协议；不可将尚未完成上传的 URL 标为成功。结果包含版本、媒体类型、长度、校验值、生产 Task/Run/Operation、保留关系和访问条件。</p>
-<p>可安装的 Agent 产物按<a href="#doc-docs-07-applications-packages-gui">第 07 章第 6 节</a>进入应用生命周期：产物生成/发布 Task 的成功与安装 Operation 的成功分别记录。已安装应用建立独立制品保留关系，不能随生成任务或会话的结果清理而失效；通用提交及恢复合同见<a href="#doc-docs-09-agents-models-protocols">第 09 章第 9.11 节</a>。</p>
+<p>可安装的 Agent 产物按<a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">第 07 章第 6 节</a>进入应用生命周期：产物生成/发布 Task 的成功与安装 Operation 的成功分别记录。已安装应用建立独立制品保留关系，不能随生成任务或会话的结果清理而失效；通用提交及恢复合同见<a href="#doc-docs-09-agents-models-protocols-911-agent-%E9%80%9A%E7%94%A8%E4%BA%A7%E7%89%A9%E6%8E%A5%E5%8F%A3">第 09 章第 9.11 节</a>。</p>
 <p>结果状态使用 <code>Pending / NoneExpected / Available / Evicted / Unavailable</code>。<code>NoneExpected</code> 仅用于合同已声明不产生结果制品的任务，不是错误造成丢失；<code>Available</code>须能按当前权限解析所列制品；<code>Evicted</code>保留清理时间、原因和允许查询的摘要；<code>Unavailable</code>表示暂时无法取得且无已回收证明。历史用语<code>NotProduced</code>仅在可证实原合同无结果时迁移为NoneExpected。正文回收后任务元数据、防重放墓碑和必须保留的审批证据独立处理；可信历史Succeeded不因结果后来不可取而改写，依赖缺失结果的步骤必须阻塞。日志、截图、模型输出和结果资产各自设保留规则。跨安全域复用内容地址不能绕过所有权与解密边界。</p>
 <h2 id="doc-docs-08-tasks-events-87-event-outboxinbox-与订阅">8.7 Event outbox、inbox 与订阅</h2>
 <p><strong>V1-TSK-011（必须）</strong>：事件信封包含 <code>event_id</code>、<code>event_type</code>、<code>schema_version</code>、来源权威、资源引用/修订、发生时间与接收时间、关联/因果 ID、必要 Task/Run ID、事件序号和授权上下文引用。时间戳不是排序权威；序号仅在声明的权威分区内可比较。正文、密钥、访问令牌不得进入面向无关订阅者的信封。</p>
@@ -4177,7 +4180,7 @@
 <h3 id="doc-docs-09-agents-models-protocols-9105-增量验收计划均-notrun">9.10.5 增量验收计划（均 NotRun）</h3>
 <p>重复/乱序事件不增殖 Task；同一 PR Review 被原 Task/Worker 接续且重新检查成员权限；Agent A→B→A 的循环因根预算和跳数停止；恶意评论诱导越权被 Tool Gateway 拦截；两个 Worker 抢占时旧租约无法写入；Router 死亡和模型离线不重放已确认副作用；已发生外部写入但回执丢失保持 <code>OutcomeUnknown</code> 并对账；撤权按实际 RevocationMode 截断后续能力。M3 测单机，M4 才验证跨节点与 Forgejo/CI 闭环。沿用现有 AT-TSK、AT-AGT、AT-CHAT、AT-WFL、AT-CORE 分类，待正式注册新用例后才分配独立测试 ID。</p>
 <h2 id="doc-docs-09-agents-models-protocols-911-agent-通用产物接口">9.11 Agent 通用产物接口</h2>
-<p>本节定义原生与第三方 Agent 共用的产物提交、应用化和结果查询能力，使“生成 Artifacts → 安装为 PsiOS 应用”成为标准工作路径。接口独立于模型提供者、Agent 框架及聊天客户端，应用语义见 <a href="#doc-docs-07-applications-packages-gui">第 07 章第 6 节</a>。这是设计要求，尚未声明新增方法已经可调用。</p>
+<p>本节定义原生与第三方 Agent 共用的产物提交、应用化和结果查询能力，使“生成 Artifacts → 安装为 PsiOS 应用”成为标准工作路径。接口独立于模型提供者、Agent 框架及聊天客户端，应用语义见 <a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">第 07 章第 6 节</a>。这是设计要求，尚未声明新增方法已经可调用。</p>
 <h3 id="doc-docs-09-agents-models-protocols-v1-agt-013共享合同与能力发现">V1-AGT-013：共享合同与能力发现</h3>
 <p>接入沿用 System API、Tool &amp; Capability Gateway、Principal 和 Task/Operation 权威。原生 Runtime、第三方 Adapter、CLI/SDK 及远程 Agent 使用相同资源引用和授权裁决；不要求所有 Agent 运行于本机，也不要求模型输出某家平台的私有格式。MCP/A2A/ACP 等只作为按版本验证的传输/交互适配，不能凭“支持 MCP”宣称已支持应用安装。</p>
 <p>能力发现分别公开接入合同版本、可接收产物/包格式、构建与预览能力、运行 Profile、上传/解包限额、支持的安装/更新/回退操作、幂等查询与保留期限。客户端在提交前检查能力，未知版本和必需字段不得静默忽略；支持读取 Artifact 不意味着支持外部提交或安装。三版使用同一合同，远程接入须另验证认证、租户和出口边界。</p>
@@ -5395,7 +5398,7 @@
 </ul>
 <p>这些是目标与验收切片，工程状态维持 <code>NotVerified / NotRun</code>。本次不新增正式需求/测试 ID；若将增量用例登记为机器合同，必须同步要求、测试注册表和派生读本。</p>
 <h2 id="doc-docs-14-roadmap-and-decisions-8-shell-浏览器桌面实施切片">8. Shell 浏览器桌面实施切片</h2>
-<p>WI-027 的功能与视图边界以 <a href="#doc-docs-07-applications-packages-gui">V1-SHL-001～012</a> 为准。责任角色为 Shell/体验、Application、Identity 与对应服务维护者；具体负责人待指派。输入为已有身份、应用、任务、文件及状态订阅合同，输出为桌面交互、视图 Schema、应用接入契约和可复核验收记录。</p>
+<p>WI-027 的功能与视图边界以 <a href="#doc-docs-07-applications-packages-gui-5-psios-shell%E6%B5%8F%E8%A7%88%E5%99%A8%E6%A1%8C%E9%9D%A2%E5%B7%A5%E4%BD%9C%E7%8E%AF%E5%A2%83">V1-SHL-001～012</a> 为准。责任角色为 Shell/体验、Application、Identity 与对应服务维护者；具体负责人待指派。输入为已有身份、应用、任务、文件及状态订阅合同，输出为桌面交互、视图 Schema、应用接入契约和可复核验收记录。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr class="header">
@@ -5434,7 +5437,7 @@
 </table></div>
 <p>当前实现与新增目标的差距由仓库的实现状态文档记录；本规范的桌面能力均无本次产品验收证据，仍为 NotVerified/NotRun。已有本机 Shell 查询能力可作为实现起点，但不能替代多窗口工作闭环的验收。</p>
 <h2 id="doc-docs-14-roadmap-and-decisions-9-agent-产物应用化实施切片">9. Agent 产物应用化实施切片</h2>
-<p>WI-028 由 Application/Artifact、Agent Adapter、Identity 和 Shell 维护者共同负责，具体人员待指派；行为合同见 <a href="#doc-docs-07-applications-packages-gui">APP-012～016</a>及 <a href="#doc-docs-09-agents-models-protocols">AGT-013～015</a>。复用既有 Application、Task/Operation、Artifact 与授权权威，不建立独立的 Agent 应用商店或安装状态数据库。</p>
+<p>WI-028 由 Application/Artifact、Agent Adapter、Identity 和 Shell 维护者共同负责，具体人员待指派；行为合同见 <a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">APP-012～016</a>及 <a href="#doc-docs-09-agents-models-protocols-911-agent-%E9%80%9A%E7%94%A8%E4%BA%A7%E7%89%A9%E6%8E%A5%E5%8F%A3">AGT-013～015</a>。复用既有 Application、Task/Operation、Artifact 与授权权威，不建立独立的 Agent 应用商店或安装状态数据库。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr class="header">
@@ -7696,7 +7699,7 @@
 <li>Helium精简、Neon服务器、Argon桌面，共享Agent与集群加入目标。</li>
 <li>精简节点不强制本地大模型、重型数据库、Project Studio或图形栈。</li>
 <li>资源阈值来自确切环境实测，计划值和实测值分列，救援资源保留。</li>
-<li>Shell 是三版共用的浏览器桌面工作环境，菜单栏、Dock、多窗口和工作区为核心交互；系统监控与设置作为独立应用。具体约束见<a href="#doc-docs-07-applications-packages-gui">第 07 章</a>。</li>
+<li>Shell 是三版共用的浏览器桌面工作环境，菜单栏、Dock、多窗口和工作区为核心交互；系统监控与设置作为独立应用。具体约束见<a href="#doc-docs-07-applications-packages-gui-5-psios-shell%E6%B5%8F%E8%A7%88%E5%99%A8%E6%A1%8C%E9%9D%A2%E5%B7%A5%E4%BD%9C%E7%8E%AF%E5%A2%83">第 07 章</a>。</li>
 <li>Shell 基础 Web 桌面不依赖 GUI Bridge；Argon 的 KDE 本机桌面与 Shell 视图层分工明确。</li>
 </ol>
 <h2 id="doc-adr-ADR-016-4-可行候选与代价">4. 可行候选与代价</h2>
@@ -20940,6 +20943,10 @@
 <p>新文档中的架构与接口是设计要求；具体代码许可、发布签名、支持范围、性能和维护期限须由项目治理另行确定。示例中的ID、摘要引用、时间、许可和预算均为虚构夹具。</p>
 </section></main><script>
     const input=document.getElementById('query'),count=document.getElementById('count');
+    const toolbar = document.querySelector('.topbar');
+    const measureToolbar = () => document.documentElement.style.setProperty('--reader-toolbar-height', toolbar.offsetHeight + 'px');
+    measureToolbar();
+    new ResizeObserver(measureToolbar).observe(toolbar);
     const sections=[...document.querySelectorAll('section.document')];
     const searchable=sections.map(s=>s.textContent.toLocaleLowerCase());
     let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{

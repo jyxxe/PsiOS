@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from urllib.parse import urlsplit, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 from validate_package import load_legacy_registry, requirements, strict_load
 
@@ -309,14 +309,23 @@ def key(p):return 'doc-'+re.sub(r'[^A-Za-z0-9_-]','-',p.relative_to(ROOT).as_pos
 
 def rewrite_links(text,source,mode,included):
     def one(m):
-        label,target=m.groups();u=urlsplit(target)
-        if u.scheme or u.netloc or not u.path:return m.group(0)
-        dest=(source.parent/unquote(u.path)).resolve()
-        if not dest.is_relative_to(ROOT):return m.group(0)
-        if mode=='html' and dest in included:
-            # A file-level stable target avoids accidental collision of repeated
-            # section headings across the full combined document.
-            out='#psios-file-target-'+key(dest)
+        label, target = m.groups()
+        u = urlsplit(target)
+        if u.scheme or u.netloc:
+            return m.group(0)
+        if u.path:
+            dest = (source.parent / unquote(u.path)).resolve()
+        elif mode == 'html' and u.fragment and not u.query:
+            dest = source
+        else:
+            return m.group(0)
+        if not dest.is_relative_to(ROOT):
+            return m.group(0)
+        if mode == 'html' and dest in included:
+            # Pandoc gives each heading the destination document's prefix.
+            out = '#psios-file-target-' + key(dest)
+            if u.fragment:
+                out += '-' + quote(unquote(u.fragment), safe='')
         else:
             out=('../' if mode=='html' else '')+dest.relative_to(ROOT).as_posix()
             if u.fragment:out+='#'+u.fragment
@@ -338,7 +347,10 @@ def compile_readers():
         combined+=['\n---\n',f'来源文件：`{p.relative_to(ROOT).as_posix()}`\n',rewrite_links(raw,p,'markdown',included)]
         rendered=subprocess.run([pandoc,'--from=gfm','--to=html5','--wrap=none','--id-prefix='+key(p)+'-'],
             input=rewrite_links(raw,p,'html',included),text=True,capture_output=True,check=True).stdout
-        rendered=rendered.replace('href="#'+key(p)+'-psios-file-target-','href="#')
+        # Some Pandoc versions prepend the source document's ID prefix to local links.
+        source_prefix = re.escape(key(p) + '-')
+        marker = rf'href="#(?:{source_prefix})?psios-file-target-'
+        rendered = re.sub(marker, 'href="#', rendered)
         rendered=rendered.replace('<table>','<div class="table-scroll"><table>').replace('</table>','</table></div>')
         body.append(f'<section class="document" id="{key(p)}" data-title="{html.escape(title,quote=True)}">'
                     f'<p class="source-path">{html.escape(p.relative_to(ROOT).as_posix())}</p>{rendered}</section>')
@@ -349,12 +361,17 @@ def compile_readers():
     *{box-sizing:border-box}body{margin:0;font-family:Inter,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:#edf3f5;line-height:1.75}
     aside{position:fixed;inset:0 auto 0 0;width:285px;background:var(--nav);color:#d6e8ee;overflow:auto;padding:26px 20px}aside h1{font-size:27px;line-height:1.2;margin:0 0 8px;color:white}aside p{font-size:12px;opacity:.85}aside a{display:block;color:#cde0e6;text-decoration:none;font-size:12px;line-height:1.5;padding:7px 9px;border-radius:4px}aside a:hover,aside a:focus{background:#1f485b;color:#fff}
     .topbar{position:sticky;top:0;z-index:3;background:#f8fbfcf5;border-bottom:1px solid var(--line);padding:14px 30px;display:flex;gap:16px;align-items:center;margin-left:285px;backdrop-filter:blur(8px)}input{min-width:180px;flex:1;max-width:680px;border:1px solid #a9c1cb;border-radius:6px;padding:11px 14px;font:inherit;font-size:14px}button{padding:10px 15px;background:#fff;color:var(--ink);border:1px solid #a9c1cb;border-radius:6px;cursor:pointer}.result-count{font-size:12px;color:var(--muted)}
-    main{margin-left:285px;padding:28px 34px 80px;max-width:1560px}.document{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:32px 40px;margin-bottom:26px;box-shadow:0 5px 16px #17384506;scroll-margin-top:100px;overflow-wrap:anywhere}.source-path{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);letter-spacing:.02em;margin:0 0 12px}h1{font-size:29px;line-height:1.35;margin:0 0 24px;letter-spacing:-.02em}h2{font-size:22px;margin:35px 0 15px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:17px;margin-top:27px;color:#123e50}p{margin:12px 0}a{color:#087884;text-underline-offset:3px}strong{font-weight:650}.table-scroll{overflow:auto;margin:17px 0 22px}table{border-collapse:collapse;font-size:13px;min-width:100%;background:white}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:#eaf4f6;font-weight:650;white-space:nowrap}tr:nth-child(even) td{background:#f8fbfc}code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:.9em;background:#eef4f6;padding:.1em .3em;border-radius:3px}pre{overflow:auto;line-height:1.65;font-size:12px;background:#102e3d;color:#e3f0f4;padding:20px;border-radius:8px}pre code{background:none;padding:0;color:inherit}blockquote{border-left:4px solid #72a9b4;padding:1px 18px;margin:18px 0;color:var(--muted);background:#f5f9fa}li{margin:6px 0}.hidden{display:none!important}:focus-visible{outline:3px solid #f4b64b;outline-offset:3px}
-    @media(max-width:900px){aside{position:relative;width:100%;max-height:260px;padding:18px}aside nav{columns:2}.topbar,main{margin-left:0}.topbar{padding:10px 16px;flex-wrap:wrap}main{padding:18px 12px}.document{padding:22px 18px}h1{font-size:24px}.result-count{width:100%}}
+    main{margin-left:285px;padding:28px 34px 80px;max-width:1560px}.document{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:32px 40px;margin-bottom:26px;box-shadow:0 5px 16px #17384506;overflow-wrap:anywhere}.source-path{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);letter-spacing:.02em;margin:0 0 12px}h1{font-size:29px;line-height:1.35;margin:0 0 24px;letter-spacing:-.02em}h2{font-size:22px;margin:35px 0 15px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:17px;margin-top:27px;color:#123e50}p{margin:12px 0}a{color:#087884;text-underline-offset:3px}strong{font-weight:650}.table-scroll{overflow:auto;margin:17px 0 22px}table{border-collapse:collapse;font-size:13px;min-width:100%;background:white}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:#eaf4f6;font-weight:650;white-space:nowrap}tr:nth-child(even) td{background:#f8fbfc}code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:.9em;background:#eef4f6;padding:.1em .3em;border-radius:3px}pre{overflow:auto;line-height:1.65;font-size:12px;background:#102e3d;color:#e3f0f4;padding:20px;border-radius:8px}pre code{background:none;padding:0;color:inherit}blockquote{border-left:4px solid #72a9b4;padding:1px 18px;margin:18px 0;color:var(--muted);background:#f5f9fa}li{margin:6px 0}.hidden{display:none!important}:focus-visible{outline:3px solid #f4b64b;outline-offset:3px}
+    .document,.document :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:calc(var(--reader-toolbar-height,84px) + 1rem)}
+    @media(max-width:900px){:root{--reader-toolbar-height:11rem}aside{position:relative;width:100%;max-height:260px;padding:18px}aside nav{columns:2}.topbar,main{margin-left:0}.topbar{padding:10px 16px;flex-wrap:wrap}main{padding:18px 12px}.document{padding:22px 18px}h1{font-size:24px}.result-count{width:100%}}
     @media print{aside,.topbar{display:none}main{margin:0;padding:0;max-width:none}.document{box-shadow:none;border:0;border-radius:0;padding:0;break-before:page}.source-path{color:#333}pre{white-space:pre-wrap;color:#000;background:#f3f3f3}table{font-size:10px}a{color:#000}}
     '''
     script='''
     const input=document.getElementById('query'),count=document.getElementById('count');
+    const toolbar = document.querySelector('.topbar');
+    const measureToolbar = () => document.documentElement.style.setProperty('--reader-toolbar-height', toolbar.offsetHeight + 'px');
+    measureToolbar();
+    new ResizeObserver(measureToolbar).observe(toolbar);
     const sections=[...document.querySelectorAll('section.document')];
     const searchable=sections.map(s=>s.textContent.toLocaleLowerCase());
     let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{

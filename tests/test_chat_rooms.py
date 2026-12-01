@@ -182,8 +182,17 @@ class RoomTests(unittest.TestCase):
 
         missing = n.base / "missing-parent" / "conversation.json"
         message = diagnostic(export(missing))
+        self.assertIn(str(missing), message)
         self.assertIn(str(missing.parent), message)
         self.assertFalse(missing.exists())
+
+        not_directory = n.base / "parent-is-a-file"
+        not_directory.write_bytes(b"parent")
+        target = not_directory / "conversation.json"
+        message = diagnostic(export(target))
+        self.assertIn(str(target), message)
+        self.assertIn(str(not_directory), message)
+        self.assertFalse(target.exists())
 
         message = diagnostic(export("/"))
         self.assertIn('"/"', message)

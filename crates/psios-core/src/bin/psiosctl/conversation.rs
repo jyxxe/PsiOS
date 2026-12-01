@@ -104,7 +104,9 @@ fn validate_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {
             return Err(ApiError::new(
                 "InvalidArgument",
-                format!("conversation export parent is not a directory: {parent:?}"),
+                format!(
+                    "conversation export output {path:?} has a parent that is not a directory: {parent:?}"
+                ),
             )
             .into());
         }
@@ -112,7 +114,7 @@ fn validate_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
             return Err(ApiError::new(
                 "InvalidArgument",
                 format!(
-                    "conversation export parent directory is not available: {parent:?}: {error}"
+                    "conversation export output {path:?} has an unavailable parent directory {parent:?}: {error}"
                 ),
             )
             .into());

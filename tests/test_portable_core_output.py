@@ -68,6 +68,17 @@ if any('=' not in field for field in fields):
 settings = dict(field.split('=', 1) for field in fields)
 if settings.get('type') != 'tar':
     sys.exit('unexpected export type: ' + option)
+if '--secret' in sys.argv:
+    secret = sys.argv[sys.argv.index('--secret') + 1]
+    # The same CSV parser also reads --secret, so src= must be one whole field.
+    secret_fields = next(csv.reader([secret]))
+    if any('=' not in field for field in secret_fields):
+        sys.exit('invalid secret option: ' + secret)
+    parsed = dict(field.split('=', 1) for field in secret_fields)
+    if not parsed.get('id') or not parsed.get('src'):
+        sys.exit('missing secret id or source: ' + secret)
+    with open(os.environ['PSIOS_PORTABLE_TEST_LOG'], 'a') as log:
+        log.write('secret %s %s\\n' % (parsed['id'], parsed['src']))
 with tarfile.open(settings['dest'], 'w') as archive:
     for name in ('psiosd', 'psiosctl'):
         data = name.encode()
@@ -78,8 +89,9 @@ with tarfile.open(settings['dest'], 'w') as archive:
 ''')
         docker.chmod(0o700)
 
-    def run_tool(self, output):
-        return subprocess.run(["bash", self.tool, output], cwd=self.work, env=self.environment,
+    def run_tool(self, output, **environment):
+        return subprocess.run(["bash", self.tool, output], cwd=self.work,
+                              env={**self.environment, **environment},
                               capture_output=True, text=True, timeout=10)
 
     def test_invalid_parent_is_reported_before_staging_or_build(self):
@@ -121,6 +133,15 @@ with tarfile.open(settings['dest'], 'w') as archive:
                                            "psiosd", "source-commit"])
                     self.assertEqual(archive.extractfile("psiosctl").read(), b"psiosctl")
                 self.assertEqual(list(parent.iterdir()), [parent / archive_name])
+
+    def test_cargo_ca_path_with_comma_stays_one_secret_source(self):
+        parent = self.work / "release"
+        parent.mkdir()
+        ca = self.work / 'root "corp", ca.pem'
+        ca.write_text("certificate\n")
+        result = self.run_tool(parent / "core.tar.gz", CARGO_HTTP_CAINFO=str(ca))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"secret cargo_ca {ca}", self.log.read_text())
 
     def test_existing_archive_is_preserved(self):
         archive = self.work / "core.tar.gz"

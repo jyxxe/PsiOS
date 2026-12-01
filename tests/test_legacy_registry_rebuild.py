@@ -1,4 +1,5 @@
 """Check that rebuilding legacy tables never overwrites the sealed machine register."""
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -6,13 +7,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 
 DOCS = Path(__file__).resolve().parents[1] / "docs/v1"
+RELEASES = Path(__file__).resolve().parents[1] / "docs/releases"
 TOOL = "migration/rebuild_legacy_registry.py"
 REQUIREMENTS = "migration/legacy-requirements.md"
 TESTS = "migration/legacy-tests.md"
 REGISTER = "registries/legacy-requirements.json"
+
+spec = importlib.util.spec_from_file_location("psios_docs_release", RELEASES / "restore_v1.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
 
 
 class LegacyRegistryRebuildTests(unittest.TestCase):
@@ -84,6 +91,21 @@ class LegacyRegistryRebuildTests(unittest.TestCase):
         drifted = self.run_tool("--check")
         self.assertNotEqual(drifted.returncode, 0)
         self.assertIn(REQUIREMENTS, drifted.stderr)
+
+    def test_check_accepts_the_sealed_release_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for part in RELEASES.glob("*.part*"):
+                shutil.copyfile(part, root / part.name)
+            archive = release.rebuild(root)
+            with zipfile.ZipFile(archive) as sealed:
+                sealed.extractall(root)
+            package = root / "PsiOS-v1"
+            shutil.copyfile(DOCS / TOOL, package / TOOL)
+            result = subprocess.run([sys.executable, "-B", package / TOOL, "--check"],
+                                    cwd=package, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("match", result.stdout)
 
 
 if __name__ == "__main__":

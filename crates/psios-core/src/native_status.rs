@@ -50,7 +50,21 @@ fn read_record(path: &Path, mode: u32, limit: u64, device: Option<u64>) -> Resul
             && info.mode() & 0o7777 == mode
             && (1..=limit).contains(&info.len()),
         "UnsupportedCapability",
-        "native metadata lacks expected custody or size",
+        &format!(
+            "native metadata at {} has unexpected custody or size: regular={} uid={} gid={} nlink={} mode={:04o} size={} (expected a regular file with uid=0, gid=0, nlink=1, mode={:04o}, size 1..={}{})",
+            path.display(),
+            info.is_file(),
+            info.uid(),
+            info.gid(),
+            info.nlink(),
+            info.mode() & 0o7777,
+            info.len(),
+            mode,
+            limit,
+            device
+                .map(|dev| format!(", device={dev}"))
+                .unwrap_or_default(),
+        ),
     )?;
     let mut bytes = Vec::with_capacity(info.len() as usize);
     (&file).take(limit + 1).read_to_end(&mut bytes)?;
@@ -69,44 +83,107 @@ fn read_record(path: &Path, mode: u32, limit: u64, device: Option<u64>) -> Resul
         bytes.len() as u64 == info.len()
             && revision(&info) == revision(&fs::symlink_metadata(path)?),
         "Conflict",
-        "native metadata changed during observation",
+        &format!(
+            "native metadata at {} changed during observation",
+            path.display()
+        ),
     )?;
     Ok(Some(bytes))
 }
 
 fn manifest(path: &Path) -> Result<(Value, String)> {
-    let unavailable = || {
+    let bytes = read_record(path, 0o644, MANIFEST_LIMIT, None)?.ok_or_else(|| {
         err(
             "UnsupportedCapability",
-            "expected a native PsiOS deployment manifest",
+            format!(
+                "native PsiOS deployment manifest {}: missing",
+                path.display()
+            ),
         )
+    })?;
+    let data = psios_api::parse(&bytes).map_err(|mut error| {
+        error.message = format!(
+            "native PsiOS deployment manifest {}: {}",
+            path.display(),
+            error.message
+        );
+        error
+    })?;
+    if let Some(problem) = declaration_problem(&data) {
+        return Err(err(
+            "UnsupportedCapability",
+            format!(
+                "native PsiOS deployment manifest {}: {problem}",
+                path.display()
+            ),
+        ));
+    }
+    Ok((data, psios_api::sha256(&bytes)))
+}
+
+fn declaration_problem(data: &Value) -> Option<String> {
+    let shown = |value: &Value| {
+        let text = value.to_string();
+        let mut excerpt: String = text.chars().take(80).collect();
+        if excerpt.len() < text.len() {
+            excerpt.push('…');
+        }
+        excerpt
     };
-    let bytes = read_record(path, 0o644, MANIFEST_LIMIT, None)?.ok_or_else(unavailable)?;
-    let data = psios_api::parse(&bytes)?;
+    if data["format"].as_u64() != Some(1) {
+        return Some(format!(
+            "format must be 1 (found {})",
+            shown(&data["format"])
+        ));
+    }
+    if data["architecture"] != "x86_64" {
+        return Some(format!(
+            "architecture must be x86_64 (found {})",
+            shown(&data["architecture"])
+        ));
+    }
+    if data["firmware"] != "UEFI" {
+        return Some(format!(
+            "firmware must be UEFI (found {})",
+            shown(&data["firmware"])
+        ));
+    }
     let source = data["core_source_commit"].as_str().unwrap_or_default();
-    let volumes = &data["required_filesystems"];
-    let uuid = |key: &str| {
-        volumes[key].as_str().is_some_and(|value| {
-            Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
-        })
-    };
-    if data["format"].as_u64() != Some(1)
-        || data["architecture"] != "x86_64"
-        || data["firmware"] != "UEFI"
-        || source.len() != 40
+    if source.len() != 40
         || !source
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || !uuid("state")
-        || !uuid("home")
-        || volumes["state"] == volumes["home"]
-        || data
-            .get("uefi_boot_entries")
-            .is_some_and(|enabled| enabled.as_bool() != Some(true))
     {
-        return Err(unavailable());
+        return Some(format!(
+            "core_source_commit must be 40 lowercase hex characters (found {})",
+            shown(&data["core_source_commit"])
+        ));
     }
-    Ok((data, psios_api::sha256(&bytes)))
+    let volumes = &data["required_filesystems"];
+    for key in ["state", "home"] {
+        let valid = volumes[key].as_str().is_some_and(|value| {
+            Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
+        });
+        if !valid {
+            return Some(format!(
+                "required_filesystems.{key} must be a canonical non-nil UUID (found {})",
+                shown(&volumes[key])
+            ));
+        }
+    }
+    if volumes["state"] == volumes["home"] {
+        return Some("required_filesystems.state and required_filesystems.home must differ".into());
+    }
+    if data
+        .get("uefi_boot_entries")
+        .is_some_and(|enabled| enabled.as_bool() != Some(true))
+    {
+        return Some(format!(
+            "uefi_boot_entries must be true when present (found {})",
+            shown(&data["uefi_boot_entries"])
+        ));
+    }
+    None
 }
 
 fn boot_evidence(boot_id: &str, digest: &str) -> Result<Option<Value>> {
@@ -372,4 +449,62 @@ pub fn native_status() -> Result<Value> {
         "core_socket": socket_status(Path::new("/run/psios/api.sock")),
         "core_endpoint": core_endpoint(manifest.get("core_service_identity")),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    const STATE: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+    const HOME: &str = "2b4e28ba-2fa1-11d2-883f-0016d3cca427";
+
+    fn valid_manifest() -> Value {
+        json!({
+            "format": 1,
+            "architecture": "x86_64",
+            "firmware": "UEFI",
+            "core_source_commit": COMMIT,
+            "required_filesystems": {"state": STATE, "home": HOME},
+        })
+    }
+
+    #[test]
+    fn missing_manifest_names_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("psios-deployment.json");
+        let message = manifest(&path).unwrap_err().to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("missing"), "{message}");
+    }
+
+    #[test]
+    fn custody_failure_names_the_path_and_actual_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("evidence.json");
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let message = read_record(&path, 0o644, MANIFEST_LIMIT, None)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("uid="), "{message}");
+        assert!(message.contains("mode=0600"), "{message}");
+    }
+
+    #[test]
+    fn declaration_problem_names_the_first_invalid_field() {
+        assert_eq!(declaration_problem(&valid_manifest()), None);
+        let mut data = valid_manifest();
+        data["architecture"] = json!("aarch64");
+        assert_eq!(
+            declaration_problem(&data).as_deref(),
+            Some("architecture must be x86_64 (found \"aarch64\")")
+        );
+        let mut data = valid_manifest();
+        data["required_filesystems"]["home"] = json!(STATE);
+        assert!(declaration_problem(&data).unwrap().contains("must differ"));
+    }
 }

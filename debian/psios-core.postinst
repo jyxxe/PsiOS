@@ -2,8 +2,13 @@
 set -eu
 
 if [ "$1" = configure ]; then
-    adduser --system --group --no-create-home --home /nonexistent \
-        --shell /usr/sbin/nologin psios
+    # adduser --system exits 13 when the name belongs to an existing non-system
+    # account, which would hide the dedicated-account diagnostic below. Only
+    # create a missing account and validate anything that already exists.
+    if ! getent passwd psios >/dev/null 2>&1; then
+        adduser --system --group --no-create-home --home /nonexistent \
+            --shell /usr/sbin/nologin psios
+    fi
     # An existing account must also be dedicated to this authority.
     uid=$(id -u psios 2>/dev/null) || uid=
     gid=$(id -g psios 2>/dev/null) || gid=

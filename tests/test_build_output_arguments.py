@@ -76,6 +76,21 @@ exit 1
                     self.assertEqual(sorted(path.name for path in self.work.iterdir()), ["bin"],
                                      "help must not create output or staging entries")
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory write permissions")
+    def test_portable_core_rejects_an_unwritable_output_parent(self):
+        parent = self.work / "readonly"
+        parent.mkdir()
+        parent.chmod(0o555)
+        self.addCleanup(parent.chmod, 0o755)
+        result = self.run_tool("build-portable-core", str(parent / "core.tar.gz"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "", result.stdout)
+        self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+        self.assertIn(
+            f"cannot create a directory in the output parent: {parent}", result.stderr)
+        self.assertNotIn("mktemp", result.stderr)
+        self.assertFalse(self.log.exists(), "no build command may run for an unusable output parent")
+
 
 if __name__ == "__main__":
     unittest.main()

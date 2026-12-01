@@ -277,3 +277,36 @@ class McpStdioTests(McpFixture, unittest.TestCase):
             settled = self.check_receipt(report, tool, grant)
             self.assertEqual(settled["result"]["kernel_release"], os.uname().release)
         self.assertEqual(len(self.tasks()), len(tools))
+
+    def test_startup_errors_are_display_and_name_the_token_file(self):
+        command = [str(self.node.binaries / "psios-mcp"), "--socket", str(self.node.socket),
+                   "--delegation", "delegation-probe", "--protocol", PROFILE]
+        missing = self.node.base / "missing.token"
+        empty = self.node.base / "empty.token"
+        empty.write_bytes(b"")
+        empty.chmod(0o600)
+        shared = self.node.base / "shared.token"
+        shared.write_bytes(b"tok\n")
+        shared.chmod(0o644)
+        for label, token_file, expected in (
+                ("missing token", missing, b"cannot read token file"),
+                ("empty token", empty, b"invalid token file"),
+                ("shared token", shared, b"expected a private, caller-owned token file")):
+            with self.subTest(command=label):
+                result = subprocess.run([*command, "--token-file", str(token_file)],
+                                        capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertIn(os.fsencode(token_file), result.stderr)
+                self.assertNotIn(b"Custom {", result.stderr)
+                self.assertNotIn(b"Os {", result.stderr)
+        result = subprocess.run(
+            [*command, "--token-file", str(self.token_file),
+             "--tool", "system.status", "--tool", "system.status"],
+            capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertIn(b"select one or two distinct tools", result.stderr)
+        self.assertNotIn(b"Custom {", result.stderr)

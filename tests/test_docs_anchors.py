@@ -9,7 +9,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs"
 README = REPO / "README.md"
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)")
-IGNORED = ("http://", "https://", "mailto:", "ftp:", "#")
+IGNORED = ("http://", "https://", "mailto:", "ftp:")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 
 
@@ -25,7 +25,7 @@ def anchors(path):
 
 
 def fragments(path):
-    """Yield (target document, decoded fragment) for each local markdown fragment link."""
+    """Yield (target document, decoded fragment) for each local or same-page fragment link."""
     text = path.read_text(encoding="utf-8", errors="replace")
     for match in LINK.finditer(text):
         target = match.group(1).strip().split(' "', 1)[0].strip("<>")
@@ -68,6 +68,15 @@ class DocumentAnchors(unittest.TestCase):
             problems = broken_fragments([root / "doc.md"])
             self.assertEqual(len(problems), 1, problems)
             self.assertIn("#不存在", problems[0])
+
+    def test_same_page_fragments_are_checked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "page.md").write_text(
+                "# Top\n\n## Detail\n\n[ok](#detail) [bad](#missing)\n", encoding="utf-8")
+            problems = broken_fragments([root / "page.md"])
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("#missing", problems[0])
 
 
 if __name__ == "__main__":

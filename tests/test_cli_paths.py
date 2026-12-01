@@ -113,18 +113,21 @@ class CliPaths(unittest.TestCase):
             empty = base / "empty"
             empty.mkdir(mode=0o700)
             digest = "sha256:" + "a" * 64
-            cases = (
-                ("verify-checkpoint", missing, missing),
-                ("verify-checkpoint", regular, regular),
-                ("verify-checkpoint", empty, empty / "manifest.json"),
-                ("verify-backup", missing, missing),
-                ("verify-backup", regular, regular),
-                ("verify-backup", empty, empty / "manifest.json"),
-            )
-            for command, directory, named in cases:
+            directories = ((missing, missing), (regular, regular),
+                           (empty, empty / "manifest.json"))
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", str(state), "init"],
+                           capture_output=True, check=True, timeout=20)
+            invocations = [(command, [binaries / "psiosd", command], directory, named)
+                           for command in ("verify-checkpoint", "verify-backup")
+                           for directory, named in directories]
+            invocations += [("import-backup",
+                             [binaries / "psiosd", "--state", str(state), "import-backup"],
+                             directory, named) for directory, named in directories]
+            for command, prefix, directory, named in invocations:
                 with self.subTest(command=command, directory=directory.name):
                     result = subprocess.run(
-                        [binaries / "psiosd", command, "--directory", str(directory),
+                        [*prefix, "--directory", str(directory),
                          "--manifest-digest", digest],
                         capture_output=True, timeout=20)
                     self.assertEqual(result.returncode, 1, result)

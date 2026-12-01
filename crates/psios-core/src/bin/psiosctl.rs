@@ -167,7 +167,8 @@ enum Cmd {
     },
     Watch {
         cursor: String,
-        #[arg(long)]
+        /// Wait for new events for 1 to 10000 milliseconds.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=10_000))]
         wait_ms: Option<u64>,
     },
     /// Read your confirmed event offset and revision.
@@ -247,7 +248,8 @@ enum Cmd {
         id: String,
         #[arg(long)]
         limit: Option<u32>,
-        #[arg(long)]
+        /// Wait for new signals for 1 to 10000 milliseconds.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=10_000))]
         wait_ms: Option<u64>,
     },
     Submit {
@@ -340,7 +342,8 @@ enum Cmd {
         key: String,
         #[arg(long, default_value = "application/octet-stream")]
         declared_media_type: String,
-        #[arg(long, default_value_t = 600)]
+        /// Upload lifetime in seconds accepted by the ingress profile.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(5..=3600))]
         ttl_seconds: u32,
         /// Exact upload Delegation ResourceRef JSON file.
         #[arg(long)]

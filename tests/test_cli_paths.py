@@ -978,3 +978,47 @@ class CliPaths(unittest.TestCase):
                     self.assertNotIn(b"invalid value", result.stderr, result.stderr)
                     self.assertNotIn(b"panicked", result.stderr)
 
+    def test_artifact_byte_limit_zero_is_rejected_before_reading_credentials(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        commands = {
+            "artifact": ["artifact", "-"],
+            "artifact-repair": ["artifact-repair", str(binaries / "missing-payload"), "-"],
+        }
+        for name, command in commands.items():
+            with self.subTest(command=name):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "--socket", "/nonexistent/psiosd.sock",
+                     "--token-file", "/nonexistent/token", *command, "--max-bytes", "0"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"invalid value", result.stderr, result.stderr)
+                self.assertIn(b"--max-bytes", result.stderr, result.stderr)
+                self.assertNotIn(b"credential", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr, result.stderr)
+
+    def test_artifact_byte_limit_accepts_positive_values(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        commands = {
+            "artifact": ["artifact", "-"],
+            "artifact-repair": ["artifact-repair", str(binaries / "missing-payload"), "-"],
+        }
+        for name, command in commands.items():
+            with self.subTest(command=name):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "--socket", "/nonexistent/psiosd.sock",
+                     "--token-file", "/nonexistent/token", *command, "--max-bytes", "1"],
+                    capture_output=True, timeout=10)
+                # Accepted values reach the missing credential instead of clap parsing.
+                self.assertEqual(result.returncode, 1, result)
+                self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+                self.assertIn(b"credential", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr, result.stderr)
+        for name in commands:
+            with self.subTest(help=name):
+                help_result = subprocess.run([binaries / "psiosctl", name, "--help"],
+                                             capture_output=True, timeout=10)
+                self.assertEqual(help_result.returncode, 0, help_result)
+                self.assertIn(b"1 or more", help_result.stdout, help_result.stdout)
+

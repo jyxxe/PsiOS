@@ -613,6 +613,41 @@ async function verifyFilePreview() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyLatestTaskSelection(receiptButton, id) {
+  // Hold the decoded response from the next receipt navigation. All HTTP requests
+  // still reach the real Shell and Core, including the subsequent list refresh.
+  await evaluate(`(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (new URL(this.url).pathname !== "/api/tasks") return json.call(this);
+      Response.prototype.json = json;
+      const page = await json.call(this);
+      await new Promise(resolve => { window.releaseReceiptList = resolve; });
+      return page;
+    };
+  })()`);
+  await keyboardActivate(receiptButton);
+  await waitFor("held receipt list", 'typeof window.releaseReceiptList === "function"');
+  await keyboardActivate('#window-tasks [data-action="refresh"]');
+  const otherRow = '#task-rows button:not([data-task-id="' + id + '"])';
+  await waitFor("another Task in the refreshed list", 'document.querySelector(' + JSON.stringify(otherRow) + ')');
+  const otherId = await evaluate('document.querySelector(' + JSON.stringify(otherRow) + ').dataset.taskId');
+  await keyboardActivate(otherRow);
+  const content = 'document.querySelector("#task-content").textContent';
+  const otherDetail = content + '.includes(' + JSON.stringify(otherId) + ')';
+  await waitFor("the newly selected Task", otherDetail);
+  await evaluate('document.getElementById("close-task").focus()');
+  const detailReads = () => requests.filter(url => new URL(url).pathname === "/api/task").length;
+  const beforeRelease = detailReads();
+  // The older list and its caller resume in microtasks before the next browser task.
+  await evaluate('window.releaseReceiptList(); setTimeout(() => { window.receiptListDrained = true; }, 0)');
+  await waitFor("released receipt navigation", 'window.receiptListDrained === true');
+  assert.equal(detailReads(), beforeRelease);
+  assert.ok(await evaluate(otherDetail));
+  assert.equal(await evaluate('document.querySelector("#task-rows button[aria-pressed=true]")?.dataset.taskId'), otherId);
+  assert.equal(await evaluate('document.activeElement.id'), "close-task");
+}
+
 async function verifyFileEdit() {
   const openFile = async name => {
     const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
@@ -652,6 +687,7 @@ async function verifyFileEdit() {
   const content = 'document.querySelector("#task-content").textContent';
   await waitFor("the original file edit Task", content + '.includes(' + JSON.stringify(id) +
     ') && ' + content + '.includes("等待审批")');
+  await verifyLatestTaskSelection("#files-edit-task", id);
   assert.equal(requests.filter(url => new URL(url).pathname === "/api/volume-edit").length, 1);
   await click("#logout");
   await waitFor("cleared file editor", 'document.getElementById("workspace").hidden && ' +
@@ -1321,6 +1357,7 @@ async function test() {
     await waitFor("the original application task", '!document.querySelector("#task-detail").hidden && ' +
       content + '.includes(' + JSON.stringify(taskId) + ')');
     if (input.applicationAction === "Start") assert.ok(await evaluate(content + '.includes("等待审批")'));
+    await verifyLatestTaskSelection(".application-actions button", taskId);
     assert.equal(requests.filter(url => new URL(url).pathname === "/api/application-action").length, 1);
     await click("#logout");
     await waitFor("cleared application controls", 'document.querySelector("#workspace").hidden && document.querySelector(".application-actions") === null');

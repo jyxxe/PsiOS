@@ -10,7 +10,7 @@ const byId = (id) => document.getElementById(id);
 const chat = chatView(request, byId, element, message);
 const projects = projectView(request, byId, element, message, fields, downloadEvidence);
 const agentRuntime = sessionsView(request, byId, element, message, fields);
-const files = filesView(request, byId, element, message, downloadVolumeFile, openFileTask);
+const files = filesView(request, byId, element, message, downloadVolumeFile, openReceiptTask);
 const pairing = byId("pairing");
 const workspace = byId("workspace");
 const desktop = byId("desktop");
@@ -597,10 +597,10 @@ async function inspectTask(id, focus = false) {
   }
 }
 
-async function openFileTask(id) {
+async function openReceiptTask(id) {
   openWindow("tasks");
-  await loadTasks([null], null);
-  if (!apps.get("tasks").window.hidden) await inspectTask(id, true);
+  const revision = await loadTasks([null], null);
+  if (revision === taskUpdate && !apps.get("tasks").window.hidden) await inspectTask(id, true);
 }
 
 function renderTasks(items) {
@@ -941,6 +941,7 @@ async function loadTasks(target = cursors, task = selectedTask) {
       message(notice, error.message, true);
     }
   }
+  return revision;
 }
 
 const applicationStates = {
@@ -968,11 +969,7 @@ function applicationActions(page, revision) {
       if (revision !== releaseUpdate) return;
       const view = element("button", "查看任务");
       view.type = "button";
-      view.addEventListener("click", async () => {
-        openWindow("tasks");
-        await loadTasks([null], null);
-        if (!apps.get("tasks").window.hidden) await inspectTask(accepted.task_id, true);
-      });
+      view.addEventListener("click", () => openReceiptTask(accepted.task_id));
       message(notice, "申请已提交。");
       controls.replaceChildren(view, notice);
       view.focus();

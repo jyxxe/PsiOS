@@ -120,8 +120,10 @@ enum Cmd {
     },
     /// Observe the installed runtime of a pinned system Flatpak application.
     FlatpakRuntime {
+        /// Full Flatpak application reference to inspect.
         #[arg(value_name = "APP_REF")]
         reference: String,
+        /// Expected 64-digit lowercase commit of that deployment.
         #[arg(value_name = "COMMIT")]
         expected_commit: String,
         #[arg(long, value_name = "DELEGATION_ID")]
@@ -132,7 +134,9 @@ enum Cmd {
     },
     /// JSON from a file or stdin (-). Credentials and secrets need not enter shell history.
     Call {
+        /// Core method name to call.
         method: String,
+        /// JSON request body from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -146,14 +150,17 @@ enum Cmd {
     },
     /// Renew a completed interval schedule using a JSON request from a file or stdin.
     ScheduleRenew {
+        /// JSON schedule renewal request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     /// Export the visible history of one conversation into a new private JSON file.
     ConversationExport {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         delegation: String,
@@ -161,11 +168,13 @@ enum Cmd {
         output: PathBuf,
     },
     List {
+        /// Resource kind to list.
         kind: Option<String>,
         #[arg(long)]
         id: Option<String>,
     },
     Watch {
+        /// Watch cursor JSON returned by the previous page.
         cursor: String,
         /// Wait for new events for 1 to 10000 milliseconds.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=10_000))]
@@ -173,11 +182,14 @@ enum Cmd {
     },
     /// Read your confirmed event offset and revision.
     EventOffset {
+        /// Event consumer identity.
         consumer: String,
     },
     /// Confirm a processed watch position against the previous confirmed cursor.
     EventAck {
+        /// Event consumer identity.
         consumer: String,
+        /// Watch cursor JSON returned by the previous page.
         cursor: String,
         #[arg(long)]
         previous: Option<String>,
@@ -197,6 +209,7 @@ enum Cmd {
     },
     /// Remove the exact confirmed event offset revision.
     EventOffsetDelete {
+        /// Event consumer identity.
         consumer: String,
         #[arg(long)]
         expected_revision: String,
@@ -206,24 +219,29 @@ enum Cmd {
     },
     /// Read a host-enrolled spare network link.
     NetworkLink {
+        /// Exact resource ID.
         id: String,
     },
     /// Request a local confirmation challenge for an exact trial.
     NetworkTrialConfirmation {
+        /// Network trial operation ID.
         operation: String,
         #[arg(long)]
         revision: String,
     },
     /// Confirm a trial with the challenge JSON from a file or stdin.
     NetworkTrialConfirm {
+        /// Network trial operation ID.
         operation: String,
         #[arg(long)]
         revision: String,
+        /// Challenge JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Request immediate rollback of an exact active trial.
     NetworkTrialRollback {
+        /// Network trial operation ID.
         operation: String,
         #[arg(long)]
         revision: String,
@@ -245,6 +263,7 @@ enum Cmd {
     },
     /// Read unacknowledged signals from a mailbox, optionally waiting for delivery.
     Inbox {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         limit: Option<u32>,
@@ -253,6 +272,7 @@ enum Cmd {
         wait_ms: Option<u64>,
     },
     Submit {
+        /// Tool name to submit.
         tool: String,
         #[arg(long)]
         key: String,
@@ -261,10 +281,12 @@ enum Cmd {
         /// JSON array of producing Task IDs and required output digests.
         #[arg(long, value_name = "FILE")]
         requires: Option<String>,
+        /// Task request JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Wait {
+        /// Exact resource ID.
         id: String,
         #[arg(long, default_value_t = 30)]
         seconds: u64,
@@ -277,44 +299,54 @@ enum Cmd {
     },
     /// Discard the exact prepared request in a JSON file or stdin.
     TaskDiscardPreparation {
+        /// Prepared request JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Read a Task's available result references and status.
     TaskResults {
+        /// Exact resource ID.
         id: String,
     },
     /// Preview reclamation for exact Task references in a JSON file or stdin.
     TaskResultEvictionPlan {
+        /// JSON eviction request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// List unpinned result candidates using a JSON query from a file or stdin.
     TaskResultEvictionCandidates {
+        /// JSON eviction query from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Apply a result-eviction plan from a JSON file or stdin.
     TaskResultEvictionApply {
+        /// JSON eviction plan from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Admit an explicitly delayed result-eviction plan from a file or stdin.
     TaskResultEvictionSchedule {
+        /// JSON delayed eviction plan from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Show a result-eviction schedule and its current revision.
     TaskResultEvictionScheduleGet {
+        /// Exact resource ID.
         id: String,
     },
     /// Cancel a result-eviction schedule using its exact pending revision.
     TaskResultEvictionScheduleCancel {
+        /// Exact resource ID.
         id: String,
+        /// Exact pending schedule revision.
         revision: String,
     },
     /// Verify and write stored bytes for an Artifact reference from a file or stdin.
     Artifact {
+        /// JSON Artifact ResourceRef from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
         #[arg(long, default_value_t = 8 * 1024 * 1024)]
@@ -336,6 +368,7 @@ enum Cmd {
     },
     /// Stage, verify and publish a local file as an opaque Artifact.
     ArtifactUpload {
+        /// Local regular file to stage and verify as the Artifact.
         source: PathBuf,
         /// Reuse the same key and source to resume a previous attempt.
         #[arg(long)]
@@ -359,6 +392,7 @@ enum Cmd {
     ArtifactUploadCapacity,
     /// Register an Ed25519 public key for an existing publisher principal.
     ArtifactPublisherKeyRegister {
+        /// Publisher principal ID.
         principal_id: String,
         /// Standard Base64 of exactly 32 raw public key bytes.
         #[arg(long)]
@@ -366,6 +400,7 @@ enum Cmd {
     },
     /// Revoke a publisher key at its current resource revision.
     ArtifactPublisherKeyRevoke {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -475,6 +510,7 @@ enum Cmd {
     },
     /// List the selected, staged, previous and retired releases of an application.
     ApplicationReleases {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         cursor: Option<String>,
@@ -483,6 +519,7 @@ enum Cmd {
     },
     /// Repair the Artifact from a previously exported, verified JSON file.
     ArtifactRepair {
+        /// Previously exported and verified Artifact JSON file.
         source: PathBuf,
         /// JSON Artifact ResourceRef from a file or stdin.
         #[arg(default_value = "-")]
@@ -492,6 +529,7 @@ enum Cmd {
     },
     /// Verify and record the availability of a settled Task's pinned results.
     TaskVerifyResults {
+        /// Exact resource ID.
         id: String,
         /// Current task_revision returned by Task.Get.
         #[arg(long)]
@@ -502,6 +540,7 @@ enum Cmd {
     },
     /// Release a settled read-only Task's verified unavailable results.
     TaskAbandonResults {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -538,6 +577,7 @@ enum Cmd {
     },
     /// Process one durable model turn with the local node inventory provider.
     ModelStep {
+        /// Model Session ID.
         session: String,
         #[arg(long)]
         key: String,
@@ -564,6 +604,7 @@ enum Cmd {
     },
     /// Continue a Session on a model already authorized when the Session opened.
     SessionUseFallback {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -573,6 +614,7 @@ enum Cmd {
     },
     /// Pause a Session immediately or when its current Task settles.
     SessionPause {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -581,16 +623,19 @@ enum Cmd {
     },
     /// Resume an operator-paused Session or recoverable model or tool content failure.
     SessionResume {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
     },
     /// Show model calls, lease-time charges, and provider-reported tokens for a Session.
     SessionModelUsage {
+        /// Exact resource ID.
         id: String,
     },
     /// Wait for a Session to pause, finish, or advance past a selected revision.
     SessionWait {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         after_version: Option<String>,
@@ -620,10 +665,12 @@ enum Cmd {
     },
     /// Read the state of a specifically authorized enrolled block device.
     BlockDevice {
+        /// Exact resource ID.
         id: String,
     },
     /// Retire an exact block enrollment revision as the local owner.
     BlockDeviceRetire {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -632,19 +679,24 @@ enum Cmd {
     NodeWorkAdmission,
     /// Change the exact local work admission revision as the local owner.
     NodeWorkAdmissionSet {
+        /// Exact Node work admission revision.
         revision: String,
+        /// Admission mode to apply, for example draining.
         #[arg(value_enum)]
         mode: WorkAdmissionCommandMode,
+        /// Operator-visible reason for this admission change.
         reason: String,
     },
     /// Inspect exact queued work, holds and leases at the observed admission revision.
     NodeWorkAdmissionBlockers {
+        /// Exact Node work admission revision.
         revision: String,
         #[arg(long)]
         limit: Option<u32>,
     },
     /// Observe Core work at a draining revision, optionally waiting for it to clear.
     NodeWorkAdmissionQuiescence {
+        /// Exact Node work admission revision.
         revision: String,
         #[arg(long)]
         limit: Option<u32>,
@@ -652,7 +704,9 @@ enum Cmd {
         wait_ms: Option<u32>,
     },
     Validate {
+        /// Contract kind to validate, for example dataset-record.
         contract: String,
+        /// Contract document JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -677,6 +731,7 @@ enum NodeCredentialCommand {
     },
     /// Sign a challenge JSON received from the controller.
     Prove {
+        /// Node proof request JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -688,6 +743,7 @@ enum NodeCredentialCommand {
 
 #[derive(Args)]
 struct ClusterOfferFiles {
+    /// Cluster offer JSON from a file or stdin.
     #[arg(default_value = "-")]
     file: String,
     #[arg(long)]
@@ -724,6 +780,7 @@ impl ClusterOfferFiles {
 enum JoinChallengeCommand {
     /// Read the trusted public credential JSON and issue a scoped challenge.
     Prepare {
+        /// JSON challenge preparation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
@@ -733,6 +790,7 @@ enum JoinChallengeCommand {
         controller: Option<String>,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     /// Verify a signed response against the original challenge JSON.
@@ -744,11 +802,13 @@ enum JoinChallengeCommand {
     },
     /// Cancel the exact pending challenge from its original JSON.
     Cancel {
+        /// JSON challenge cancellation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Sign the exact pending challenge with the controller's current key.
     Attest {
+        /// JSON peer attestation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -761,6 +821,7 @@ enum JoinChallengeCommand {
     },
     /// Export both signatures and their historical credential bindings.
     Evidence {
+        /// JSON challenge evidence request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -771,6 +832,7 @@ enum ClusterControllerCommand {
     Get,
     /// Initialize with the current local Node credential JSON.
     Initialize {
+        /// JSON controller initialization request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -793,6 +855,7 @@ enum ClusterMemberCommand {
         confirmation: String,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     /// List visible membership records with an optional page position.
@@ -804,11 +867,13 @@ enum ClusterMemberCommand {
     },
     /// Withdraw the exact joining Member revision.
     Withdraw {
+        /// JSON member withdrawal request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Export the retained signature and join evidence for the exact Member revision.
     CompatibilityEvidence {
+        /// JSON member compatibility request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -829,12 +894,14 @@ enum ClusterMemberCommand {
 enum SecretCommand {
     /// Import UTF-8 bytes from a private file or piped standard input.
     Put {
+        /// Secret name to import or replace.
         name: String,
         #[arg(long, default_value = "-")]
         value_file: PathBuf,
     },
     /// Replace one exact active Secret revision.
     Rotate {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -843,6 +910,7 @@ enum SecretCommand {
     },
     /// Revoke one exact Secret revision.
     Revoke {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -853,10 +921,12 @@ enum SecretCommand {
 enum ProjectCommand {
     /// Create a Project using a JSON declaration from a file or stdin.
     Create {
+        /// JSON project creation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     /// List projects for which you have active membership and an exact read grant.
@@ -868,6 +938,7 @@ enum ProjectCommand {
     },
     /// Set a member's role by revision. Supply a null role to remove a member.
     SetMember {
+        /// JSON project membership request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
@@ -877,13 +948,16 @@ enum ProjectCommand {
 enum MilestoneCommand {
     /// Create a milestone from a JSON declaration on stdin or in a file.
     Create {
+        /// JSON milestone creation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     List {
+        /// Exact Project ID.
         project_id: String,
         #[arg(long)]
         after_id: Option<String>,
@@ -892,12 +966,14 @@ enum MilestoneCommand {
     },
     /// Accept the milestone once all grouped WorkItems are closed.
     Close {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
     },
     /// End the milestone without accepting its WorkItems.
     Abandon {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
@@ -910,14 +986,17 @@ enum MilestoneCommand {
 enum WorkItemCommand {
     /// Create an assigned WorkItem using a JSON declaration from a file or stdin.
     Create {
+        /// JSON WorkItem creation request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Get {
+        /// Exact resource ID.
         id: String,
     },
     /// Read a fixed ascending page of immutable WorkItem revisions.
     History {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         cursor: Option<String>,
@@ -926,11 +1005,13 @@ enum WorkItemCommand {
     },
     /// Read a historical revision from its exact JSON reference on stdin or in a file.
     Revision {
+        /// JSON WorkItem revision request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// List the direct children of this work item.
     Children {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         after_id: Option<String>,
@@ -939,10 +1020,12 @@ enum WorkItemCommand {
     },
     /// List work assigned to you using a JSON Project query on stdin or in a file.
     Assigned {
+        /// JSON query for assigned WorkItems from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     List {
+        /// Exact Project ID.
         project_id: String,
         #[arg(long)]
         after_id: Option<String>,
@@ -951,13 +1034,16 @@ enum WorkItemCommand {
     },
     /// Submit exact Task and Artifact references from a JSON file or stdin.
     SubmitEvidence {
+        /// JSON WorkItem evidence request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Review {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
+        /// Review decision to record.
         #[arg(value_enum)]
         decision: ReviewDecision,
         /// Exact review Signal reference from a JSON file or stdin.
@@ -966,39 +1052,48 @@ enum WorkItemCommand {
     },
     /// Send the current pending WorkItem reference from a JSON file or stdin.
     RequestReview {
+        /// Review mailbox that should receive the request.
         mailbox: String,
         #[arg(long)]
         key: String,
+        /// JSON review request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     /// Fetch a committed reply for an exact review Signal reference.
     ReviewReceipt {
+        /// JSON review receipt request from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
     },
     Close {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
     },
     /// Assign an unsubmitted work item to a scoped contributor.
     Reassign {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
+        /// Principal to receive the WorkItem.
         assignee: String,
     },
     /// Change the priority of a ready work item at its current revision.
     Reprioritize {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,
+        /// New WorkItem priority.
         #[arg(value_enum)]
         priority: PriorityInput,
     },
     /// End open work with a recorded reason.
     Abandon {
+        /// Exact resource ID.
         id: String,
         #[arg(long)]
         revision: String,

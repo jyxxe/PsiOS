@@ -45,8 +45,8 @@ def file_digest(path: Path) -> str:
     return hashed.hexdigest()
 
 
-def rebuild(directory: Path) -> Path:
-    temp_fd, temp_name = tempfile.mkstemp(prefix="psios-v1-", suffix=".zip", dir=directory)
+def rebuild(directory: Path, *, temp_dir: Path | None = None) -> Path:
+    temp_fd, temp_name = tempfile.mkstemp(prefix="psios-v1-", suffix=".zip", dir=temp_dir)
     temp_path = Path(temp_name)
     os.close(temp_fd)
     full_hash = hashlib.sha256()
@@ -148,7 +148,8 @@ def main() -> None:
     args = parser.parse_args()
     releases = Path(__file__).resolve().parent
     docs_root = releases.parent / "v1"
-    temp = rebuild(releases)
+    # Only a ZIP published with os.replace needs to be staged on the destination filesystem.
+    temp = rebuild(releases, temp_dir=releases if args.write_zip else None)
     try:
         print(f"Reassembled and verified {ARCHIVE} ({temp.stat().st_size} bytes)")
         restored = restore_from_zip(temp, docs_root, args.verify_all, args.verify_current)

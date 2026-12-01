@@ -462,6 +462,38 @@ class CliPaths(unittest.TestCase):
                     result.stderr,
                 )
 
+    def test_config_names_itself_when_the_json_is_malformed(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "broken.json"
+            config.write_text('{"state_dir":')
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", config, command],
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(b"configuration is not valid JSON", result.stderr)
+                self.assertIn(str(config).encode(), result.stderr)
+
+    def test_config_names_itself_when_fields_do_not_match(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "unknown.json"
+            config.write_text('{"unexpected":1}')
+            for binary, command in ((binaries / "psiosd", "check"),
+                                    (binaries / "psiosctl", "whoami")):
+                result = subprocess.run(
+                    [binary, "--config", config, command],
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(b"configuration has invalid fields or types", result.stderr)
+                self.assertIn(str(config).encode(), result.stderr)
+
     def test_psiosd_reports_api_errors_without_a_debug_dump(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

@@ -132,18 +132,34 @@ fn credential(path: &Path) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC).bits() as i32)
-        .open(path)?;
-    let metadata = file.metadata()?;
+        .open(path)
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot read token file {path:?}: {error}"),
+            )
+        })?;
+    let metadata = file.metadata().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot inspect token file {path:?}: {error}"),
+        )
+    })?;
     if !metadata.is_file() || metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
-        return Err(io::Error::other(
-            "expected a private, caller-owned token file",
-        ));
+        return Err(io::Error::other(format!(
+            "expected a private, caller-owned token file {path:?}"
+        )));
     }
     let mut token = String::new();
-    file.take(129).read_to_string(&mut token)?;
+    file.take(129).read_to_string(&mut token).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot read token file {path:?}: {error}"),
+        )
+    })?;
     let trimmed = token.trim();
     if token.len() > 128 || trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(io::Error::other("invalid token file"));
+        return Err(io::Error::other(format!("invalid token file {path:?}")));
     }
     Ok(trimmed.to_owned())
 }
@@ -747,7 +763,7 @@ fn serve(mut adapter: Adapter, mut input: impl BufRead, mut output: impl Write) 
     }
 }
 
-fn main() -> io::Result<()> {
+fn run() -> io::Result<()> {
     let options = Options::parse();
     if options.tools.len() > 2 || options.tools.len() == 2 && options.tools[0] == options.tools[1] {
         return Err(io::Error::other("select one or two distinct tools"));
@@ -815,5 +831,14 @@ fn main() -> io::Result<()> {
     match options.protocol {
         Protocol::Legacy => serve(adapter, io::stdin().lock(), io::stdout().lock()),
         Protocol::Modern => modern::serve(adapter, io::stdout()),
+    }
+}
+
+fn main() {
+    if let Err(error) = run() {
+        // A diagnostic that cannot be written must not turn a handled error into a panic
+        // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
+        let _ = writeln!(std::io::stderr(), "{error}");
+        std::process::exit(1);
     }
 }

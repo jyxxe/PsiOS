@@ -399,6 +399,8 @@ class ShellTests(unittest.TestCase):
         original = "原始内容\n"
         replacement = "新内容\n第二行\t正文\n"
         (root / name).write_text(original)
+        (root / "a-empty.txt").write_bytes(b"")
+        (root / "a-bom-only.txt").write_bytes(b"\xef\xbb\xbf")
         (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
         (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
         (root / "a-big.txt").write_bytes(b"x" * 7000)

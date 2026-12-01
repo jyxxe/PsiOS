@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-BINARIES = ("psiosctl", "psiosd")
+BINARIES = ("psiosctl", "psiosd", "psios-mcp")
 FLAGS = ("--help", "--version")
 
 

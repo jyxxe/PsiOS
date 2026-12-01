@@ -641,13 +641,25 @@ async function verifyFileEdit() {
       'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
     assert.ok(position >= 0, name);
     await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
-    await waitFor("file preview", '!document.querySelector("#files-preview-text").hidden');
+    await waitFor("preview of " + name, 'document.activeElement.id === "files-preview-title" && ' +
+      'document.activeElement.textContent === ' + JSON.stringify(name));
   };
   await keyboardActivate("#nav-files");
   await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
-  for (const unsupported of ["a-big.txt", "a-bom.txt", "a-crlf.txt"]) {
+  for (const unsupported of ["a-big.txt", "a-crlf.txt"]) {
     await openFile(unsupported);
-    assert.ok(await evaluate('document.querySelector("#files-edit").hidden'));
+    assert.ok(await evaluate('!document.querySelector("#files-preview-text").hidden && document.querySelector("#files-edit").hidden'));
+  }
+  for (const [name, text, status, canEdit] of [
+    ["a-empty.txt", "", "文件为空。", true],
+    ["a-bom-only.txt", "", "文件仅含 UTF-8 字节顺序标记（BOM）。", false],
+    ["a-bom.txt", "BOM", "", false],
+  ]) {
+    await openFile(name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").textContent'), text, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").hidden'), text.length === 0, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-status").textContent'), status, name);
+    assert.equal(await evaluate('!document.querySelector("#files-edit").hidden'), canEdit, name);
   }
 
   await openFile(input.filename);

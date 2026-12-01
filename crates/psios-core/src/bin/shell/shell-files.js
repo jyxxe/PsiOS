@@ -83,7 +83,13 @@ export function filesView(request, byId, element, message, downloadFile, openTas
         editable = { name: entry.name, volume_version: volumeVersion, file_revision: result.file_revision };
         edit.hidden = false;
       }
-      message(previewStatus, !result.eof ? "显示文件开头最多 6 KiB。" : text ? "" : "文件为空。");
+      let hint = "";
+      if (!result.eof) {
+        hint = "显示文件开头最多 6 KiB。";
+      } else if (!text) {
+        hint = bytes.length === 0 ? "文件为空。" : "文件仅含 UTF-8 字节顺序标记（BOM）。";
+      }
+      message(previewStatus, hint);
       previewTitle.focus();
     } catch (error) {
       if (version !== previewRevision) return;

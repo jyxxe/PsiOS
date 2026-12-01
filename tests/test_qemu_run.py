@@ -107,6 +107,18 @@ class QemuRunTests(unittest.TestCase):
                 self.assertIn("file:" + str(self.work / "serial.log"), arguments)
                 self.assertIn("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:2345-:22", arguments)
 
+    def test_unavailable_qemu_executable_reports_name_and_reason(self):
+        executable = self.bin / "qemu-system-x86_64"
+        self.environment["PATH"] = str(self.bin)
+        self.environment["LC_ALL"] = "C"
+        executable.unlink()
+        for reason in ("No such file or directory", "Permission denied"):
+            with self.subTest(reason=reason):
+                if reason == "Permission denied":
+                    executable.write_text("not executable\n")
+                    executable.chmod(0o644)
+                self.assert_rejected(self.launch(), f"cannot execute {executable.name}: {reason}")
+
     def test_replaced_or_truncated_seed_is_rejected_before_qemu_for_both_firmwares(self):
         for firmware in ("SeaBIOS", "OVMF"):
             for content in (b"replaced NoCloud seed", b""):

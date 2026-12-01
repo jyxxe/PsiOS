@@ -28,6 +28,29 @@ class RescueReportCaptureTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("usage: inspect.py", result.stdout)
 
+    def assert_stdout_failure_contract(self, result):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        stderr = result.stderr.decode("utf-8", "replace")
+        self.assertEqual(len(stderr.splitlines()), 1, stderr)
+        self.assertIn("cannot write result to stdout", stderr)
+        for leak in ("Exception ignored", "BrokenPipeError", "OSError: [Errno"):
+            self.assertNotIn(leak, stderr)
+
+    def test_help_with_unwritable_stdout_reports_one_line(self):
+        command = [sys.executable, RESCUE / "inspect.py", "--help"]
+        with self.subTest(sink="/dev/full"):
+            with open("/dev/full", "wb") as sink:
+                result = subprocess.run(command, stdout=sink, stderr=subprocess.PIPE, timeout=10)
+            self.assert_stdout_failure_contract(result)
+        with self.subTest(sink="closed pipe"):
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                result = subprocess.run(command, stdout=write, stderr=subprocess.PIPE, timeout=10)
+            finally:
+                os.close(write)
+            self.assert_stdout_failure_contract(result)
+
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="psios-test-rescue-report-")
         self.addCleanup(work.cleanup)

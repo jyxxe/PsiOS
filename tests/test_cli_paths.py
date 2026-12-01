@@ -305,6 +305,70 @@ class CliPaths(unittest.TestCase):
                         self.assertFalse(result.stdout, result)
                         self.assertIn(b"must be a regular file", result.stderr)
 
+    def test_artifact_source_refuses_a_fifo_without_waiting_for_a_writer(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "local"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            fifo = base / "payload.fifo"
+            os.mkfifo(fifo, mode=0o600)
+            for command in self.artifact_source_commands(binaries, state, base, fifo):
+                with self.subTest(command=command[3]):
+                    result = subprocess.run(command, capture_output=True, timeout=2)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(result.stdout, result)
+                    self.assertIn(b"artifact source must be a regular file", result.stderr)
+                    self.assertIn(str(fifo).encode(), result.stderr)
+                    self.assertNotIn(b"cannot connect to psiosd", result.stderr)
+
+    def test_artifact_source_refuses_devices_and_directories(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "local"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            for source in (Path("/dev/zero"), base):
+                for command in self.artifact_source_commands(binaries, state, base, source):
+                    with self.subTest(command=command[3], source=source):
+                        result = subprocess.run(command, capture_output=True, timeout=2)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(result.stdout, result)
+                        self.assertIn(b"artifact source must be a regular file", result.stderr)
+                        self.assertIn(str(source).encode(), result.stderr)
+                        self.assertNotIn(b"cannot connect to psiosd", result.stderr)
+
+    def test_artifact_source_regular_file_and_symlink_reach_the_transport(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "local"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            payload = base / "payload.bin"
+            payload.write_bytes(b"artifact payload")
+            link = base / "payload-link.bin"
+            link.symlink_to(payload)
+            for source in (payload, link):
+                for command in self.artifact_source_commands(binaries, state, base, source):
+                    with self.subTest(command=command[3], source=source):
+                        result = subprocess.run(command, capture_output=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn(b"must be a regular file", result.stderr)
+                        self.assertIn(b"cannot connect to psiosd", result.stderr)
+
+    def artifact_source_commands(self, binaries, state, base, source):
+        reference = base / "artifact.json"
+        reference.write_text(json.dumps({
+            "resource_id": "artifact-fixture", "version": "r1",
+            "digest": "sha256:" + "0" * 64}) + "\n")
+        return (
+            [binaries / "psiosctl", "--state", state, "artifact-upload", source, "--key", "probe-key"],
+            [binaries / "psiosctl", "--state", state, "artifact-repair", source, str(reference)],
+        )
+
     def test_named_json_regular_file_symlink_and_stdin_remain_supported(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

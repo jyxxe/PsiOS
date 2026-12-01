@@ -738,6 +738,21 @@ class CliPaths(unittest.TestCase):
         os.chmod(token, 0o600)
         return token
 
+    def test_submit_rejects_two_documents_on_standard_input(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            result = subprocess.run([
+                binaries / "psiosctl", "--socket", base / "absent.sock",
+                "--token-file", self.private_token(base),
+                "submit", "demo.tool", "--key", "k1", "--requires", "-",
+            ], input=b"[]\n", capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(
+                result.stderr.splitlines(),
+                [b"task request and requirements cannot both read standard input"], result)
+            self.assertNotIn(b"malformed or ambiguous JSON", result.stderr)
+
     def listening(self, endpoint):
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(str(endpoint))

@@ -368,7 +368,7 @@ def compile_readers():
 def seal():
     rows=[]
     for p in file_list():
-        if p.name=='MANIFEST.sha256':continue
+        if p==ROOT/'MANIFEST.sha256':continue
         if p.is_symlink():raise SystemExit('Symlinks are not allowed in a portable document package: '+str(p))
         rows.append(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(ROOT).as_posix())
     write('MANIFEST.sha256','\n'.join(rows)+'\n')
@@ -379,9 +379,21 @@ def make_zip(target):
     subprocess.run([sys.executable,str(ROOT/'tools/validate_package.py')],check=True)
     target=target.resolve()
     if target.is_relative_to(ROOT):raise SystemExit('ZIP output must be outside the package directory.')
+    files = file_list()
+    manifest = ROOT / 'MANIFEST.sha256'
+    if manifest not in files:
+        raise SystemExit('Missing MANIFEST.sha256. Run --seal before creating the ZIP.')
+    listed = Counter(line.partition('  ')[2] for line in manifest.read_text(encoding='utf-8').splitlines())
+    members = Counter(p.relative_to(ROOT).as_posix() for p in files if p != manifest)
+    if listed != members:
+        missing = sorted(members - listed)
+        extra = sorted(listed - members)
+        details = [f'Missing from manifest: {name}' for name in missing]
+        details.extend(f'Extra manifest entry: {name}' for name in extra)
+        raise SystemExit('\n'.join([*details, 'Run --seal before creating the ZIP.']))
     target.parent.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-        for p in file_list():
+        for p in files:
             info=zipfile.ZipInfo('PsiOS-v1/'+p.relative_to(ROOT).as_posix(),date_time=(2026,11,22,0,0,0))
             info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
             z.writestr(info,p.read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)

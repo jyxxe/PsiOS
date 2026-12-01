@@ -19,13 +19,26 @@ def main():
     if not 1 <= args.ssh_port <= 65535:
         parser.error("SSH port must be between 1 and 65535")
     serial = "file:" + str(args.serial_log.resolve()) if args.serial_log else "stdio"
-    os.chdir(args.instance)
-    manifest = json.loads(Path("manifest.json").read_text())
-    if manifest["architecture"] != "amd64":
-        parser.error("expected an amd64 instance")
+    manifest_path = args.instance.absolute() / "manifest.json"
+    try:
+        os.chdir(args.instance)
+        manifest = json.loads(Path(manifest_path.name).read_text(encoding="utf-8"))
+    except OSError as error:
+        parser.error(f"cannot read instance manifest {manifest_path}: {error.strerror}")
+    except UnicodeDecodeError:
+        parser.error(f"invalid UTF-8 in instance manifest {manifest_path}")
+    except (ValueError, RecursionError) as error:
+        parser.error(f"invalid JSON in instance manifest {manifest_path}: {error}")
+    if not isinstance(manifest, dict):
+        parser.error(f"{manifest_path}: expected a JSON object")
+    if manifest.get("architecture") != "amd64":
+        parser.error(f"{manifest_path}: expected architecture 'amd64'")
+    firmware_name = manifest.get("firmware")
+    if firmware_name not in ("SeaBIOS", "OVMF"):
+        parser.error(f"{manifest_path}: expected firmware 'SeaBIOS' or 'OVMF'")
     expected_seed = manifest.get("seed_sha256")
     if not isinstance(expected_seed, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_seed):
-        parser.error("expected a lowercase SHA-256 for the prepared NoCloud seed")
+        parser.error(f"{manifest_path}: expected a lowercase SHA-256 for the prepared NoCloud seed (seed_sha256)")
     try:
         # Check the type without waiting for a writer if seed.iso was replaced by a FIFO.
         fd = os.open("seed.iso", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -39,17 +52,19 @@ def main():
         parser.error("NoCloud seed differs from the prepared instance")
     firmware = []
     seed = "file=seed.iso,format=raw,media=cdrom,readonly=on"
-    if manifest["firmware"] == "OVMF":
+    if firmware_name == "OVMF":
+        ovmf = manifest.get("ovmf")
+        expected_code = ovmf.get("code_sha256") if isinstance(ovmf, dict) else None
+        if not isinstance(expected_code, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_code):
+            parser.error(f"{manifest_path}: expected a lowercase SHA-256 for ovmf.code_sha256")
         with Path("uefi-code.fd").open("rb") as code:
-            if hashlib.file_digest(code, "sha256").hexdigest() != manifest["ovmf"]["code_sha256"]:
+            if hashlib.file_digest(code, "sha256").hexdigest() != expected_code:
                 parser.error("OVMF code differs from the prepared instance")
         # The minimal kernel already needs virtio-blk for its root. Present the
         # NoCloud ISO as a read-only block disk on q35 as well.
         seed = "file=seed.iso,format=raw,if=virtio,readonly=on"
         firmware = ["-machine", "q35", "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=uefi-code.fd",
                     "-drive", "if=pflash,format=raw,unit=1,file=uefi-vars.fd"]
-    elif manifest["firmware"] != "SeaBIOS":
-        parser.error("unknown instance firmware")
     accel = args.accel
     if accel == "auto":
         accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"

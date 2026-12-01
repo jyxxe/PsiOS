@@ -18,7 +18,8 @@ pub fn bind(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         return Ok(d.reference());
     }
     let count: u32 = db.c.query_row(
-        "SELECT count(*) FROM current WHERE kind='Mailbox' AND owner=?1",
+        "SELECT count(*) FROM current WHERE kind='Mailbox' AND owner=?1
+         AND body->>'lifecycle'='Open'",
         [actor],
         |r| r.get(0),
     )?;

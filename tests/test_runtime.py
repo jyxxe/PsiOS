@@ -542,6 +542,18 @@ class RuntimeTests(unittest.TestCase):
             n.call("Grant.Revoke", target(self.grant["grant_ref"]))
             self.denied("PermissionDenied", listener.result, 2)
 
+    def test_closed_mailboxes_do_not_consume_registration_quota(self):
+        sender = self.provider["principal_id"]
+        for i in range(128):
+            box = self.n.call("Mailbox.Bind", dict(name=f"closed-{i}", sender_principal_id=sender), self.token)
+            self.n.call("Mailbox.Close", target(box), self.token)
+        reopened = self.n.call("Mailbox.Bind", dict(name="after-close", sender_principal_id=sender), self.token)
+        self.assertIn("resource_id", reopened)
+        for i in range(127):
+            self.n.call("Mailbox.Bind", dict(name=f"open-{i}", sender_principal_id=sender), self.token)
+        self.denied("QuotaExceeded", self.n.call, "Mailbox.Bind",
+                    dict(name="overflow", sender_principal_id=sender), self.token)
+
     def test_mailbox_to_session_exactly_once_and_no_implicit_resource_sharing(self):
         n = self.n
         sender, _ = n.agent(["mail.send", "resource.read", "task.read"])

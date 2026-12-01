@@ -315,18 +315,25 @@ impl Config {
                     format!("cannot read configuration {path:?}: {e}"),
                 )
             })?;
+        let metadata = source.metadata().map_err(|e| {
+            err(
+                "StorageUnavailable",
+                format!("cannot read configuration {path:?}: {e}"),
+            )
+        })?;
         require(
-            source
-                .metadata()
-                .map_err(|e| {
-                    err(
-                        "StorageUnavailable",
-                        format!("cannot read configuration {path:?}: {e}"),
-                    )
-                })?
-                .is_file(),
+            metadata.is_file(),
             "InvalidArgument",
             &format!("configuration must be a regular file: {path:?}"),
+        )?;
+        let size = metadata.len();
+        require(
+            size <= psios_api::MAX_FRAME as u64,
+            "InvalidArgument",
+            &format!(
+                "configuration {path:?} is {size} bytes, above the {}-byte input limit",
+                psios_api::MAX_FRAME
+            ),
         )?;
         let mut bytes = Vec::new();
         (&mut source)
@@ -335,7 +342,10 @@ impl Config {
         require(
             bytes.len() <= psios_api::MAX_FRAME,
             "InvalidArgument",
-            "configuration exceeds frame limit",
+            &format!(
+                "configuration {path:?} exceeds the {}-byte input limit",
+                psios_api::MAX_FRAME
+            ),
         )?;
         let c: Self = decode(&psios_api::parse(&bytes)?)?;
         if c.network_link.is_some() || c.owner_peer_uid.is_some() {

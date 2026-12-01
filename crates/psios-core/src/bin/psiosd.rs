@@ -233,12 +233,27 @@ fn read_bounded_document(
             )
             .into());
         }
+        // The opened descriptor is a regular file, so its length is exact and lets the
+        // rejection name the real size instead of the read bound.
+        let size = metadata.len();
+        if size > limit as u64 {
+            return Err(psios_core::err(
+                "InvalidArgument",
+                format!("{name} {path:?} is {size} bytes, above the {limit}-byte input limit"),
+            )
+            .into());
+        }
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     }
     if bytes.len() > limit {
-        return Err(
-            psios_core::err("InvalidArgument", format!("{name} exceeds size limit")).into(),
-        );
+        // stdin stops at the limit plus one byte, and a file can only reach this branch by
+        // growing after the descriptor was checked, so the observed length is a lower bound.
+        let size = bytes.len();
+        return Err(psios_core::err(
+            "InvalidArgument",
+            format!("{name} input is at least {size} bytes, above the {limit}-byte input limit"),
+        )
+        .into());
     }
     Ok(psios_api::parse(&bytes)?)
 }

@@ -385,26 +385,36 @@ python3 native/activate_update.py inspect --state-dir "$ACTIVATION_STATE"
 
 ## 选择并启动已验证的受管部署
 
-在同一节点使用一个独立的私有持久目录。用 `BootVerified` 的 `operation.json` 文件摘要生成选择计划，首次选择的预期代次为 0。
+沿用上一节的 `ACTIVATION_STATE` 和 `CONSOLE_PASSWORD_FILE`，将 `selection_dir` 设为同一节点上用于保存选择记录的独立私有持久目录。先用 `BootVerified` 回执的摘要生成选择计划，首次选择的预期代次为 0。
 
 ```sh
 install -d -m 0700 "$selection_dir"
-receipt_sha256=$(sha256sum "$activation_dir/operation.json" | cut -d ' ' -f1)
+receipt_sha256=$(sha256sum "$ACTIVATION_STATE/operation.json" | cut -d ' ' -f1)
 python3 -B native/select_update.py plan --state-dir "$selection_dir" \
-  --activation-dir "$activation_dir" --activation-receipt-sha256 "$receipt_sha256" \
+  --activation-dir "$ACTIVATION_STATE" --activation-receipt-sha256 "$receipt_sha256" \
   --expected-generation 0
+```
+
+核对 `Planned` 回执后，将其中的 `plan_digest` 赋给同名变量，再采用该计划。
+
+```sh
 python3 -B native/select_update.py adopt --state-dir "$selection_dir" \
   --plan-digest "$plan_digest"
+```
+
+核对 `adopt` 返回的 `Selected` 回执，将其中的 `selection_digest` 赋给同名变量，再启动选定的部署。
+
+```sh
 python3 -B native/select_update.py boot-selected --state-dir "$selection_dir" \
-  --selection-digest "$selection_digest" --root-console-password-file "$console_password_file"
+  --selection-digest "$selection_digest" --root-console-password-file "$CONSOLE_PASSWORD_FILE"
 python3 -B native/select_update.py inspect --state-dir "$selection_dir"
 ```
 
-从计划回执取得 `plan_digest`。提交会重新校验已验证候选及其来源，从加锁的停机盘核验状态和主目录分区，再将私有磁盘、固件代码与 EFI 变量作为同一代全部持久发布。原始分阶段候选、首次引导回执及映像继续保留。采用下一代时，先基于已选代次的当前停机磁盘、EFI 变量及该代构建回执生成新的分阶段候选并验证首次引导。选择命令复核新候选确实从当前受管状态派生，旧代次保留供运维核查。
+提交会重新校验已验证候选及其来源，从加锁的停机盘核验状态和主目录分区，再将私有磁盘、固件代码与 EFI 变量作为同一代全部持久发布。原始分阶段候选、首次引导回执及映像继续保留。采用下一代时，先基于已选代次的当前停机磁盘、EFI 变量及该代构建回执生成新的分阶段候选并验证首次引导。选择命令复核新候选确实从当前受管状态派生，旧代次保留供运维核查。
 
 每次启动从当前 `Selected` 回执取得 `selection_digest`。命令只附加该代的私有磁盘，把 `BootIssued` 持久化后通过受管 QEMU 启动，认证来宾 Core 的节点、部署摘要和新的 Linux 启动 ID，签名部署还需证明 Secure Boot 开启。来宾正常关机、刷盘并通过同样的停机分区核验后，回执给出新的选择摘要。后续启动必须显式批准新摘要。若缺少干净关机证据或启动结果不明，`inspect` 返回 `RecoveryRequired`，本目录停止再次启动或接管。
 
-`inspect` 核对已有启动证明、接管回执以及磁盘和 EFI 材料的完整摘要后，才显示 `boot_proof_sha256`。操作者可以核对该摘要并批准对账。材料不一致时，报告保留 `RecoveryRequired` 和原因。
+`inspect` 核对已有启动证明、接管回执以及磁盘和 EFI 材料的完整摘要后，才显示 `boot_proof_sha256`。核对并批准对账后，将回执的 `selection_digest` 赋给 `issued_selection_digest`，将 `boot_proof_sha256` 赋给同名变量。材料不一致时，报告保留 `RecoveryRequired` 和原因。
 
 ```sh
 python3 -B native/select_update.py reconcile-boot --state-dir "$selection_dir" \

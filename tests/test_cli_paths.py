@@ -1022,3 +1022,30 @@ class CliPaths(unittest.TestCase):
                 self.assertEqual(help_result.returncode, 0, help_result)
                 self.assertIn(b"1 or more", help_result.stdout, help_result.stdout)
 
+    def test_verify_results_max_bytes_rejects_values_outside_the_daemon_contract(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for value in ("0", "67108865"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "task-verify-results", "task",
+                     "--revision", "revision", "--max-bytes", value],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"invalid value", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+        for value in ("1", "67108864"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "task-verify-results", "task",
+                     "--revision", "revision", "--max-bytes", value],
+                    capture_output=True, timeout=10)
+                # The default socket and credential are absent here, so the accepted
+                # values get past parsing and fail later at the connection step.
+                self.assertNotEqual(result.returncode, 2, result)
+                self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+        help_result = subprocess.run([binaries / "psiosctl", "task-verify-results", "--help"],
+                                     capture_output=True, timeout=10)
+        self.assertIn(b"1 to 67108864", help_result.stdout, help_result.stdout)
+

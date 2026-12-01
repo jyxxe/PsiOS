@@ -213,6 +213,11 @@ fn read_bounded_document(
     name: &str,
     limit: usize,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let source = if path == Path::new("-") {
+        format!("{name} from stdin")
+    } else {
+        format!("{name} {path:?}")
+    };
     let mut bytes = Vec::new();
     if path == Path::new("-") {
         stdin()
@@ -257,7 +262,7 @@ fn read_bounded_document(
         )
         .into());
     }
-    Ok(psios_api::parse(&bytes)?)
+    Ok(psios_api::parse(&bytes).map_err(|e| format!("{e} in {source}"))?)
 }
 
 fn main() {

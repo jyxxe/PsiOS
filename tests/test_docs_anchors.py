@@ -1,4 +1,4 @@
-"""Every relative link fragment resolves to a heading in its target document."""
+"""Every relative link fragment resolves to a heading or explicit anchor in its target document."""
 import pathlib
 import re
 import tempfile
@@ -11,6 +11,15 @@ README = REPO / "README.md"
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)")
 IGNORED = ("http://", "https://", "mailto:", "ftp:")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
+EXPLICIT = re.compile(r"""<a\s[^>]*\b(?:name|id)\s*=\s*(["'])([^"']+)\1""", re.IGNORECASE)
+# Forgejo turns `5.` / `9.11` / the fullwidth colon into hyphens, so these GitHub-style
+# fragments miss its generated heading IDs. Cross-file links keep the fragment unprefixed,
+# so an explicit anchor named after the GitHub slug restores navigation on both renderers.
+FORGEJO_INCOMPATIBLE = {
+    ("docs/v1/docs/07-applications-packages-gui.md", "5-psios-shell浏览器桌面工作环境"),
+    ("docs/v1/docs/09-agents-models-protocols.md", "911-agent-通用产物接口"),
+    ("docs/v1/docs/11-workflows-projects.md", "118-project-与-workitem"),
+}
 
 
 def anchor(heading):
@@ -37,7 +46,8 @@ def anchors(path):
                 continue
         if match := HEADING.match(line):
             found.add(anchor(match.group(1)))
-    return found
+    explicit = {match.group(2) for match in EXPLICIT.finditer(text)}
+    return found | explicit
 
 
 def fragments(path):
@@ -121,6 +131,26 @@ class DocumentAnchors(unittest.TestCase):
             problems = broken_fragments([root / "page.md"])
             self.assertEqual(len(problems), 1, problems)
             self.assertIn("#missing", problems[0])
+
+    def test_explicit_named_anchors_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "target.md").write_text(
+                '<a name="old-slug"></a>\n\n## New title\n', encoding="utf-8")
+            (root / "doc.md").write_text(
+                "[ok](target.md#old-slug) [bad](target.md#older-slug)\n", encoding="utf-8")
+            problems = broken_fragments([root / "doc.md"])
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("#older-slug", problems[0])
+
+    def test_forgejo_incompatible_fragments_have_explicit_anchors(self):
+        referenced = {fragment for document in scanned_documents()
+                      for _, fragment in fragments(document)}
+        for relative, fragment in FORGEJO_INCOMPATIBLE:
+            self.assertIn(fragment, referenced, f"{fragment} is no longer linked")
+            text = (REPO / relative).read_text(encoding="utf-8")
+            explicit = {match.group(2) for match in EXPLICIT.finditer(text)}
+            self.assertIn(fragment, explicit, f"{relative} lacks <a name={fragment!r}>")
 
 
 if __name__ == "__main__":

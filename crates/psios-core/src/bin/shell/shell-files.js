@@ -206,6 +206,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
         directory_revision: page.directory_revision,
       };
       const content = document.createDocumentFragment();
+      let reopenDraft = null;
       for (const entry of page.entries) {
         const row = element("tr");
         const name = element("td");
@@ -215,7 +216,9 @@ export function filesView(request, byId, element, message, downloadFile, openTas
           if (entry.kind === "directory") {
             button.addEventListener("click", () => start([path, entry.name].filter(Boolean).join("/")));
           } else {
-            button.addEventListener("click", () => openPreview(entry, page.volume_version, button));
+            const open = () => openPreview(entry, page.volume_version, button);
+            button.addEventListener("click", open);
+            if (entry.name === resume?.name) reopenDraft = open;
           }
           name.append(button);
         } else {
@@ -242,11 +245,9 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       message(status, "");
       let restored = false;
       if (resume) {
-        const entry = page.entries.find(item => item.kind === "file" && item.name === resume.name);
-        const opener = entry && [...rows.querySelectorAll("button")].find(button => button.textContent === resume.name);
-        if (opener) await openPreview(entry, page.volume_version, opener);
+        if (reopenDraft) await reopenDraft();
         if (version !== revision) return;
-        if (opener && !edit.hidden && editable) {
+        if (reopenDraft && !edit.hidden && editable) {
           edit.hidden = previewText.hidden = true;
           editForm.hidden = false;
           editText.value = resume.draft;

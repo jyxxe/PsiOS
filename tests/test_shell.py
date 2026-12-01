@@ -134,7 +134,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
 
-    def file_volume(self, *, preview=False, edit=False):
+    def file_volume(self, *, preview=False, edit=False, item_count=36):
         node = self.node
         volume = node.perform("volume.create", {"name": "shell-files"})
         volume_id = volume["resource_id"]
@@ -143,7 +143,7 @@ class ShellTests(unittest.TestCase):
         documents.mkdir()
         (documents / "会议记录.txt").write_text("private file contents")
         (root / "host-link").symlink_to("/etc/passwd")
-        for index in range(36):
+        for index in range(item_count):
             (root / f"item-{index:02d}.txt").write_bytes(b"x" * index)
         owner = node.call("Principal.WhoAmI", {})["principal_id"]
         actions = ["task.submit", "task.read", "volume.files"]
@@ -394,8 +394,8 @@ class ShellTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):
-        root, _, binding = self.file_volume(preview=True, edit=True)
-        name = "a-note.txt"
+        root, _, binding = self.file_volume(preview=True, edit=True, item_count=0)
+        name = "下载"
         original = "原始内容\n"
         replacement = "新内容\n第二行\t正文\n"
         (root / name).write_text(original)
@@ -404,7 +404,7 @@ class ShellTests(unittest.TestCase):
         (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
         (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
         (root / "a-big.txt").write_bytes(b"x" * 7000)
-        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True, files_download=True)
         args = dict(origin=shell.origin, code=shell.code, fileEdit=True, filename=name,
                     original=original, replacement=replacement, profile=str(self.node.base / "browser"))
         task = subprocess.check_output(["node", str(Path(__file__).with_name("shell_browser.mjs")),

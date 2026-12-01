@@ -93,7 +93,7 @@ function click(selector) {
 }
 
 async function keyboardActivate(selector, useSpace = false) {
-  await evaluate("document.querySelector(" + JSON.stringify(selector) + ").focus()");
+  if (selector) await evaluate("document.querySelector(" + JSON.stringify(selector) + ").focus()");
   const key = useSpace ? { key: " ", code: "Space", windowsVirtualKeyCode: 32 }
     : { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
   const text = useSpace ? " " : "\r";
@@ -623,9 +623,11 @@ async function verifyFileEdit() {
     const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
       'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
     assert.ok(position >= 0, name);
-    await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
+    const opener = '#files-rows tr:nth-child(' + (position + 1) + ') button';
+    await keyboardActivate(opener);
     await waitFor("preview of " + name, 'document.activeElement.id === "files-preview-title" && ' +
       'document.activeElement.textContent === ' + JSON.stringify(name));
+    return opener;
   };
   await keyboardActivate("#nav-files");
   await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
@@ -645,7 +647,9 @@ async function verifyFileEdit() {
     assert.equal(await evaluate('!document.querySelector("#files-edit").hidden'), canEdit, name);
   }
 
-  await openFile(input.filename);
+  const downloads = await evaluate('Array.from(document.querySelectorAll("#files-rows .file-download"), button => button.getAttribute("aria-label"))');
+  assert.ok(downloads.indexOf("下载 " + input.filename) > 0, "another downloadable file must precede the edit target");
+  const opener = await openFile(input.filename);
   await keyboardActivate("#files-edit");
   assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
   assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
@@ -654,6 +658,16 @@ async function verifyFileEdit() {
   await waitFor("draft survives refresh", '!document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value.endsWith("discard this private draft")');
   await waitFor("draft focus after refresh", 'document.activeElement.id === "files-edit-text"');
+  await keyboardActivate("#files-edit-cancel");
+  await keyboardActivate("#files-preview-close");
+  assert.ok(await evaluate('document.activeElement === document.querySelector(' + JSON.stringify(opener) + ')'));
+  await keyboardActivate();
+  await waitFor("reopened original file", 'document.activeElement.id === "files-preview-title" && ' +
+    'document.activeElement.textContent === ' + JSON.stringify(input.filename) + ' && ' +
+    'document.getElementById("files-preview-text").textContent === ' + JSON.stringify(input.original));
+  assert.ok(!requests.some(url => new URL(url).pathname === "/api/volume-download"));
+  await keyboardActivate("#files-edit");
+  await send("Input.insertText", { text: "draft discarded on minimize" });
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value === ""'));

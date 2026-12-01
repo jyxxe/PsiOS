@@ -602,8 +602,8 @@ enum Cmd {
         /// Existing private directory for a pending decision or failure report.
         #[arg(long)]
         decision_dir: Option<PathBuf>,
-        /// Use the configured local chat-completions server for an inventory Skill.
-        #[arg(long)]
+        /// Read the local inference JSON configuration file (use - for stdin).
+        #[arg(long, value_name = "CONFIG_FILE")]
         local_model: Option<String>,
     },
     /// Serve opted-in sessions for a pinned model using a private journal.
@@ -613,8 +613,8 @@ enum Cmd {
         /// Existing private directory for pending worker decisions.
         #[arg(long)]
         decision_dir: PathBuf,
-        /// Optional local model identifier to record.
-        #[arg(long)]
+        /// Read the local inference JSON configuration file (use - for stdin).
+        #[arg(long, value_name = "CONFIG_FILE")]
         local_model: Option<String>,
         /// Wait up to this many milliseconds for a pending decision.
         #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..=10_000))]

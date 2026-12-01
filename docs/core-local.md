@@ -83,6 +83,8 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 `psiosd` 与 `psiosctl` 的命名输入必须是常规文件：`--config`、`--token-file` 以及各类 JSON 与文档输入都以非阻塞方式打开，FIFO、设备节点或目录会被立即拒绝，不会等待写入方（提示如 `JSON input must be a regular file`）。令牌文件还须是常规文件、权限位不对组或其他用户开放、且不超过 128 字节，否则报 `expected a private credential file`。
 
+`psiosctl` 与 `psiosd` 的错误只写到标准错误，保持一行诊断并以退出码 1 结束；结果写入失败（例如管道读端提前关闭或设备已满）也按同一契约报告，不会 panic 或转储调用栈。`--help` 与 `--version` 同样如此。
+
 ## 本机 PsiOS Shell
 
 启动 Core 后，在终端执行 `ctl shell`（沿用上面的 `ctl` 函数）。也可使用同一个 `psiosctl` 的 `--config` 或 `--socket`、`--token-file` 和 `--service-uid`。在同一台机器的浏览器打开终端第一行给出的地址，输入第二行的一次性配对码。

@@ -1,4 +1,5 @@
 """Check that every acceptance driver script runs in CI or is waived explicitly."""
+import ast
 import re
 from pathlib import Path
 import unittest
@@ -6,6 +7,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 PATTERNS = ("*_upgrade.py", "*trial*.py")
 NAMED = re.compile(r"\btests/([a-z0-9_.-]+\.py)\b")
+MAIN = re.compile(r'^if __name__ == "__main__":', re.MULTILINE)
+SHELL = re.compile(r"\btests/[\w./-]+\.sh\b")
 
 # Acceptance drivers that no workflow invokes. Every entry must say what it
 # needs and how it is meant to run instead.
@@ -35,6 +38,20 @@ WAIVED = {
         "needs a genuine format-84 Core; run it locally before changing hierarchy upgrades",
     "work_item_workflow_upgrade.py":
         "needs a genuine format-83 Core; run it locally before changing Workflow review upgrades",
+    "event_offset_generation_compatibility.py":
+        "needs a same-format writer built before the next format bump after checked event "
+        "offsets; later bumps migrate the checkpoint, so run it locally against a pinned writer "
+        "before changing Event.Ack revision semantics",
+    "native_flatpak_runtime.py":
+        "needs a SHA-256 verified ext4 Flatpak fixture on a native OVMF guest; see "
+        "images/native/README.txt",
+    "native_footprint.py":
+        "measures boot time and Core RSS on real OVMF hardware; see docs/native-disk.md",
+    "native_local_inference.py":
+        "needs a native amd64 OVMF guest with the offline CPU inference engine; see "
+        "docs/local-inference.md",
+    "oci_zstd_restore.py":
+        "needs genuine format-136 binaries and Zstandard layer fixtures; see docs/core-runtime.md",
 }
 
 
@@ -58,19 +75,59 @@ def invoked_scripts(text, names):
 
 
 def wired_scripts(root, names):
-    """Collect acceptance drivers any workflow invokes."""
+    """Collect acceptance drivers any workflow or workflow-run shell fixture invokes."""
     wired = set()
+    commands = []
     for text in workflow_texts(root).values():
         wired.update(invoked_scripts(text, names))
+        commands.extend(command_lines(text))
+    for fixture in sorted(set(SHELL.findall("\n".join(commands)))):
+        path = root / fixture
+        if path.is_file():
+            wired.update(invoked_scripts(path.read_text(encoding="utf-8", errors="replace"), names))
     return wired
 
 
 def acceptance_scripts(root):
-    """Collect the acceptance driver scripts that exist in the repository."""
-    names = set()
-    for pattern in PATTERNS:
-        names.update(path.name for path in (root / "tests").glob(pattern))
+    """Name every acceptance driver: the historical patterns plus any unimported entry point."""
+    tests = root / "tests"
+    names = {path.name for pattern in PATTERNS for path in tests.glob(pattern)}
+    names.update(name + ".py" for name in entry_points(read_sources(root)))
     return names
+
+
+def read_sources(root):
+    """Read every Python test-tree source, keyed by module name."""
+    return {path.stem: path.read_text(encoding="utf-8", errors="replace")
+            for path in sorted((root / "tests").glob("*.py"))}
+
+
+def imported_modules(sources):
+    """Collect the top-level modules any test-tree source imports."""
+    imported = set()
+    for text in sources.values():
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.split(".")[0])
+    return imported
+
+
+def entry_points(sources):
+    """Collect non-test, non-support scripts that run themselves and nothing imports.
+
+    A ``test_*`` module only counts when something invokes it, so the suffix rule alone
+    misses drivers with another name. Helpers stay out because another source imports them.
+    """
+    imported = imported_modules(sources)
+    return {name for name, text in sources.items()
+            if not name.startswith("test_") and name != "support"
+            and name not in imported and MAIN.search(text)}
 
 
 def unwired(scripts, wired, waived):
@@ -86,8 +143,23 @@ class TestAcceptanceScriptWiring(unittest.TestCase):
     def test_the_scan_finds_both_sides(self):
         self.assertIn("native_upgrade.py", self.wired)
         self.assertIn("network_trial_abort.py", self.wired)
+        # tests/debian-install.sh invokes this driver; a workflow runs that fixture.
+        self.assertIn("debian-network-probe.py", self.wired)
         self.assertGreaterEqual(len(self.wired), 60, "the workflow scan stopped finding drivers")
-        self.assertGreaterEqual(len(self.scripts), 75, "the script scan stopped finding drivers")
+        self.assertGreaterEqual(len(self.scripts), 100, "the script scan stopped finding drivers")
+        # Neither file matches the historical suffix patterns, so only the entry-point rule
+        # can see them.
+        self.assertIn("native_flatpak_runtime.py", self.scripts)
+        self.assertIn("event_offset_generation_compatibility.py", self.scripts)
+
+    def test_an_imported_helper_is_not_a_driver(self):
+        sources = {
+            "helper": 'import dependency\nif __name__ == "__main__":\n    pass\n',
+            "dependency": "VALUE = 1\n",
+            "driver": 'if __name__ == "__main__":\n    pass\n',
+            "test_user": "import helper\n",
+        }
+        self.assertEqual(entry_points(sources), {"driver"})
 
     def test_a_commented_command_does_not_wire_a_script(self):
         names = {"example_upgrade.py", "example_trial.py"}

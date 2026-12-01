@@ -83,6 +83,8 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 `psiosd` 与 `psiosctl` 的命名输入必须是常规文件：`--config`、`--token-file` 以及各类 JSON 与文档输入都以非阻塞方式打开，FIFO、设备节点或目录会被立即拒绝，不会等待写入方（提示如 `JSON input must be a regular file`）。令牌文件还须是常规文件、权限位不对组或其他用户开放、且不超过 128 字节，否则报 `expected a private credential file`。
 
+命名 JSON 输入可用 `-` 从标准输入读取，此时不受常规文件限制，但仍受 512 KiB 帧上限约束（超限报 `input exceeds frame limit`）。
+
 `psiosctl` 与 `psiosd` 的错误只写到标准错误，保持一行诊断并以退出码 1 结束；结果写入失败（例如管道读端提前关闭或设备已满）也按同一契约报告，不会 panic 或转储调用栈。`--help` 与 `--version` 同样如此。
 
 ## 本机 PsiOS Shell

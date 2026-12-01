@@ -26,6 +26,10 @@ class AuthorizedKeyError(ValueError):
     pass
 
 
+class HostToolError(ValueError):
+    """A required host executable is unavailable."""
+
+
 def check_package(package):
     try:
         metadata = package.stat()
@@ -82,7 +86,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
     elif xorriso := shutil.which("xorriso"):
         seed_builder = [xorriso, "-as", "mkisofs"]
     else:
-        raise ValueError("NoCloud seed assembly requires genisoimage or xorriso")
+        raise HostToolError("NoCloud seed assembly requires genisoimage or xorriso")
     if os.path.lexists(output):
         raise FileExistsError(f"output already exists: {output}")
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-qemu-") as stage:
@@ -192,7 +196,7 @@ def main():
     os.umask(0o077)
     try:
         create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
-    except (PackageInputError, AuthorizedKeyError) as error:
+    except (PackageInputError, AuthorizedKeyError, HostToolError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

@@ -41,7 +41,10 @@ sha=$(git -C "$root" rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
 count=$(git -C "$root" rev-list --count "$sha")
 epoch=$(git -C "$root" show -s --format=%ct "$sha")
 export SOURCE_DATE_EPOCH="$epoch" LC_ALL=C.UTF-8 TZ=UTC
-work=$(mktemp -d)
+if ! work=$(mktemp -d 2>/dev/null); then
+    printf 'cannot create a build directory in TMPDIR: %s\n' "${TMPDIR:-/tmp}" >&2
+    exit 2
+fi
 mkdir "$work/source" "$work/artifacts"
 git -C "$root" archive "$sha" | tar -x -C "$work/source"
 cd "$work/source"

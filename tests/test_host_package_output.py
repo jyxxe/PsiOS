@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 TOOL = REPO / "tools" / "build-host-package"
@@ -99,6 +100,36 @@ class HostPackageOutputTest(unittest.TestCase):
         self.assertIn(str(self.work / "absent"), result.stderr)
         self.assertFalse(self.started_build(), "no packaging command may run")
         self.assertFalse(out.exists())
+
+    def assert_tmpdir_failure(self, result, directory, out):
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), [f"cannot create a build directory in TMPDIR: {directory}"])
+        self.assertFalse(self.started_build())
+        self.assertFalse(out.exists())
+        self.assertEqual(list(out.parent.glob(".build-host-package.*")), [])
+
+    def test_missing_tmpdir_is_reported_before_building(self):
+        out = self.work / "package"
+        missing = self.work / "missing scratch"
+        result = self.run_tool(str(out), tmpdir=str(missing))
+        self.assert_tmpdir_failure(result, missing, out)
+
+    def test_failed_mktemp_reports_default_tmpdir(self):
+        mktemp = self.stubs / "mktemp"
+        mktemp.write_text("""#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = -d ]; then
+    echo 'simulated build directory allocation failure' >&2
+    exit 1
+fi
+command -p mktemp "$@"
+""")
+        mktemp.chmod(0o700)
+        out = self.work / "package"
+        with patch.dict(os.environ):
+            os.environ.pop("TMPDIR", None)
+            result = self.run_tool(str(out))
+        self.assert_tmpdir_failure(result, "/tmp", out)
 
     def test_existing_target_is_still_refused(self):
         out = self.work / "already"

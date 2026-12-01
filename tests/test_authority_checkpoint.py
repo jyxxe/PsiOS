@@ -194,3 +194,31 @@ class AuthorityCheckpoint(unittest.TestCase):
         raw = json.dumps(report["manifest"]).encode()
         (copy / "manifest.json").write_bytes(raw)
         self.refused("RecoveryRequired", self.detached("verify-checkpoint", digest(raw), directory=copy))
+
+    def test_checkpoint_artifact_rejects_zero_max_bytes_before_touching_the_checkpoint(self):
+        daemon = self.n.binaries / "psiosd"
+        missing = self.n.base / "missing-checkpoint"
+        expected = "sha256:" + "0" * 64
+
+        def extract(max_bytes):
+            result = subprocess.run([
+                daemon, "checkpoint-artifact", "--directory", missing,
+                "--manifest-digest", expected, "--scratch-dir", self.scratch,
+                "--max-bytes", max_bytes,
+            ], input=b"{}", capture_output=True, timeout=20)
+            self.assertEqual(list(self.scratch.iterdir()), [])
+            return result
+
+        zero = extract("0")
+        self.assertEqual(zero.returncode, 2, zero)
+        self.assertEqual(zero.stdout, b"", zero)
+        self.assertTrue(zero.stderr.startswith(b"error:"), zero.stderr)
+        self.assertIn(b"invalid value", zero.stderr, zero.stderr)
+        self.assertIn(b"--max-bytes", zero.stderr, zero.stderr)
+        self.assertNotIn(b"StorageUnavailable", zero.stderr, zero.stderr)
+
+        # Accepted values still reach the checkpoint instead of failing clap parsing.
+        accepted = extract("1")
+        self.assertEqual(accepted.returncode, 1, accepted)
+        self.assertNotIn(b"invalid value", accepted.stderr, accepted.stderr)
+        self.assertIn(b"StorageUnavailable", accepted.stderr, accepted.stderr)

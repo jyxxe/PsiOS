@@ -96,8 +96,8 @@ enum Cmd {
         /// JSON Artifact ResourceRef file or standard input.
         #[arg(long, default_value = "-")]
         reference_file: PathBuf,
-        /// Maximum number of original payload bytes to extract.
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Extract at most this many original payload bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max_bytes: usize,
     },
     /// Inspect a detached backup and optionally restore its verified files to a new directory.

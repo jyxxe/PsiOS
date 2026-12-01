@@ -51,7 +51,7 @@ struct Options {
     /// Connect to the Core socket at this path.
     #[arg(long)]
     socket: PathBuf,
-    /// Run as this service UID when resolving the local owner credential.
+    /// Expected UID of the daemon on the Unix socket.
     #[arg(long)]
     service_uid: Option<u32>,
     /// Read the principal credential from this private token file.

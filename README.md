@@ -15,6 +15,7 @@ The paired local PsiOS Shell provides a browser desktop with a menu bar, Dock an
 - [Build and boot an independent PsiOS UEFI development disk](docs/native-disk.md)
 - [Offline inspection of a stopped node's ext4 disk image](docs/offline-rescue.md)
 - [Documentation index](docs/README.md)
+- [Contributing to PsiOS](docs/README.md#contributing)
 - [v1.0.0 full documentation set](docs/v1/README.md)
 - [Complete specification (Markdown)](docs/v1/PsiOS-v1-complete.md)
 - [Architecture and API contracts](docs/v1/docs/00-reading-and-authority.md)

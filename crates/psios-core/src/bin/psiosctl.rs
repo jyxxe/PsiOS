@@ -2154,9 +2154,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn main() {
     if let Err(e) = run() {
+        // A shape error from a deserialized input is an InvalidArgument per the API error
+        // contract, but a bare serde_json::Error displays without the required `<Code>:`
+        // prefix. Name the class here so every input site shares one contract.
+        let message = match e.downcast_ref::<serde_json::Error>() {
+            Some(serde) => format!("InvalidArgument: invalid JSON structure: {serde}"),
+            None => format!("{e}"),
+        };
         // A diagnostic that cannot be written must not turn a handled error into a panic
         // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
-        let _ = writeln!(std::io::stderr(), "{e}");
+        let _ = writeln!(std::io::stderr(), "{message}");
         std::process::exit(1)
     }
 }

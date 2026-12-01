@@ -5,9 +5,12 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "usage: $0 NEW_OUTPUT_DIRECTORY [GIT_REVISION]" >&2
     exit 2
 fi
-# Resolve the parent only so the final existence check sees dangling links too.
-parent=$(realpath -m -- "$(dirname -- "$1")")
-out="$parent/$(basename -- "$1")"
+# Keep the last path component literal, even for directory arguments ending in /.
+out=$1
+while [[ $out == */ && $out != / ]]; do out=${out%/}; done
+if [[ $out != /* ]]; then out="$PWD/$out"; fi
+parent=${out%/*}
+parent=${parent:-/}
 if [[ -e $out || -L $out ]]; then echo "output directory already exists" >&2; exit 2; fi
 if [[ ! -d $parent ]]; then
     echo "output parent directory does not exist: $parent" >&2

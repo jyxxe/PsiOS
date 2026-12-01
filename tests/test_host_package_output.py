@@ -129,6 +129,16 @@ class HostPackageOutputTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((parent / "package" / "SHA256SUMS").is_file())
 
+    def test_relative_output_uses_the_exact_parent_name(self):
+        parent = self.work / "builds\n"
+        parent.mkdir()
+        (self.work / "builds").mkdir()
+        relative = os.path.relpath(parent / "package")
+        result = self.run_tool(relative)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((parent / "package" / "SHA256SUMS").is_file())
+        self.assertFalse((self.work / "builds" / "package").exists())
+
     def test_a_valid_path_still_produces_the_package_and_sums(self):
         out = self.work / "package"
         result = self.run_tool(str(out))

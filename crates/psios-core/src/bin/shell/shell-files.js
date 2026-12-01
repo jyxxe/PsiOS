@@ -261,7 +261,11 @@ export function filesView(request, byId, element, message, downloadFile, openTas
   }
 
   function start(target, checkpoints = [null], focus = true) {
-    const resume = target === path && !editForm.hidden && editable
+    // 只有重新读取同一目录的同一页（刷新）才恢复草稿；翻页仍共享目录，但换了检查点链，
+    // 此时保留草稿会误报“刷新后未能恢复编辑草稿”。
+    const samePage = checkpoints.length === pages.length &&
+      checkpoints.every((cursor, index) => cursor === pages[index]);
+    const resume = target === path && samePage && !editForm.hidden && editable
       ? { name: editable.name, draft: editText.value } : null;
     pending = { path: target, pages: checkpoints, focus, key: crypto.randomUUID() };
     void load(pending, resume);

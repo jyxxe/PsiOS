@@ -741,3 +741,21 @@ class CliPaths(unittest.TestCase):
             self.assertIn(f"is {len(socket)} bytes".encode(), served.stderr)
             self.assertIn(b"108 bytes", served.stderr)
             self.assertNotIn(b"panicked", served.stderr)
+
+    def test_argument_parse_errors_exit_two_with_usage_on_stderr(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        cases = (
+            ("psiosctl", ["volume-read", "payload", "--volume", "v", "--revision", "r",
+                          "--delegation", "d", "--max-bytes", "abc"], b"--max-bytes"),
+            ("psiosd", ["bogus-sub"], b"bogus-sub"),
+        )
+        for binary, arguments, mention in cases:
+            with self.subTest(binary=binary):
+                result = subprocess.run([binaries / binary, *arguments],
+                                        capture_output=True, timeout=2)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(mention, result.stderr)
+                self.assertIn(b"--help", result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)

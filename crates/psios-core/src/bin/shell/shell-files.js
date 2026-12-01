@@ -272,7 +272,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       downloadAllowed = enabled && downloadEnabled;
       editAllowed = enabled && previewEnabled && editEnabled;
     },
-    show() { start(path, [null], false); },
+    show() { start(path, pages, false); },
     refresh() { start(pending?.path ?? path); },
     hide() { revision += 1; pending = null; clear(); },
     reset() { path = ""; pages = [null]; },

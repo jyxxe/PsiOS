@@ -20,13 +20,19 @@ sha=$(git -C "$repo" rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
 epoch=$(git -C "$repo" show -s --format=%ct "$sha")
 work=$(mktemp -d -- "$output_parent/.psios-portable.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+# Buildx parses --output as CSV (go-csvvalue), so a comma in the staging path
+# would split the dest field. Quote the whole dest=... field as one CSV value.
+csv_field() {
+    local value=$1
+    printf '"%s"' "${value//\"/\"\"}"
+}
 build_options=()
 if [[ -n ${CARGO_HTTP_CAINFO:-} ]]; then
     build_options+=(--secret "id=cargo_ca,src=$CARGO_HTTP_CAINFO")
 fi
 git -C "$repo" archive "$sha" Cargo.toml Cargo.lock crates docs/v1/schemas contrib/portable |
     docker buildx build "${build_options[@]}" --platform linux/amd64 --file contrib/portable/Dockerfile \
-        --output "type=tar,dest=$work/binaries.tar" -
+        --output "type=tar,$(csv_field "dest=$work/binaries.tar")" -
 mkdir "$work/bundle"
 cd "$work/bundle"
 tar --same-permissions -xf "$work/binaries.tar" psiosd psiosctl

@@ -51,6 +51,7 @@ esac
         mktemp.chmod(0o700)
         docker = bin_dir / "docker"
         docker.write_text(f'''#!{sys.executable}
+import csv
 import io
 import os
 import sys
@@ -59,8 +60,15 @@ import tarfile
 with open(os.environ['PSIOS_PORTABLE_TEST_LOG'], 'a') as log:
     log.write('docker\\n')
 sys.stdin.buffer.read()
-destination = sys.argv[sys.argv.index('--output') + 1].split('dest=', 1)[1]
-with tarfile.open(destination, 'w') as archive:
+option = sys.argv[sys.argv.index('--output') + 1]
+# Buildx parses this CSV with go-csvvalue and rejects fields without '='.
+fields = next(csv.reader([option]))
+if any('=' not in field for field in fields):
+    sys.exit('invalid output option: ' + option)
+settings = dict(field.split('=', 1) for field in fields)
+if settings.get('type') != 'tar':
+    sys.exit('unexpected export type: ' + option)
+with tarfile.open(settings['dest'], 'w') as archive:
     for name in ('psiosd', 'psiosctl'):
         data = name.encode()
         entry = tarfile.TarInfo(name)
@@ -97,6 +105,22 @@ with tarfile.open(destination, 'w') as archive:
                                                        "psiosd", "source-commit"])
             self.assertEqual(archive.extractfile("psiosctl").read(), b"psiosctl")
         self.assertEqual(list(parent.iterdir()), [parent / archive_name])
+
+    def test_output_parent_with_comma_gets_complete_archive(self):
+        for name in ("release, candidate", 'release "candidate", final'):
+            with self.subTest(parent=name):
+                parent = self.work / name
+                parent.mkdir()
+                archive_name = "core.tar.gz"
+                result = self.run_tool(f"{name}/{archive_name}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("docker\n", self.log.read_text())
+                with tarfile.open(parent / archive_name, "r:gz") as archive:
+                    self.assertCountEqual(archive.getnames(),
+                                          ["Cargo.lock", "SHA256SUMS", "psiosctl",
+                                           "psiosd", "source-commit"])
+                    self.assertEqual(archive.extractfile("psiosctl").read(), b"psiosctl")
+                self.assertEqual(list(parent.iterdir()), [parent / archive_name])
 
     def test_existing_archive_is_preserved(self):
         archive = self.work / "core.tar.gz"

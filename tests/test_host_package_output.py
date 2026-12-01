@@ -1,6 +1,7 @@
 """Check that build-host-package rejects an unusable output path before any build."""
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -25,6 +26,18 @@ case "$(basename "$0")" in
     : > ../psios-core_1.0.0-1_amd64.deb
     : > ../psios-core_1.0.0-1_amd64.buildinfo ;;
   rustc) printf 'rustc 1.100.0 (test)\\ncommit-hash: 0000\\n' ;;
+  cp)
+    if [[ "${1:-}:${2:-}" == --:SHA256SUMS ]]; then
+      case "$PSIOS_PACKAGE_COPY_ACTION" in
+        fail) echo "simulated checksum copy failure" >&2; exit 1 ;;
+        collide|collide-empty)
+          mkdir -p -- "$PSIOS_PACKAGE_OUTPUT"
+          if [[ $PSIOS_PACKAGE_COPY_ACTION == collide ]]; then
+            printf 'concurrent publisher\\n' > "$PSIOS_PACKAGE_OUTPUT/keep"
+          fi ;;
+      esac
+    fi
+    exec "$PSIOS_PACKAGE_SYSTEM_CP" "$@" ;;
   *) echo "unexpected command: $0" >&2; exit 1 ;;
 esac
 """
@@ -53,16 +66,19 @@ class HostPackageOutputTest(unittest.TestCase):
 
         self.stubs = self.work / "stubs"
         self.stubs.mkdir()
-        for name in ("dpkg-parsechangelog", "dpkg-buildpackage", "rustc"):
+        for name in ("dpkg-parsechangelog", "dpkg-buildpackage", "rustc", "cp"):
             path = self.stubs / name
             path.write_text(STUB)
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         self.log = self.work / "build.log"
 
-    def run_tool(self, *arguments):
+    def run_tool(self, *arguments, copy_action="normal"):
         environment = dict(os.environ)
         environment["PATH"] = f"{self.stubs}:{environment['PATH']}"
         environment["PSIOS_TEST_PACKAGE_LOG"] = str(self.log)
+        environment["PSIOS_PACKAGE_COPY_ACTION"] = copy_action
+        environment["PSIOS_PACKAGE_OUTPUT"] = str(arguments[0])
+        environment["PSIOS_PACKAGE_SYSTEM_CP"] = shutil.which("cp")
         return subprocess.run(
             ["bash", str(self.checkout / "tools" / "build-host-package"), *arguments],
             capture_output=True, text=True, timeout=120, env=environment)
@@ -99,8 +115,32 @@ class HostPackageOutputTest(unittest.TestCase):
         sums = (out / "SHA256SUMS").read_text().split()
         self.assertIn("SHA256SUMS", produced)
         self.assertTrue(sums and len(sums) % 2 == 0)
-        # The probe directory must not survive a successful build.
+        # The staging directory must not survive a successful build.
         self.assertEqual([path.name for path in self.work.iterdir() if path.name.startswith(".build-host-package.")], [])
+
+    def test_failed_copy_leaves_output_path_available_for_retry(self):
+        out = self.work / "package"
+        result = self.run_tool(str(out), copy_action="fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated checksum copy failure", result.stderr)
+        self.assertFalse(out.exists())
+        self.assertEqual(list(self.work.glob(".build-host-package.*")), [])
+
+        result = self.run_tool(str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verified = subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=out,
+                                  capture_output=True, text=True, timeout=10)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_publication_preserves_a_concurrently_created_destination(self):
+        for action, entries in (("collide-empty", []), ("collide", ["keep"])):
+            with self.subTest(action=action):
+                out = self.work / action
+                result = self.run_tool(str(out), copy_action=action)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([path.name for path in out.iterdir()], entries)
+                self.assertEqual(list(self.work.glob(".build-host-package.*")), [])
+        self.assertEqual((self.work / "collide" / "keep").read_text(), "concurrent publisher\n")
 
     def test_an_unwritable_parent_is_reported(self):
         parent = self.work / "locked"

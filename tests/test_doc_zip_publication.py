@@ -36,6 +36,8 @@ class DocZipPublicationTests(unittest.TestCase):
         redirect_root = patch.object(packager, "ROOT", source)
         redirect_root.start()
         self.addCleanup(redirect_root.stop)
+        with redirect_stdout(io.StringIO()):
+            packager.seal()
 
     def publish(self, target):
         output = io.StringIO()
@@ -126,12 +128,14 @@ class DocZipPublicationTests(unittest.TestCase):
         first = target.read_bytes()
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
         self.assertEqual(report, {
-            "zip": str(target), "bytes": len(first), "entries": 2,
+            "zip": str(target), "bytes": len(first), "entries": 3,
             "sha256": hashlib.sha256(first).hexdigest(), "crc": "Passed",
         })
         with zipfile.ZipFile(target) as archive:
             self.assertIsNone(archive.testzip())
-            self.assertEqual(archive.namelist(), ["PsiOS-v1/chapter.md", "PsiOS-v1/tools/validate_package.py"])
+            self.assertEqual(archive.namelist(), [
+                "PsiOS-v1/MANIFEST.sha256", "PsiOS-v1/chapter.md", "PsiOS-v1/tools/validate_package.py",
+            ])
             self.assertEqual(archive.read("PsiOS-v1/chapter.md"), b"current chapter\n")
             for info in archive.infolist():
                 self.assertEqual(info.date_time, (2026, 11, 22, 0, 0, 0))

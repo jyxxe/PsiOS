@@ -385,7 +385,7 @@ def compile_readers(pandoc):
     page+='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'
     page+='<title>PsiOS v1 · 完整规范</title><style>'+style+'</style></head><body>'
     page+='<aside aria-label="文档目录"><h1>PsiOS / v1</h1><p>完整规范 · 2026-11-22<br>设计基线，待工程验证</p><nav>'+'\n'.join(nav)+'</nav></aside>'
-    page+='<header class="topbar"><input id="query" type="search" aria-label="搜索全文" placeholder="搜索规范、字段、ADR 或测试编号"><span id="count" class="result-count"></span><button id="print" type="button">打印</button></header>'
+    page+='<header class="topbar"><input id="query" type="search" aria-label="搜索全文" placeholder="搜索规范、字段、ADR 或测试编号"><span id="count" class="result-count" role="status" aria-live="polite" aria-atomic="true"></span><button id="print" type="button">打印</button></header>'
     page+='<main>'+'\n'.join(body)+'</main><script>'+script+'</script></body></html>'
     write('html/index.html',page)
 

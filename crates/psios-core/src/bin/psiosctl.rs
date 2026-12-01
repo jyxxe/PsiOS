@@ -463,8 +463,8 @@ enum Cmd {
         /// Identity of the configured local Docker Engine.
         #[arg(long)]
         engine_id: String,
-        /// Maximum archive bytes for the approved Task, defaulting to 8 MiB.
-        #[arg(long)]
+        /// Maximum archive bytes for the approved Task, 1 to 134217728 (128 MiB); default 8 MiB.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=128 * 1024 * 1024))]
         max_archive_bytes: Option<u32>,
         /// Client-generated idempotency key for this request.
         #[arg(long)]

@@ -347,7 +347,18 @@ impl Config {
                 psios_api::MAX_FRAME
             ),
         )?;
-        let c: Self = decode(&psios_api::parse(&bytes)?)?;
+        let parsed = psios_api::parse(&bytes).map_err(|_| {
+            err(
+                "InvalidArgument",
+                format!("configuration is not valid JSON: {path:?}"),
+            )
+        })?;
+        let c: Self = decode(&parsed).map_err(|_| {
+            err(
+                "InvalidArgument",
+                format!("configuration has invalid fields or types: {path:?}"),
+            )
+        })?;
         if c.network_link.is_some() || c.owner_peer_uid.is_some() {
             let opened = source.metadata()?;
             let current = fs::symlink_metadata(path)?;

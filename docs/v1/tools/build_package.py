@@ -409,7 +409,9 @@ def make_zip(target):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--seal',action='store_true');ap.add_argument('--zip',type=Path)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--seal', action='store_true')
+    mode.add_argument('--zip', type=Path)
     args=ap.parse_args()
     if args.seal:seal();return
     if args.zip:make_zip(args.zip);return

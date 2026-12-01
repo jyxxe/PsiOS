@@ -1082,6 +1082,20 @@ async function test() {
     await waitFor("first work item page", 'document.querySelectorAll("#project-content li").length === 12');
     await click("#work-items-next");
     await waitFor("second work item page", 'document.querySelectorAll("#project-content li").length === 1');
+    const secondPageId = await evaluate('document.querySelector("#project-content li").dataset.workItemId');
+    const projectReads = () => requests.filter(url => new URL(url).pathname === "/api/projects").length;
+    const itemReads = () => requests.filter(url => new URL(url).pathname === "/api/project-work-items").length;
+    const beforeProjects = projectReads();
+    const beforeItems = itemReads();
+    await keyboardActivate('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed second work item page",
+      'document.querySelectorAll("#project-content li").length === 1 && ' +
+      'document.querySelector("#project-content li").dataset.workItemId === ' + JSON.stringify(secondPageId));
+    assert.equal(projectReads(), beforeProjects + 1);
+    assert.equal(itemReads(), beforeItems + 1);
+    assert.equal(await evaluate('document.querySelector(' + JSON.stringify(project) + ').getAttribute("aria-pressed")'), "true");
+    assert.ok(await evaluate('!document.querySelector("#projects-previous").disabled && ' +
+      '!document.querySelector("#work-items-previous").disabled && document.querySelector("#work-items-next").disabled'));
     if (!await evaluate(present(item))) {
       await click("#work-items-previous");
       await waitFor("blocked item", present(item));

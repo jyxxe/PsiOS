@@ -188,6 +188,7 @@ export function projectView(request, byId, element, message, fields, downloadEvi
     clearDetail();
     const revision = itemRevision;
     selection = id;
+    items = pages;
     for (const button of rows.querySelectorAll("button")) {
       button.setAttribute("aria-pressed", String(button.dataset.projectId === id));
     }
@@ -197,7 +198,6 @@ export function projectView(request, byId, element, message, fields, downloadEvi
     try {
       const page = await request("/api/project-work-items", { project_id: id, after_id: pages.at(-1) });
       if (revision !== itemRevision) return;
-      items = pages;
       nextItem = page.next_after_id;
       title.textContent = page.title;
       content.replaceChildren(renderItems(page.items));
@@ -280,6 +280,6 @@ export function projectView(request, byId, element, message, fields, downloadEvi
       hide();
     },
     setReviewer(principal) { reviewer = principal; },
-    refresh: () => loadProjects(directory, selection, [null]),
+    refresh: loadProjects,
   };
 }

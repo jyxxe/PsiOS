@@ -1014,17 +1014,39 @@ async function test() {
     const resume = '[data-session-action="resume"]';
     const exists = selector => 'document.querySelector(' + JSON.stringify(selector) + ') !== null';
     const content = 'document.querySelector("#agent-session-content").textContent';
+    const focus = '[document.activeElement.id, document.querySelector(".app-window.focused")?.id]';
+    const tasks = ["title-tasks", "window-tasks"];
+    const session = ["agent-session-detail", "window-agent-runtime"];
+    async function activateControl(selector) {
+      if (!input.switchAfterControl) return keyboardActivate(selector);
+      await keyboardActivate("#nav-agent-runtime");
+      // Run both clicks in one browser task so even a fast real receipt arrives after the switch.
+      const switched = await evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        button.focus();
+        button.click();
+        document.getElementById("nav-tasks").click();
+        return ${focus};
+      })()`);
+      assert.deepEqual(switched, tasks);
+    }
+    if (input.switchAfterControl) await keyboardActivate("#nav-tasks");
     await keyboardActivate("#nav-agent-runtime");
     await waitFor("controlled session", exists(opener));
     await keyboardActivate(opener);
     await waitFor("pause control", exists(pause));
-    await keyboardActivate(pause);
-    await waitFor("original pause after the missing acknowledgement", exists(resume) + ' && ' +
-      content + '.includes("已暂停") && document.querySelector("#status-agent-runtime").textContent.includes("已重新读取会话")');
-    await keyboardActivate(resume);
+    await activateControl(pause);
+    const pauseNotice = input.switchAfterControl ? "已提交暂停" : "已重新读取会话";
+    await waitFor("completed pause and session reread", exists(resume) + ' && ' +
+      content + '.includes("已暂停") && document.querySelector("#status-agent-runtime").textContent.includes(' +
+      JSON.stringify(pauseNotice) + ')');
+    const pausedFocus = await evaluate(focus);
+    await activateControl(resume);
     await waitFor("confirmed resume", exists(pause) + ' && ' + content + '.includes("等待模型") && ' +
       'document.querySelector("#status-agent-runtime").textContent.includes("已提交恢复")');
     assert.equal(requests.filter(url => new URL(url).pathname === "/api/control-agent-session").length, 2);
+    const expected = input.switchAfterControl ? tasks : session;
+    assert.deepEqual([pausedFocus, await evaluate(focus)], [expected, expected]);
     await click("#logout");
     await waitFor("clear paused session controls", 'document.querySelector("#workspace").hidden && ' + content + ' === ""');
     assert.deepEqual(exceptions, []);

@@ -1065,6 +1065,18 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(state["session"]["lifecycle"], "AwaitingModel")
         self.assertNotIn("operator_pause", state["session"])
 
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_agent_session_controls_preserve_focus_in_the_tasks_window(self):
+        identity, _, actor, sessions, _, _ = self.agent_sessions(1)
+        shell = self.shell(identity, manage_agent_sessions=True)
+        args = dict(origin=shell.origin, code=shell.code, agentControl=True, switchAfterControl=True,
+                    session=sessions[0], profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=35)
+        state = self.node.call("Session.Get", {"id": sessions[0]}, actor["token"])
+        self.assertEqual(state["session"]["lifecycle"], "AwaitingModel")
+
     def test_agent_runtime_paginates_owned_sessions_and_projects_model_usage(self):
         identity, read, actor, visible, hidden, provider = self.agent_sessions(9)
         session = visible[-1]

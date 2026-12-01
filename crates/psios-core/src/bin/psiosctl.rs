@@ -1096,6 +1096,25 @@ fn secret_input(path: &Path) -> Result<Zeroizing<String>, Box<dyn std::error::Er
     Ok(Zeroizing::new(value.to_owned()))
 }
 
+/// Open an artifact payload without blocking on a FIFO that has no writer and
+/// reject anything whose opened descriptor is not a regular file. The metadata
+/// comes from the descriptor itself, so a path swapped after the open cannot
+/// turn a directory or device into an accepted payload.
+fn artifact_source(path: &Path) -> Result<fs::File, Box<dyn std::error::Error>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+        .map_err(|e| format!("cannot read artifact source {path:?}: {e}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("cannot read artifact source {path:?}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("artifact source must be a regular file: {path:?}").into());
+    }
+    Ok(file)
+}
+
 fn detached_signature(path: &Path) -> Result<OciPublisherSignature, Box<dyn std::error::Error>> {
     let file = fs::OpenOptions::new()
         .read(true)
@@ -1820,7 +1839,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ttl_seconds,
             delegation_ref,
         } => {
-            let mut source = fs::File::open(source)?;
+            let mut source = artifact_source(&source)?;
             let receipt = if let Some(path) = delegation_ref {
                 let reference = serde_json::from_value(input(&path)?)?;
                 c.upload_artifact_with_delegation(
@@ -1956,7 +1975,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             max_bytes,
         } => {
             let reference = serde_json::from_value(input(&file)?)?;
-            let mut source = fs::File::open(source)?;
+            let mut source = artifact_source(&source)?;
             serde_json::to_value(c.repair_artifact(&reference, &mut source, max_bytes)?)?
         }
         Cmd::TaskVerifyResults {

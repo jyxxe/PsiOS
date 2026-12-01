@@ -456,7 +456,11 @@ class CliPaths(unittest.TestCase):
                     capture_output=True, timeout=2,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(b"configuration exceeds frame limit", result.stderr)
+                self.assertIn(
+                    f'configuration "{config}" is 524289 bytes, '
+                    "above the 524288-byte input limit".encode(),
+                    result.stderr,
+                )
 
     def test_psiosd_reports_api_errors_without_a_debug_dump(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
@@ -494,7 +498,34 @@ class CliPaths(unittest.TestCase):
                 capture_output=True, timeout=2,
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b"exceeds size limit", result.stderr)
+            self.assertIn(
+                f'retained input reference list "{oversized}" is 524289 bytes, '
+                "above the 524288-byte input limit".encode(),
+                result.stderr,
+            )
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", "-", "--scratch-dir", base],
+                input=b"a" * (512 * 1024 + 1), capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                b"retained input reference list input is at least 524289 bytes, "
+                b"above the 524288-byte input limit", result.stderr)
+
+    def test_named_json_file_accepts_the_exact_frame_limit(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            boundary = base / "boundary.json"
+            boundary.write_bytes(b"[]" + b" " * (512 * 1024 - 2))
+            result = subprocess.run(
+                [binaries / "psiosd", "--state", base / "state", "inspect-retained-inputs",
+                 "--references-file", boundary, "--scratch-dir", base],
+                capture_output=True, timeout=10,
+            )
+            self.assertNotIn(b"input limit", result.stderr)
+            self.assertNotIn(b"exceeds size limit", result.stderr)
 
     def test_named_json_file_reads_no_more_than_the_frame_limit(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()

@@ -598,7 +598,28 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 `Artifact.UploadCapacity` 和 `psiosctl artifact-upload-capacity` 显示调用主体的暂存字节、发布保留字节、开放的暂存、历史回执和剩余回执数。本机所有者还可查看节点总量。历史回执默认每主体最多 4096 条、每节点最多 65536 条，可在 Core 配置的 `artifact_upload_history` 中以 `per_principal` 和 `node` 设置更低的上限。上限作用于新建暂存，已受理的阶段可继续结算或按原键重放。使用普通提交键的上传在丢弃、过期和撤回后保留历史回执。 [Unix API 与并发验收](../tests/test_artifact_upload_capacity.py)
 
-格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键，其中 `ttl_seconds` 取 5 至 3600 秒。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内把返回的 `key` 和原始字段提交给 `Artifact.Stage`，或传给既有 `psiosctl artifact-upload --key KEY` 并使用相同的声明参数。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
+格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键，其中 `ttl_seconds` 取 5 至 3600 秒。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内，把返回的 `key` 和原始字段提交给 `Artifact.Stage`。使用 CLI 时，`artifact-upload` 会从源文件重新计算字节数和摘要。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
+
+例如，用已获本机 Node 的 `artifact.upload` 授权的主体发布一个小文本文件。将 `SOCKET` 设为 Core 的 Unix socket 路径，`UPLOAD_TOKEN_FILE` 设为该主体的私有令牌文件路径。示例使用 Bash 和 `jq`。请确保常规文件 `./note.txt` 在准备与发布之间保持不变。
+
+```bash
+(
+  set -euo pipefail
+  upload_ctl() { psiosctl --socket "$SOCKET" --token-file "$UPLOAD_TOKEN_FILE" "$@"; }
+  source_file=./note.txt
+  media=text/plain
+  ttl=300
+  size=$(wc -c < "$source_file")
+  hash=$(sha256sum < "$source_file")
+  key=$(jq -n --argjson size "$size" --arg digest "sha256:${hash%% *}" \
+          --arg media "$media" --argjson ttl "$ttl" \
+          '{size_bytes: $size, digest: $digest, declared_media_type: $media, ttl_seconds: $ttl}' |
+        upload_ctl artifact-prepare-upload | jq -er '.key')
+  upload_ctl artifact-upload "$source_file" --key "$key" --declared-media-type "$media" --ttl-seconds "$ttl"
+)
+```
+
+发布成功的 JSON 回执包含 `stage_id`、制品 `reference` 和 `size_bytes`。若准备时传了 `delegation_ref`，上传时还需用 `--delegation-ref` 指向保存同一资源引用的 JSON 文件。
 
 格式 143 在发布时保留准备窗口。制品经明确授权撤回或放弃后，Core 等准备窗口结束，再原子释放原暂存回执名额。已发布且仍保留的内容继续可读。制品的不可变元数据、撤回或损坏放弃回执与审计记录仍可按原权限核对。相同的撤回或放弃请求继续返回原回执。缺少原准备窗口的早期发布回执和普通提交键仍按原方式保存。[撤回、回收与故障验收](../tests/test_artifact_stage_windows.py)
 

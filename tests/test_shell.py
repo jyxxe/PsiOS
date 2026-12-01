@@ -449,7 +449,7 @@ class ShellTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_files_navigation_rechecks_its_grant_after_restoring(self):
-        _, grant, binding = self.file_volume()
+        root, grant, binding = self.file_volume()
         shell = self.shell(files=binding)
         parent, child = socket.socketpair()
         with parent, child:
@@ -463,6 +463,9 @@ class ShellTests(unittest.TestCase):
                 try:
                     browser.stdin.write(json.dumps(args).encode())
                     browser.stdin.close()
+                    self.assertEqual(parent.recv(1), b"M")
+                    (root / "added.txt").write_text("added between pages")
+                    parent.sendall(b"K")
                     self.assertEqual(parent.recv(1), b"R")
                     self.node.call("Grant.Revoke", target(grant["grant_ref"]))
                     parent.sendall(b"K")

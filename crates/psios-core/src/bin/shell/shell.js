@@ -1591,6 +1591,8 @@ bindDialogTextInput(launcher, launcherQuery, () => {
 
 byId("open-workspaces").addEventListener("click", () => {
   if (!bearer || workspaceDialog.open) return;
+  // A pending file read belongs to the dialog opening that started it.
+  layoutRead += 1;
   message(workspaceMessage, "");
   renderWorkspaces();
   workspaceDialog.showModal();

@@ -866,6 +866,34 @@ async function verifyLayoutTransfer() {
 
   await pair(input.reader.origin, input.reader.code);
   await keyboardActivate("#open-workspaces");
+  for (const lateText of [JSON.stringify(layout), null]) {
+    // Hold only the selected file's read. Later imports use the browser's native File.text.
+    await evaluate(`document.getElementById("layout-file").addEventListener("change", ({ target }) => {
+      const file = target.files[0];
+      file.text = () => new Promise((resolve, reject) => {
+        target.finishTestRead = text => {
+          delete target.finishTestRead;
+          delete file.text;
+          if (text === null) reject(new Error("late layout read failed"));
+          else resolve(text);
+        };
+      });
+    }, { capture: true, once: true })`);
+    await importFile(filename);
+    await waitFor("pending layout file read", 'typeof document.getElementById("layout-file").finishTestRead === "function"');
+    if (lateText === null) await escape();
+    else await keyboardActivate("#close-workspaces");
+    await keyboardActivate("#open-workspaces");
+    const settled = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      document.getElementById("layout-file").finishTestRead(${JSON.stringify(lateText)});
+      await Promise.resolve();
+      return [document.getElementById("workspaces").open,
+        Array.from(document.querySelectorAll("#workspace-list [data-workspace-id]"), button => button.textContent),
+        document.getElementById("workspace-message").textContent];
+    })()` });
+    assert.ok(!settled.exceptionDetails);
+    assert.deepEqual(settled.result.value, [true, ["桌面"], ""]);
+  }
   const tampered = join(input.downloads, "duplicate-window.json");
   writeFileSync(tampered, JSON.stringify({ ...layout, windows: [...layout.windows, layout.windows[0]] }));
   await importFile(tampered);

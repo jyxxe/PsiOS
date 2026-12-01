@@ -20,7 +20,7 @@ import sys
 import zipfile
 from urllib.parse import urlsplit, unquote
 
-from validate_package import requirements, strict_load
+from validate_package import load_legacy_registry, requirements, strict_load
 
 ROOT=Path(__file__).resolve().parents[1]
 DATE='2026-11-22'
@@ -132,7 +132,7 @@ def create_readme(stats):
     work_count=len(strict_load(ROOT/'registries/work-items.json')['work_items'])
     cat=strict_load(ROOT/'schemas/catalog.json')['contracts']
     ex=strict_load(ROOT/'examples/manifest.json')['examples']
-    legacy=strict_load(ROOT/'registries/legacy-requirements.json')['summary']
+    legacy=load_legacy_registry(ROOT)['summary']
     docs=sorted((ROOT/'docs').glob('*.md'))
     titles={p:p.read_text(encoding='utf-8').splitlines()[0].lstrip('# ') for p in docs}
     lines=['# PsiOS v1｜完整规范与工程交付基线\n',

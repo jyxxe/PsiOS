@@ -17,12 +17,15 @@
 
 ```bash
 python tools/build_contracts.py
+python migration/rebuild_legacy_registry.py
 python tools/build_package.py
 python tools/validate_package.py --report validation-report.json
 python tools/build_package.py --seal
 python tools/validate_package.py
 python tools/build_package.py --zip ../PsiOS-v1.0.0-docs-2026-11-22.zip
 ```
+
+`rebuild_legacy_registry.py` 生成的 `registries/legacy-requirements.json` 是构建产物，不入 git；新检出必须先运行这一步，否则 `build_package.py` 与 `validate_package.py` 会拒绝继续。
 
 修改Schema生成器后应检查是否有退役样例，不能留未列入manifest的旧反例。不要手改生成的合订本、HTML或需求索引形成第二权威。原始archive保持字节不变。
 

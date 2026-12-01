@@ -58,6 +58,22 @@ def strict_load(path):
     unicode_check(value)
     return value
 
+def load_legacy_registry(root):
+    """Read the generated legacy registry, naming the generator when it is absent.
+
+    legacy-requirements.json is produced by migration/rebuild_legacy_registry.py
+    and is not tracked in git, so a fresh checkout fails here without it.
+    """
+    path=root/'registries'/'legacy-requirements.json'
+    try:
+        return strict_load(path)
+    except FileNotFoundError:
+        sys.stderr.write(f"missing generated legacy registry {path}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
+        raise SystemExit(2)
+    except OSError as error:
+        sys.stderr.write(f"cannot read legacy registry {path}: {error.strerror}\n")
+        raise SystemExit(2)
+
 
 def historical_sources(paths, delivery=None):
     """Read the source edition that the immutable excerpt registry indexes."""
@@ -393,7 +409,7 @@ def main():
             if not(ROOT/target).exists():fail(f['id'],'Missing target '+target)
             if f['implementation_status']!='NotVerified':fail(f['id'],'Unverified code represented as verified')
         checks['document_findings']=len(findings)
-        legacy=strict_load(ROOT/'registries/legacy-requirements.json')
+        legacy=load_legacy_registry(ROOT)
         paths = {definition['source_file'] for category in ['requirements', 'tests'] for row in legacy[category]
                  for definition in row['source_definitions']}
         try:

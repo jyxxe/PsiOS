@@ -536,6 +536,11 @@ async function verifyFiles() {
   await keyboardActivate("#files-next");
   await waitFor("directory second page", entries("item-35.txt"));
   assert.ok(await evaluate('document.getElementById("files-next").disabled && document.activeElement.id === "files-path"'));
+await keyboardActivate('#window-files [data-action="minimize"]');
+  await keyboardActivate("#nav-files");
+  await waitFor("restored directory second page", entries("item-35.txt"));
+  assert.ok(await evaluate('document.getElementById("files-next").disabled && ' +
+    '!document.getElementById("files-previous").disabled'));
   await keyboardActivate('#window-files [data-action="refresh"]');
   await waitFor("refreshed directory keeps its page", entries("item-35.txt"));
   assert.ok(await evaluate('document.getElementById("files-path").textContent === "/" && ' +

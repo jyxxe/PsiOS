@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
 """Rebuild source-backed legacy ID registers. Reads archived text, never executes it.
 
-Run from any directory: python migration/rebuild_legacy_registry.py
+Run from any directory. The default invocation is a read-only dry run:
+
+    python migration/rebuild_legacy_registry.py
+    python migration/rebuild_legacy_registry.py --check
+    python migration/rebuild_legacy_registry.py --write
+    python migration/rebuild_legacy_registry.py --write --json /tmp/legacy-requirements.json
+
+registries/legacy-requirements.json is a sealed release artifact restored from
+the v1 delivery, so the tool never rewrites it in place: pass an explicit
+--json target instead. That keeps docs/releases/restore_v1.py --verify-current
+from rejecting a regenerated copy.
 The explicit migration map is reviewed documentation, not an inferred code test.
 """
 from __future__ import annotations
@@ -11,6 +21,7 @@ import collections
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -304,14 +315,7 @@ def markdown_register(items, title, intro):
     return "\n".join(out)+"\n"
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Rebuild the legacy requirement and test registers from the archived sources.",
-        epilog="Writes registries/legacy-requirements.json, migration/legacy-requirements.md "
-               "and migration/legacy-tests.md.",
-    )
-    parser.parse_args()
-    index_documents()
+def build():
     records=extract();maps();testmaps()
     requirements=[];tests=[];risks=[];decisions=[];work_items=[]
     for legacy_id in sorted(records,key=sort_id):
@@ -332,12 +336,36 @@ def main():
     rc=sum(r["migration"]["status"]=="Mapped" for r in requirements);tc=sum(r["migration"]["status"]=="Mapped" for r in tests)
     summary={"unique_requirement_ids":len(requirements),"unique_test_ids":len(tests),"unique_risk_ids":len(risks),"unique_adr_ids":len(decisions),"unique_work_item_spellings":len(work_items),"requirement_definition_count":sum(len(r["source_definitions"]) for r in requirements),"test_definition_count":sum(len(r["source_definitions"]) for r in tests),"requirements_mapped":rc,"tests_mapped":tc,"requirement_mapping_percent":round(rc/len(requirements)*100,2),"test_mapping_percent":round(tc/len(tests)*100,2),"unmapped_requirement_ids":[r["legacy_id"] for r in requirements if r["migration"]["status"]!="Mapped"],"unmapped_test_ids":[r["legacy_id"] for r in tests if r["migration"]["status"]!="Mapped"],"reference_only_requirement_ids":[r["legacy_id"] for r in requirements if r["definition_status"]!="Defined"],"reference_only_test_ids":[r["legacy_id"] for r in tests if r["definition_status"]!="Defined"],"requirement_families":dict(collections.Counter(r["family"] for r in requirements)),"test_families":dict(collections.Counter(r["family"] for r in tests))}
     registry={"schema_version":"1.0.0","document_version":"1.0.0","generated_from":"sources/source-inventory.json","scope":"Source-backed numbered requirements and tests in all archived Project md/txt and retrieved Space exports. Unnumbered narrative is addressed in migration/v0-to-v1.md, not counted as numbered requirements.","counting_rule":"Normalized unique legacy ID across versioned definitions. Work-item identity remains source-qualified; requirements/tests retain every observed definition and reference.","mapping_limit":"Mapped means a reviewed documentation destination exists, not that implementation, full semantic equivalence, test execution or ADR approval is proven.","summary":summary,"requirements":requirements,"tests":tests,"risk_references":risks,"decision_references":decisions,"work_item_references":work_items}
-    (ROOT/"registries/legacy-requirements.json").write_text(json.dumps(registry,ensure_ascii=False,indent=2)+"\n")
-    (ROOT/"migration/legacy-requirements.md").write_text(markdown_register(requirements,"旧规范逐项迁移表",f"旧规范共 **{len(requirements)}** 个唯一编号；已有明确 v1 文档去向 **{rc}** 项，定位覆盖率 **{summary['requirement_mapping_percent']}%**。该分母包括 BASE 的20项固定约束；旧附录单列的专业规范为225项。"))
-    (ROOT/"migration/legacy-tests.md").write_text(markdown_register(tests,"旧验收逐项保留与迁移",f"旧验收共 **{len(tests)}** 个唯一编号，全部保留原场景、原通过条件及来源；已有明确 v1 文档去向 **{tc}** 项，定位覆盖率 **{summary['test_mapping_percent']}%**。不得将场景合并数解释成删减测试或提高测试通过率。"))
+    requirement_md=markdown_register(requirements,"旧规范逐项迁移表",f"旧规范共 **{len(requirements)}** 个唯一编号；已有明确 v1 文档去向 **{rc}** 项，定位覆盖率 **{summary['requirement_mapping_percent']}%**。该分母包括 BASE 的20项固定约束；旧附录单列的专业规范为225项。")
+    test_md=markdown_register(tests,"旧验收逐项保留与迁移",f"旧验收共 **{len(tests)}** 个唯一编号，全部保留原场景、原通过条件及来源；已有明确 v1 文档去向 **{tc}** 项，定位覆盖率 **{summary['test_mapping_percent']}%**。不得将场景合并数解释成删减测试或提高测试通过率。")
+    return summary,registry,requirement_md,test_md
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--write",action="store_true",help="write the two Markdown migration tables into the package")
+    mode.add_argument("--check",action="store_true",help="compare the committed Markdown tables with generated output and exit 1 on drift")
+    parser.add_argument("--json",metavar="PATH",help="write the machine register to PATH; the packaged registries/legacy-requirements.json is never rewritten in place")
+    args=parser.parse_args()
+    index_documents()
+    summary,registry,requirement_md,test_md=build()
     print(json.dumps(summary,ensure_ascii=False,indent=2))
     if summary["unmapped_requirement_ids"] or summary["unmapped_test_ids"]:
         raise SystemExit("Unmapped legacy IDs require review")
+    tables=(("migration/legacy-requirements.md",requirement_md),("migration/legacy-tests.md",test_md))
+    if args.check:
+        drifted=[name for name,text in tables if not (ROOT/name).is_file() or (ROOT/name).read_text(encoding="utf-8")!=text]
+        if drifted:
+            raise SystemExit("Committed migration tables differ from the archived sources: "+", ".join(drifted))
+        print("Committed migration tables match the generated output")
+    elif args.write:
+        for name,text in tables:
+            (ROOT/name).write_text(text,encoding="utf-8")
+    if args.json:
+        Path(args.json).write_text(json.dumps(registry,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    if not (args.write or args.check or args.json):
+        print("Dry run: no files written. Use --write for the Markdown tables, --check for drift, and --json PATH for the machine register.",file=sys.stderr)
 
 
 if __name__=="__main__":

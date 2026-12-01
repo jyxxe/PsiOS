@@ -1,0 +1,90 @@
+"""Check that rebuilding legacy tables never overwrites the sealed machine register."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+DOCS = Path(__file__).resolve().parents[1] / "docs/v1"
+TOOL = "migration/rebuild_legacy_registry.py"
+REQUIREMENTS = "migration/legacy-requirements.md"
+TESTS = "migration/legacy-tests.md"
+REGISTER = "registries/legacy-requirements.json"
+
+
+class LegacyRegistryRebuildTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.package = Path(temp.name) / "PsiOS-v1"
+        (self.package / "migration").mkdir(parents=True)
+        (self.package / "registries").mkdir()
+        shutil.copytree(DOCS / "sources", self.package / "sources")
+        shutil.copytree(DOCS / "docs", self.package / "docs")
+        for chapter in DOCS.glob("*.md"):
+            shutil.copyfile(chapter, self.package / chapter.name)
+        shutil.copyfile(DOCS / TOOL, self.package / TOOL)
+
+    def run_tool(self, *arguments):
+        return subprocess.run([sys.executable, "-B", self.package / TOOL, *arguments],
+                              cwd=self.package, capture_output=True, text=True, timeout=120)
+
+    def snapshot(self, *names):
+        return {name: (self.package / name).read_bytes() for name in names}
+
+    def test_default_run_is_a_read_only_dry_run(self):
+        before = sorted(path.relative_to(self.package) for path in self.package.rglob("*"))
+        result = self.run_tool()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dry run", result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["requirements_mapped"], summary["unique_requirement_ids"])
+        after = sorted(path.relative_to(self.package) for path in self.package.rglob("*"))
+        self.assertEqual(before, after)
+        self.assertFalse((self.package / REQUIREMENTS).exists())
+        self.assertFalse((self.package / REGISTER).exists())
+
+    def test_write_updates_only_the_tables_and_keeps_the_sealed_register(self):
+        sealed = b"sealed release register\n"
+        (self.package / REGISTER).write_bytes(sealed)
+        result = self.run_tool("--write")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.package / REQUIREMENTS).read_text(encoding="utf-8").startswith("# 旧规范逐项迁移表"))
+        self.assertTrue((self.package / TESTS).read_text(encoding="utf-8").startswith("# 旧验收逐项保留与迁移"))
+        self.assertEqual((self.package / REGISTER).read_bytes(), sealed)
+
+    def test_json_output_is_explicit_and_deterministic(self):
+        sealed = b"sealed release register\n"
+        (self.package / REGISTER).write_bytes(sealed)
+        first = self.run_tool("--write", "--json", "first.json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        first_files = self.snapshot(REQUIREMENTS, TESTS, "first.json")
+        second = self.run_tool("--write", "--json", "second.json")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        second_files = self.snapshot(REQUIREMENTS, TESTS, "second.json")
+        self.assertEqual(first_files[REQUIREMENTS], second_files[REQUIREMENTS])
+        self.assertEqual(first_files[TESTS], second_files[TESTS])
+        self.assertEqual(first_files["first.json"], second_files["second.json"])
+        register = json.loads(first_files["first.json"])
+        self.assertEqual(register["schema_version"], "1.0.0")
+        self.assertEqual(register["summary"]["unique_requirement_ids"],
+                         json.loads(second.stdout)["unique_requirement_ids"])
+        self.assertEqual((self.package / REGISTER).read_bytes(), sealed)
+
+    def test_check_reports_one_byte_drift(self):
+        self.assertEqual(self.run_tool("--write").returncode, 0)
+        clean = self.run_tool("--check")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertIn("match", clean.stdout)
+        table = self.package / REQUIREMENTS
+        table.write_bytes(table.read_bytes() + b"\n")
+        drifted = self.run_tool("--check")
+        self.assertNotEqual(drifted.returncode, 0)
+        self.assertIn(REQUIREMENTS, drifted.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

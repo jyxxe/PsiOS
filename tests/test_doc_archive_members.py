@@ -30,6 +30,16 @@ class DocumentArchiveMembers(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", self.builder, *arguments],
                               capture_output=True, text=True, timeout=15)
 
+    def test_seal_and_zip_cannot_be_requested_together(self):
+        self.manifest.write_bytes(b"existing seal")
+        self.archive.write_bytes(b"previous delivery")
+        result = self.run_tool("--seal", "--zip", self.archive)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--seal", result.stderr)
+        self.assertIn("--zip", result.stderr)
+        self.assertEqual(self.manifest.read_bytes(), b"existing seal")
+        self.assertEqual(self.archive.read_bytes(), b"previous delivery")
+
     def test_zip_requires_a_seal_and_preserves_existing_output(self):
         self.archive.write_bytes(b"previous delivery")
         result = self.run_tool("--zip", self.archive)

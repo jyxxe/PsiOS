@@ -133,3 +133,33 @@ class DocumentArchiveMembers(unittest.TestCase):
         with zipfile.ZipFile(self.archive) as archive:
             self.assertEqual(
                 archive.read("PsiOS-v1/validation-report.json"), self.report.read_bytes())
+
+    def fail_validation(self):
+        # Any invocation of the package validator fails loudly, so these cases
+        # only pass when the output path is rejected before validation runs.
+        (self.package / "tools/validate_package.py").write_text(
+            "def load_legacy_registry(root): return {}\n"
+            "requirements = strict_load = None\n"
+            "if __name__ == '__main__':\n"
+            "    raise SystemExit('package validation must not run')\n")
+
+    def test_existing_directory_target_is_reported_before_validation(self):
+        self.fail_validation()
+        self.archive.mkdir()
+        result = self.run_tool("--zip", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.archive.resolve()), result.stderr)
+        self.assertIn("existing directory", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("package validation must not run", result.stderr)
+
+    def test_file_in_place_of_parent_is_reported_before_validation(self):
+        self.fail_validation()
+        blocked = self.archive.parent / "blocked"
+        blocked.write_text("not a directory")
+        result = self.run_tool("--zip", blocked / "delivery.zip")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(blocked.resolve()), result.stderr)
+        self.assertIn("parent is not a directory", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("package validation must not run", result.stderr)

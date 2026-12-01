@@ -315,6 +315,13 @@ def markdown_register(items, title, intro):
     return "\n".join(out)+"\n"
 
 
+REGISTER_LISTS=("requirements","tests","risk_references","decision_references","work_item_references")
+
+
+def register_quotes(registry):
+    return {record["legacy_id"]:record["canonical_source"]["original_text"] for name in REGISTER_LISTS for record in registry.get(name,[])}
+
+
 def build():
     records=extract();maps();testmaps()
     requirements=[];tests=[];risks=[];decisions=[];work_items=[]
@@ -345,7 +352,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--write",action="store_true",help="write the two Markdown migration tables into the package")
-    mode.add_argument("--check",action="store_true",help="compare the committed Markdown tables with generated output and exit 1 on drift")
+    mode.add_argument("--check",action="store_true",help="compare the committed Markdown tables and machine register with generated output and exit 1 on drift")
     parser.add_argument("--json",metavar="PATH",help="write the machine register to PATH; the packaged registries/legacy-requirements.json is never rewritten in place")
     args=parser.parse_args()
     index_documents()
@@ -355,10 +362,26 @@ def main():
         raise SystemExit("Unmapped legacy IDs require review")
     tables=(("migration/legacy-requirements.md",requirement_md),("migration/legacy-tests.md",test_md))
     if args.check:
-        drifted=[name for name,text in tables if not (ROOT/name).is_file() or (ROOT/name).read_text(encoding="utf-8")!=text]
-        if drifted:
-            raise SystemExit("Committed migration tables differ from the archived sources: "+", ".join(drifted))
-        print("Committed migration tables match the generated output")
+        problems=[]
+        for name,text in tables:
+            path=ROOT/name
+            if not path.is_file():
+                problems.append(name+" is missing")
+            elif path.read_text(encoding="utf-8")!=text:
+                problems.append(name+" differs")
+        register=ROOT/"registries/legacy-requirements.json"
+        if register.is_file():
+            try:
+                committed=register_quotes(json.loads(register.read_text(encoding="utf-8")))
+            except (KeyError,TypeError,ValueError) as error:
+                raise SystemExit(f"Cannot read {register}: {error}") from error
+            generated=register_quotes(registry)
+            ids=sorted(legacy_id for legacy_id in committed.keys()|generated.keys() if committed.get(legacy_id)!=generated.get(legacy_id))
+            if ids:
+                problems.append(f"registries/legacy-requirements.json quotes differ for {len(ids)} legacy IDs: {', '.join(ids)}")
+        if problems:
+            raise SystemExit("Committed migration artifacts differ from the archived sources: "+"; ".join(problems))
+        print("Committed migration tables and machine register match the generated output")
     elif args.write:
         for name,text in tables:
             (ROOT/name).write_text(text,encoding="utf-8")

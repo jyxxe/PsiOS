@@ -92,6 +92,19 @@ class LegacyRegistryRebuildTests(unittest.TestCase):
         self.assertNotEqual(drifted.returncode, 0)
         self.assertIn(REQUIREMENTS, drifted.stderr)
 
+    def test_check_detects_machine_register_quote_drift(self):
+        self.assertEqual(self.run_tool("--write", "--json", "imported.json").returncode, 0)
+        shutil.copyfile(self.package / "imported.json", self.package / REGISTER)
+        clean = self.run_tool("--check")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        register = json.loads((self.package / REGISTER).read_text(encoding="utf-8"))
+        changed = register["requirements"][0]
+        changed["canonical_source"]["original_text"] += "（工作树手改）"
+        (self.package / REGISTER).write_text(json.dumps(register, ensure_ascii=False), encoding="utf-8")
+        drifted = self.run_tool("--check")
+        self.assertNotEqual(drifted.returncode, 0)
+        self.assertIn(changed["legacy_id"], drifted.stderr)
+
     def test_check_accepts_the_sealed_release_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

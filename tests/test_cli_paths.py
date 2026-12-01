@@ -837,3 +837,50 @@ class CliPaths(unittest.TestCase):
                 self.assertIn(mention, result.stderr)
                 self.assertIn(b"--help", result.stderr)
                 self.assertNotIn(b"panicked", result.stderr)
+
+    def test_time_range_arguments_reject_values_outside_the_daemon_contract(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "payload"
+            source.write_bytes(b"payload")
+            cases = (
+                ("watch", ["watch", "cursor", "--wait-ms", "0"], b"--wait-ms"),
+                ("watch", ["watch", "cursor", "--wait-ms", "10001"], b"--wait-ms"),
+                ("inbox", ["inbox", "mailbox", "--wait-ms", "0"], b"--wait-ms"),
+                ("artifact-upload", ["artifact-upload", str(source), "--key", "k",
+                                     "--ttl-seconds", "4"], b"--ttl-seconds"),
+                ("artifact-upload", ["artifact-upload", str(source), "--key", "k",
+                                     "--ttl-seconds", "3601"], b"--ttl-seconds"),
+            )
+            for name, arguments, mention in cases:
+                with self.subTest(name=name, arguments=arguments):
+                    result = subprocess.run([binaries / "psiosctl", *arguments],
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 2, result)
+                    self.assertEqual(result.stdout, b"", result)
+                    self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                    self.assertIn(mention, result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+
+    def test_time_range_arguments_accept_their_documented_bounds(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "payload"
+            source.write_bytes(b"payload")
+            cases = (
+                ["watch", "cursor", "--wait-ms", "1"],
+                ["watch", "cursor", "--wait-ms", "10000"],
+                ["inbox", "mailbox", "--wait-ms", "1"],
+                ["inbox", "mailbox", "--wait-ms", "10000"],
+                ["artifact-upload", str(source), "--key", "k", "--ttl-seconds", "5"],
+                ["artifact-upload", str(source), "--key", "k", "--ttl-seconds", "3600"],
+            )
+            for arguments in cases:
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run([binaries / "psiosctl", *arguments],
+                                            capture_output=True, timeout=10)
+                    # The default socket and credential are absent here, so the accepted
+                    # values get past parsing and fail later at the connection step.
+                    self.assertNotEqual(result.returncode, 2, result)
+                    self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+

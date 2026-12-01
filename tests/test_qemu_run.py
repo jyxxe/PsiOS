@@ -169,14 +169,29 @@ class QemuRunTests(unittest.TestCase):
 
     def test_ovmf_code_read_failures_report_path_before_qemu(self):
         self.code.unlink()
-        for error_number in (errno.ENOENT, errno.EISDIR):
-            with self.subTest(error_number=error_number):
-                if error_number == errno.EISDIR:
-                    self.code.mkdir()
-                self.assert_rejected(
-                    self.launch("OVMF"),
-                    f"cannot read prepared OVMF code {self.code}: {os.strerror(error_number)}",
-                )
+        self.assert_rejected(
+            self.launch("OVMF"),
+            f"cannot read prepared OVMF code {self.code}: {os.strerror(errno.ENOENT)}",
+        )
+
+    def test_nonregular_ovmf_code_is_rejected_without_blocking(self):
+        self.code.unlink()
+        os.mkfifo(self.code)
+        self.assert_rejected(self.launch("OVMF"), f"OVMF code must be a regular file: {self.code}")
+        self.code.unlink()
+        self.code.mkdir()
+        self.assert_rejected(self.launch("OVMF"), f"OVMF code must be a regular file: {self.code}")
+        self.code.rmdir()
+        self.code.symlink_to("/dev/zero")
+        self.assert_rejected(self.launch("OVMF"), f"OVMF code must be a regular file: {self.code}")
+
+    def test_symlink_to_regular_ovmf_code_remains_supported(self):
+        original = self.instance / "actual-code.fd"
+        self.code.rename(original)
+        self.code.symlink_to(original.name)
+        result = self.launch("OVMF")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.launched.exists())
 
     def test_modified_ovmf_code_is_still_rejected(self):
         self.code.write_bytes(b"modified OVMF code")

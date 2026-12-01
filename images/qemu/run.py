@@ -59,8 +59,15 @@ def main():
             parser.error(f"{manifest_path}: expected a lowercase SHA-256 for ovmf.code_sha256")
         code_path = manifest_path.with_name("uefi-code.fd")
         try:
-            with Path(code_path.name).open("rb") as code:
-                observed_code = hashlib.file_digest(code, "sha256").hexdigest()
+            # Preserve symlink support but avoid blocking on a FIFO or hashing a device.
+            fd = os.open(code_path.name, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    parser.error(f"OVMF code must be a regular file: {code_path}")
+                with os.fdopen(fd, "rb", closefd=False) as code:
+                    observed_code = hashlib.file_digest(code, "sha256").hexdigest()
+            finally:
+                os.close(fd)
         except OSError as error:
             parser.error(f"cannot read prepared OVMF code {code_path}: {error.strerror}")
         if observed_code != expected_code:

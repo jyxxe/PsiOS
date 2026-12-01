@@ -4,7 +4,7 @@ use psios_api::{
     NodeCredential, NodeJoinChallengeInput, OciImageCaptureRequest, OciPublisherSignature,
     ResourceRef, SessionModel, SignedClusterJoinOffer, SignedNodeClusterProfile,
     SignedNodeJoinProof, StatusProvider, TaskOutputRequirement, WorkAdmissionMode,
-    WorkItemPriority, parse,
+    WorkItemPriority, parse, validate_max_bytes,
 };
 use psios_core::{Config, DEFAULT_BACKUP_MAX_BYTES, MAX_BACKUP_BYTES};
 use serde_json::{Value, json};
@@ -1199,6 +1199,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             return Ok(());
         }
+        // Report an out-of-range bound before resolving credentials so a pure
+        // argument error is never masked by a missing or invalid token file.
+        Cmd::VolumeRead { max_bytes, .. } => validate_max_bytes(*max_bytes)?,
         _ => {}
     }
     // A caller that supplies a standalone socket is independent of the installed site.

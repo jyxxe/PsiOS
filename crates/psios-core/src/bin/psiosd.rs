@@ -26,8 +26,10 @@ macro_rules! emit {
 #[derive(Parser)]
 #[command(version, about = "PsiOS single-node system authority")]
 struct Opts {
+    /// Use an isolated state directory and its sibling witness.
     #[arg(long, global = true, conflicts_with = "config")]
     state: Option<PathBuf>,
+    /// Use the daemon configuration for the state and socket paths.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(subcommand)]

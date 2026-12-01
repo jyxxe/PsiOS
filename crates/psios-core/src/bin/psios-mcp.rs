@@ -39,7 +39,10 @@ enum Protocol {
 }
 
 #[derive(Parser)]
-#[command(about = "Serve explicitly delegated local PsiOS tools on MCP STDIO")]
+#[command(
+    version,
+    about = "Serve explicitly delegated local PsiOS tools on MCP STDIO"
+)]
 struct Options {
     #[arg(long, value_enum, default_value = "2025-11-25")]
     protocol: Protocol,
@@ -764,7 +767,23 @@ fn serve(mut adapter: Adapter, mut input: impl BufRead, mut output: impl Write) 
 }
 
 fn run() -> io::Result<()> {
-    let options = Options::parse();
+    let options = match Options::try_parse() {
+        Ok(options) => options,
+        // Help and version text is a result written to stdout; a failed write must not be
+        // reported as success like clap's default `exit(0)` would.
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.print().map_err(|error| {
+                io::Error::other(format!("cannot write result to stdout: {error}"))
+            })?;
+            return Ok(());
+        }
+        Err(error) => error.exit(),
+    };
     if options.tools.len() > 2 || options.tools.len() == 2 && options.tools[0] == options.tools[1] {
         return Err(io::Error::other("select one or two distinct tools"));
     }

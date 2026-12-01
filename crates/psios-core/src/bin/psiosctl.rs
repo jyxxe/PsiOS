@@ -336,8 +336,8 @@ enum Cmd {
     Artifact {
         #[arg(default_value = "-")]
         file: String,
-        /// Maximum number of Artifact bytes to read.
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max_bytes: usize,
     },
     /// Write a verified file from an exact Volume revision to stdout.
@@ -537,8 +537,8 @@ enum Cmd {
         /// JSON Artifact ResourceRef from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
-        /// Maximum number of Artifact bytes to read.
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::value_parser!(u64).range(1..))]
         max_bytes: u64,
     },
     /// Verify and record the availability of a settled Task's pinned results.

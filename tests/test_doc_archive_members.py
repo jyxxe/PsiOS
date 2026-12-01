@@ -1,6 +1,7 @@
 """Exercise the seal and ZIP commands independently of the document content checks."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -161,5 +162,15 @@ class DocumentArchiveMembers(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(blocked.resolve()), result.stderr)
         self.assertIn("parent is not a directory", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("package validation must not run", result.stderr)
+
+    def test_non_regular_target_is_reported_before_validation(self):
+        self.fail_validation()
+        os.mkfifo(self.archive)
+        result = self.run_tool("--zip", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.archive.resolve()), result.stderr)
+        self.assertIn("regular file", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("package validation must not run", result.stderr)

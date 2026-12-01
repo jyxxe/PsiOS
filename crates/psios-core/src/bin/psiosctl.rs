@@ -1779,6 +1779,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             requires,
             file,
         } => {
+            if requires.as_deref() == Some("-") && file == "-" {
+                return Err("task request and requirements cannot both read standard input".into());
+            }
             let requirements: Vec<TaskOutputRequirement> = match requires {
                 Some(path) => serde_json::from_value(input(&path)?)?,
                 None => Vec::new(),

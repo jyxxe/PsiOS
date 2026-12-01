@@ -178,7 +178,7 @@ qemu-img convert -f qcow2 -O raw ./node-a/system.qcow2 "$export_dir/node.raw"
 使用停机节点磁盘的受信 raw 副本，以及该节点构建回执中的 `state_uuid`。救援内核核对状态卷和部署标记后以只读方式挂载。该检查可以在节点尚未创建 Core 数据库时运行。
 
 ```sh
-python3 rescue/inspect.py "$STOPPED_RAW" --iso "$VERIFIED_KERNEL_ISO" \
+python3 rescue-core/rescue/inspect.py "$STOPPED_RAW" --iso "$VERIFIED_KERNEL_ISO" \
   --boot-failure-only --partition 2 --filesystem-uuid "$NATIVE_STATE_UUID"
 ```
 

@@ -9,11 +9,16 @@ if [[ -e $1 || -L $1 ]]; then
     echo "output already exists" >&2
     exit 2
 fi
-output="$(realpath -e -- "$(dirname "$1")")/$(basename -- "$1")"
+parent=$(dirname -- "$1")
+if ! output_parent=$(realpath -e -- "$parent" 2>/dev/null) || [[ ! -d $output_parent ]]; then
+    printf 'output parent directory is missing or unusable: %s\n' "$parent" >&2
+    exit 2
+fi
+output="$output_parent/$(basename -- "$1")"
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$repo" rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
 epoch=$(git -C "$repo" show -s --format=%ct "$sha")
-work=$(mktemp -d -- "$(dirname "$output")/.psios-portable.XXXXXXXX")
+work=$(mktemp -d -- "$output_parent/.psios-portable.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 build_options=()
 if [[ -n ${CARGO_HTTP_CAINFO:-} ]]; then

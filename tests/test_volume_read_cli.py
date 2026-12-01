@@ -59,6 +59,28 @@ class VolumeReadCli(unittest.TestCase):
                 self.assertIn(str(limit), message)
                 self.assertNotIn("invalid bounded volume file read", message)
 
+    def test_out_of_range_limit_precedes_credential_lookup(self):
+        absent_token = self.node.state / "absent.token"
+        for limit in (0, 384 * 1024 + 1):
+            with self.subTest(limit=limit):
+                result = subprocess.run([
+                    self.node.binaries / "psiosctl", "--socket", str(self.node.state / "absent.sock"),
+                    "--token-file", str(absent_token), "volume-read", "--volume", "v",
+                    "--revision", "r", "--delegation", "d", "--max-bytes", str(limit), "payload",
+                ], capture_output=True, timeout=60)
+                self.expect_refusal(result, "InvalidArgument")
+                message = result.stderr.decode()
+                self.assertIn("max_bytes", message)
+                self.assertIn("1..=393216", message)
+                self.assertNotIn("cannot read credential file", message)
+        # An in-range value still needs credentials, so the normal lookup is unchanged.
+        admitted = subprocess.run([
+            self.node.binaries / "psiosctl", "--socket", str(self.node.state / "absent.sock"),
+            "--token-file", str(absent_token), "volume-read", "--volume", "v",
+            "--revision", "r", "--delegation", "d", "--max-bytes", "1024", "payload",
+        ], capture_output=True, timeout=60)
+        self.assertIn("cannot read credential file", admitted.stderr.decode())
+
     def test_scope_revision_and_path_refusals(self):
         (self.data / "payload").write_bytes(b"expected")
         outside = self.node.base / "external"

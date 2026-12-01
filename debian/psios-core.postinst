@@ -5,8 +5,14 @@ if [ "$1" = configure ]; then
     adduser --system --group --no-create-home --home /nonexistent \
         --shell /usr/sbin/nologin psios
     # An existing account must also be dedicated to this authority.
-    if [ "$(id -u psios)" = 0 ] || [ "$(id -g psios)" = 0 ] || [ "$(id -gn psios)" != psios ] ||
-       ! getent passwd psios | cut -d: -f7 | grep -qxE '/(usr/)?sbin/nologin|/bin/false'; then
+    uid=$(id -u psios 2>/dev/null) || uid=
+    gid=$(id -g psios 2>/dev/null) || gid=
+    group=$(id -gn psios 2>/dev/null) || group=
+    shell=$(getent passwd psios 2>/dev/null | cut -d: -f7) || shell=
+    # Debian allocates human UIDs from 1000, so a system account stays below it.
+    if [ -z "$uid" ] || [ "$uid" -eq 0 ] || [ "$uid" -ge 1000 ] ||
+       [ "$gid" = 0 ] || [ "$group" != psios ] ||
+       ! printf '%s\n' "$shell" | grep -qxE '/(usr/)?sbin/nologin|/bin/false'; then
         echo "psios requires a dedicated non-root system account with a private primary group and login disabled" >&2
         exit 1
     fi

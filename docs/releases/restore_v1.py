@@ -53,10 +53,14 @@ def rebuild(directory: Path, *, temp_dir: Path | None = None) -> Path:
     try:
         with temp_path.open("wb") as dest:
             for i, wanted in enumerate(PART_SHA256, 1):
-                with (directory / f"{ARCHIVE}.part{i:02d}").open("rb") as part:
-                    chunk = part.read(1_200_001)  # Each pinned segment is at most 1,200,000 bytes.
+                part_path = directory / f"{ARCHIVE}.part{i:02d}"
+                try:
+                    with part_path.open("rb") as part:
+                        chunk = part.read(1_200_001)  # Each pinned segment is at most 1,200,000 bytes.
+                except OSError as error:
+                    raise RuntimeError(f"cannot read volume {part_path}: {error.strerror}") from error
                 if digest(chunk) != wanted:
-                    raise RuntimeError(f"Part {i} SHA-256 mismatch")
+                    raise RuntimeError(f"SHA-256 mismatch for volume {part_path}")
                 dest.write(chunk)
                 full_hash.update(chunk)
         if full_hash.hexdigest() != SHA256:
@@ -148,8 +152,11 @@ def main() -> None:
     args = parser.parse_args()
     releases = Path(__file__).resolve().parent
     docs_root = releases.parent / "v1"
-    # Only a ZIP published with os.replace needs to be staged on the destination filesystem.
-    temp = rebuild(releases, temp_dir=releases if args.write_zip else None)
+    try:
+        # Only a ZIP published with os.replace needs to be staged on the destination filesystem.
+        temp = rebuild(releases, temp_dir=releases if args.write_zip else None)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        parser.exit(1, f"{parser.prog}: cannot rebuild documentation ZIP: {error}\n")
     try:
         print(f"Reassembled and verified {ARCHIVE} ({temp.stat().st_size} bytes)")
         restored = restore_from_zip(temp, docs_root, args.verify_all, args.verify_current)

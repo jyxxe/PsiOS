@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-BINARIES = ("psiosctl", "psiosd")
+BINARIES = ("psiosctl", "psiosd", "psios-mcp")
 FLAGS = ("--help", "--version")
 
 
@@ -49,7 +49,7 @@ class HelpOutput(unittest.TestCase):
 
     def test_every_cli_option_advertises_a_description(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
-        for binary, minimum in (("psiosctl", 500), ("psiosd", 40)):
+        for binary, minimum in (("psiosctl", 500), ("psiosd", 40), ("psios-mcp", 10)):
             command = binaries / binary
             seen, current, missing, parsed = set(), [[]], {}, 0
             while current:

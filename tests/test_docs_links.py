@@ -1,4 +1,4 @@
-"""Top-level docs keep every relative link resolvable; docs/v1 has its own checker."""
+"""Top-level docs and the repository README keep every relative link resolvable; docs/v1 has its own checker."""
 import pathlib
 import tempfile
 import re
@@ -6,6 +6,7 @@ import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs"
+README = REPO / "README.md"
 EXCLUDED = ("v1",)
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)")
 IGNORED = ("http://", "https://", "mailto:", "ftp:", "#")
@@ -38,6 +39,12 @@ def broken_links(root, excluded=EXCLUDED):
 class DocumentLinks(unittest.TestCase):
     def test_every_top_level_relative_link_resolves(self):
         problems = broken_links(DOCS)
+        self.assertEqual(problems, [], "broken relative links: " + "; ".join(problems))
+
+    def test_repository_readme_relative_links_resolve(self):
+        problems = [f"README.md -> {target}"
+                    for target in relative_targets(README.read_text(encoding="utf-8", errors="replace"))
+                    if not (README.parent / target).exists()]
         self.assertEqual(problems, [], "broken relative links: " + "; ".join(problems))
 
     def test_relative_targets_ignores_anchors_and_absolute_urls(self):

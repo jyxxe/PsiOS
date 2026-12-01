@@ -1,8 +1,10 @@
 """Check both the immutable original documentation and an amended live specification."""
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,26 @@ spec.loader.exec_module(release)
 
 
 class DocumentationReleaseTests(unittest.TestCase):
+    def test_cli_reports_missing_or_corrupt_volume_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "restore_v1.py"
+            shutil.copyfile(RELEASES / script.name, script)
+            part = root / f"{release.ARCHIVE}.part01"
+            for corrupt, reason in ((False, "cannot read volume"), (True, "SHA-256 mismatch")):
+                with self.subTest(corrupt=corrupt):
+                    if corrupt:
+                        part.write_bytes(b"corrupt volume")
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(script), "--verify-current"],
+                        capture_output=True, text=True, timeout=10, env={**os.environ, "TMPDIR": tmp},
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(str(part), result.stderr)
+                    self.assertIn(reason, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse(list(root.glob("psios-v1-*.zip")))
+
     def test_original_archive_amended_tree_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

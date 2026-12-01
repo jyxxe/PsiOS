@@ -4,15 +4,28 @@
 
 ## 生成新盘
 
-使用 Linux、Python 3.11+、GNU cpio、isoinfo、GNU GRUB 的 x86_64-efi 模块、mtools、mkfs.fat、sfdisk 及 e2fsprogs。构建可以普通用户运行，目标必须是新文件。先对完整 Core 归档核验主线构建证明，再将已核验归档的摘要传给构建器。内核 ISO 的位置与摘要见输入清单，可在联网机器取得后传入离线环境。[归档核验](core-local.md#portable-amd64-core) · [内核输入](../images/rescue/base.json)
+先对完整 Core 归档核验主线构建证明，保存已核验归档的 SHA-256。在私有目录解包并进入解包目录，其中 `native/` 包含安装器及启动脚本，`rescue/` 包含内核输入清单。[归档核验](core-local.md#portable-amd64-core) · [随包说明](../images/native/README.txt)
 
-在私有目录解包已核验的完整归档，进入解包目录并执行下列命令。安装器及启动脚本在归档的 `native/` 目录，内核输入清单在同级 `rescue/` 目录。[随包说明](../images/native/README.txt)
+```sh
+sha256sum --strict --check SHA256SUMS
+```
+
+生成新盘时，用 `--state-mib` 和 `--home-mib` 分别指定两个 ext4 分区的容量。默认值和最小值分别为 192 MiB 和 64 MiB。完整 raw 镜像最多 8192 MiB，含 EFI 分区和 GPT 空间。安装回执和来宾的 `/psios-deployment.json` 均记录 `geometry_mib`。
+
+在 Linux 上预览容量只需 Python 3.11+。在上述解包目录运行以下命令。
+
+```sh
+python3 -B native/create.py --preview-layout --state-mib 256 --home-mib 96
+```
+
+若使用源码仓库，在仓库根目录改用 `python3 -B images/native/create.py --preview-layout --state-mib 256 --home-mib 96`。在其他目录可使用脚本的绝对路径。预览把布局 JSON 写到标准输出，列出各分区的起点和大小。此例的总容量为 419 MiB（439353344 字节）。预览与建盘共用容量校验，容量越界时以非零退出码说明原因。升级专用选项（`--upgrade-from`、`--previous-receipt`、`--source-size-bytes`、`--expand-home-mib`、`--trial-boot`、`--max-copy-mib`）在预览模式下会被拒绝并同样以非零退出码报告，避免把只读预览误当成升级准备。
+
+实际建盘还需 GNU cpio、isoinfo、GNU GRUB 的 x86_64-efi 模块、mtools、mkfs.fat、sfdisk 和 e2fsprogs。内核 ISO 的位置与摘要见输入清单，可在联网机器取得后传入离线环境。构建可以普通用户运行，目标必须是新文件。若要生成刚才预览的 419 MiB 布局，在下方建盘命令中也传入 `--state-mib 256 --home-mib 96`。[内核输入](../images/rescue/base.json)
 
 OpenSSL 在终端内询问新密码。在每台实例上使用自己的控制台凭据，构建输出的状态 UUID 绑定本次部署。
 
 ```sh
 umask 077
-sha256sum --strict --check SHA256SUMS
 openssl passwd -6 > operator.hash
 python3 native/create.py node.raw --kernel-iso alpine-virt.iso \
   --core-archive psios-core-linux-amd64.tar.gz --core-sha256 "$VERIFIED_CORE_SHA256" \
@@ -24,9 +37,6 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
   -drive if=virtio,format=raw,file=node.raw -boot order=c,strict=on \
   -display none -serial stdio -monitor none -nic none
 ```
-
-生成新盘时，用 `--state-mib` 和 `--home-mib` 分别指定两个 ext4 分区的容量。默认值和最小值分别为 192 MiB 和 64 MiB。完整 raw 镜像最多 8192 MiB，含 EFI 分区和 GPT 空间。安装回执和来宾的 `/psios-deployment.json` 均记录 `geometry_mib`。
-只看布局而不构建时，在仓库根目录运行 `python3 images/native/create.py --preview-layout --state-mib 256 --home-mib 96`（也可用该文件的绝对路径在任何目录运行）。该命令复用同一 `Layout` 的计算与容量校验，输出总 MiB、总字节数以及 EFI、状态、主目录三个分区的起点、大小和单位，不向当前工作目录写入文件；容量越界时以非零退出码说明原因。升级专用选项（`--upgrade-from`、`--previous-receipt`、`--source-size-bytes`、`--expand-home-mib`、`--trial-boot`、`--max-copy-mib`）在预览模式下会被拒绝并同样以非零退出码报告，避免把只读预览误当成升级准备。
 
 生产和隔离试启动均先核验 EFI 载荷，再由 PID 1 切换到独立的 `psios-system` tmpfs 根。该根限制为 256 MiB 和 16384 个 inode，启用 `nodev` 与 `nosuid`。容量包括 Core 归档的 128 MiB 解包额度、固定启动环境和附加验证载荷。引导随后重新核对载荷并按原 UUID 挂载状态和主目录。独立挂载的根允许受控运行时在自己的挂载命名空间内执行 Linux `pivot_root`。[原生引导验收](../tests/native_disk.py)
 

@@ -1,4 +1,5 @@
 """Check prepared guest launch inputs without booting QEMU or downloading images."""
+import errno
 import hashlib
 import json
 import os
@@ -165,6 +166,17 @@ class QemuRunTests(unittest.TestCase):
         self.seed.rename(original)
         self.seed.symlink_to(original.name)
         self.assert_rejected(self.launch(), "cannot read prepared NoCloud seed")
+
+    def test_ovmf_code_read_failures_report_path_before_qemu(self):
+        self.code.unlink()
+        for error_number in (errno.ENOENT, errno.EISDIR):
+            with self.subTest(error_number=error_number):
+                if error_number == errno.EISDIR:
+                    self.code.mkdir()
+                self.assert_rejected(
+                    self.launch("OVMF"),
+                    f"cannot read prepared OVMF code {self.code}: {os.strerror(error_number)}",
+                )
 
     def test_modified_ovmf_code_is_still_rejected(self):
         self.code.write_bytes(b"modified OVMF code")

@@ -57,9 +57,14 @@ def main():
         expected_code = ovmf.get("code_sha256") if isinstance(ovmf, dict) else None
         if not isinstance(expected_code, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_code):
             parser.error(f"{manifest_path}: expected a lowercase SHA-256 for ovmf.code_sha256")
-        with Path("uefi-code.fd").open("rb") as code:
-            if hashlib.file_digest(code, "sha256").hexdigest() != expected_code:
-                parser.error("OVMF code differs from the prepared instance")
+        code_path = manifest_path.with_name("uefi-code.fd")
+        try:
+            with Path(code_path.name).open("rb") as code:
+                observed_code = hashlib.file_digest(code, "sha256").hexdigest()
+        except OSError as error:
+            parser.error(f"cannot read prepared OVMF code {code_path}: {error.strerror}")
+        if observed_code != expected_code:
+            parser.error("OVMF code differs from the prepared instance")
         # The minimal kernel already needs virtio-blk for its root. Present the
         # NoCloud ISO as a read-only block disk on q35 as well.
         seed = "file=seed.iso,format=raw,if=virtio,readonly=on"

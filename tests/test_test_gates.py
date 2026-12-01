@@ -1,6 +1,7 @@
 """Check that every skipped acceptance test is either wired into CI or waived explicitly."""
 import re
 from pathlib import Path
+import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -75,17 +76,19 @@ def assigned_in_text(text):
     return names
 
 
-def wired_gates():
+def wired_gates(repo=REPO):
     """Collect variable names assigned by any GitHub workflow."""
     names = set()
-    for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+    for path in sorted((repo / ".github" / "workflows").glob("*")):
+        if path.suffix not in {".yml", ".yaml"} or not path.is_file():
+            continue
         source = path.read_text(encoding="utf-8", errors="replace")
         names.update(assigned_in_text(source))
         # Some workflow steps enter an isolated namespace through a local
         # fixture script; count assignments in those invoked scripts too.
         commands = "\n".join(line.split("#", 1)[0] for line in source.splitlines())
         for script in set(re.findall(r"\btests/[\w./-]+\.sh\b", commands)):
-            fixture = REPO / script
+            fixture = repo / script
             if fixture.is_file():
                 names.update(assigned_in_text(fixture.read_text(encoding="utf-8", errors="replace")))
     return names
@@ -95,6 +98,20 @@ class TestGateTest(unittest.TestCase):
     def setUp(self):
         self.gates = guarded_gates()
         self.wired = wired_gates()
+
+    def test_workflow_scan_accepts_both_yaml_suffixes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            workflows = repo / ".github/workflows"
+            workflows.mkdir(parents=True)
+            (repo / "tests").mkdir()
+            (repo / "tests/fixture.sh").write_text("PSIOS_TEST_SCRIPT=1 run-fixture\n", encoding="utf-8")
+            (workflows / "first.yml").write_text("run: PSIOS_TEST_SHORT=1 run-fixture\n", encoding="utf-8")
+            (workflows / "second.yaml").write_text(
+                "run: PSIOS_TEST_LONG=1 bash tests/fixture.sh\n", encoding="utf-8"
+            )
+            (workflows / "notes.txt").write_text("PSIOS_TEST_IGNORED=1\n", encoding="utf-8")
+            self.assertEqual(wired_gates(repo), {"PSIOS_TEST_SHORT", "PSIOS_TEST_LONG", "PSIOS_TEST_SCRIPT"})
 
     def test_the_scan_finds_the_gate_pattern(self):
         self.assertIn("PSIOS_TEST_SHELL_BROWSER", self.gates)

@@ -536,6 +536,11 @@ async function verifyFiles() {
   await keyboardActivate("#files-next");
   await waitFor("directory second page", entries("item-35.txt"));
   assert.ok(await evaluate('document.getElementById("files-next").disabled && document.activeElement.id === "files-path"'));
+  await keyboardActivate('#window-files [data-action="minimize"]');
+  await keyboardActivate("#nav-files");
+  await waitFor("restored directory second page", entries("item-35.txt"));
+  assert.ok(await evaluate('document.getElementById("files-next").disabled && ' +
+    '!document.getElementById("files-previous").disabled'));
   await keyboardActivate("#files-previous");
   await waitFor("directory return", 'document.querySelector("#files-rows button")?.textContent === "documents"');
   await keyboardActivate("#files-rows button");
@@ -619,13 +624,25 @@ async function verifyFileEdit() {
       'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
     assert.ok(position >= 0, name);
     await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
-    await waitFor("file preview", '!document.querySelector("#files-preview-text").hidden');
+    await waitFor("preview of " + name, 'document.activeElement.id === "files-preview-title" && ' +
+      'document.activeElement.textContent === ' + JSON.stringify(name));
   };
   await keyboardActivate("#nav-files");
   await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
-  for (const unsupported of ["a-big.txt", "a-bom.txt", "a-crlf.txt"]) {
+  for (const unsupported of ["a-big.txt", "a-crlf.txt"]) {
     await openFile(unsupported);
-    assert.ok(await evaluate('document.querySelector("#files-edit").hidden'));
+    assert.ok(await evaluate('!document.querySelector("#files-preview-text").hidden && document.querySelector("#files-edit").hidden'));
+  }
+  for (const [name, text, status, canEdit] of [
+    ["a-empty.txt", "", "文件为空。", true],
+    ["a-bom-only.txt", "", "文件仅含 UTF-8 字节顺序标记（BOM）。", false],
+    ["a-bom.txt", "BOM", "", false],
+  ]) {
+    await openFile(name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").textContent'), text, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").hidden'), text.length === 0, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-status").textContent'), status, name);
+    assert.equal(await evaluate('!document.querySelector("#files-edit").hidden'), canEdit, name);
   }
 
   await openFile(input.filename);
@@ -633,6 +650,10 @@ async function verifyFileEdit() {
   assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
   assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
   await send("Input.insertText", { text: "discard this private draft" });
+  await click('#window-files [data-action="refresh"]');
+  await waitFor("draft survives refresh", '!document.getElementById("files-edit-form").hidden && ' +
+    'document.getElementById("files-edit-text").value.endsWith("discard this private draft")');
+  await waitFor("draft focus after refresh", 'document.activeElement.id === "files-edit-text"');
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value === ""'));
@@ -1082,6 +1103,9 @@ async function test() {
     await waitFor("first work item page", 'document.querySelectorAll("#project-content li").length === 12');
     await click("#work-items-next");
     await waitFor("second work item page", 'document.querySelectorAll("#project-content li").length === 1');
+    await click('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed second work item page", 'document.querySelectorAll("#project-content li").length === 1 && ' +
+      '!document.querySelector("#work-items-previous").disabled');
     if (!await evaluate(present(item))) {
       await click("#work-items-previous");
       await waitFor("blocked item", present(item));
@@ -1090,6 +1114,12 @@ async function test() {
     assert.deepEqual(await evaluate(`[${selector}.querySelector("strong").textContent, ${selector}.querySelector("b")]`),
       ["<b>核对交付条件</b>", null]);
     assert.ok(await evaluate(`${selector}.textContent.includes("有未完成的依赖") && ${selector}.textContent.includes("优先级 高")`));
+    await keyboardActivate(item + " button");
+    await waitFor("opened work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
+    await click('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 750, deviceScaleFactor: 1, mobile: true });
     assert.ok(await evaluate('document.documentElement.scrollWidth <= 360 && !document.querySelector("#project-detail").hidden'));
     await click('#window-projects [data-action="minimize"]');

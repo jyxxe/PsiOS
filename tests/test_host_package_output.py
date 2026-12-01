@@ -23,6 +23,8 @@ case "$(basename "$0")" in
       *) echo "unexpected dpkg-parsechangelog arguments: $*" >&2; exit 1 ;;
     esac ;;
   dpkg-buildpackage)
+    probe=$(mktemp -d)
+    rmdir -- "$probe"
     : > ../psios-core_1.0.0-1_amd64.deb
     : > ../psios-core_1.0.0-1_amd64.buildinfo ;;
   rustc) printf 'rustc 1.100.0 (test)\\ncommit-hash: 0000\\n' ;;
@@ -72,8 +74,10 @@ class HostPackageOutputTest(unittest.TestCase):
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         self.log = self.work / "build.log"
 
-    def run_tool(self, *arguments, copy_action="normal"):
+    def run_tool(self, *arguments, copy_action="normal", tmpdir=None):
         environment = dict(os.environ)
+        if tmpdir is not None:
+            environment["TMPDIR"] = tmpdir
         environment["PATH"] = f"{self.stubs}:{environment['PATH']}"
         environment["PSIOS_TEST_PACKAGE_LOG"] = str(self.log)
         environment["PSIOS_PACKAGE_COPY_ACTION"] = copy_action
@@ -81,7 +85,8 @@ class HostPackageOutputTest(unittest.TestCase):
         environment["PSIOS_PACKAGE_SYSTEM_CP"] = shutil.which("cp")
         return subprocess.run(
             ["bash", str(self.checkout / "tools" / "build-host-package"), *arguments],
-            capture_output=True, text=True, timeout=120, env=environment)
+            capture_output=True, text=True, timeout=120, env=environment,
+            cwd=self.work if tmpdir is not None else None)
 
     def started_build(self):
         return self.log.exists()
@@ -131,6 +136,24 @@ class HostPackageOutputTest(unittest.TestCase):
         verified = subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=out,
                                   capture_output=True, text=True, timeout=10)
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_relative_tmpdir_survives_directory_changes_and_is_cleaned_on_retry(self):
+        scratch = self.work / "scratch space"
+        scratch.mkdir()
+        tmpdir = "./" + scratch.name
+        out = self.work / "package"
+
+        failed = self.run_tool(str(out), copy_action="fail", tmpdir=tmpdir)
+        self.assertIn("simulated checksum copy failure", failed.stderr)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse(out.exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+        result = self.run_tool(str(out), tmpdir=tmpdir)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=out,
+                       capture_output=True, check=True)
+        self.assertEqual(list(scratch.iterdir()), [])
 
     def test_publication_preserves_a_concurrently_created_destination(self):
         for action, entries in (("collide-empty", []), ("collide", ["keep"])):

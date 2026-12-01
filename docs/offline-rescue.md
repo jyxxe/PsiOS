@@ -154,7 +154,7 @@ python3 rescue-core/rescue/inspect.py node.raw --partition 1 --uid "$SERVICE_UID
   --iso alpine-virt-3.23.8-x86_64.iso --core rescue-core/psiosd --core-sha256 "$core_sha"
 ```
 
-返回码为零时，标准输出包含节点 ID、磁盘格式、迁移需求、SQLite 与外键检查、见证状态和所有者凭据轮换状态。数据库与 SQLite 日志在客户机的临时内存盘上核验。默认复制上限为 64 MiB，可用 `--max-copy-mib` 指定 1 至 256 MiB。核验失败时标准错误给出失败阶段；例如 `filesystem-recovery-required` 表示应先对独立副本处理文件系统恢复，`authority-PermissionDenied` 可用于排查 UID、目录权限或路径。
+返回码为零时，标准输出包含节点 ID、磁盘格式、迁移需求、SQLite 与外键检查、见证状态和所有者凭据轮换状态。数据库与 SQLite 日志在客户机的临时内存盘上核验。默认复制上限为 64 MiB，可用 `--max-copy-mib` 指定 1 至 256 MiB。核验失败时标准错误给出失败阶段；例如 `filesystem-recovery-required` 表示应先对独立副本处理文件系统恢复，`authority-PermissionDenied` 可用于排查 UID、目录权限或路径。标准输出不可写时（例如重定向到已满设备或读端已关闭的管道），标准错误给出单行 `cannot write result to stdout: 原因 (os error N)`，退出码为 1。
 
 有可信记录的 ext4 UUID 时，可使用 `--filesystem-uuid UUID` 固定目标。救援内核在 Virtio、NVMe 与 SATA 设备上检查指定分区号的 ext4 UUID。找不到目标或发现多个匹配时，在挂载前退出。原生开发盘的构建回执记录了第 2 分区的 `state_uuid`。[设备选择验收](../tests/rescue_storage.py)
 

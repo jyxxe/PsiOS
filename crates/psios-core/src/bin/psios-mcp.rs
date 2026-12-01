@@ -39,16 +39,24 @@ enum Protocol {
 }
 
 #[derive(Parser)]
-#[command(about = "Serve explicitly delegated local PsiOS tools on MCP STDIO")]
+#[command(
+    version,
+    about = "Serve explicitly delegated local PsiOS tools on MCP STDIO"
+)]
 struct Options {
+    /// STDIO protocol revision advertised to the MCP client during initialization.
     #[arg(long, value_enum, default_value = "2025-11-25")]
     protocol: Protocol,
+    /// Connect to the Core socket at this path.
     #[arg(long)]
     socket: PathBuf,
+    /// Run as this service UID when resolving the local owner credential.
     #[arg(long)]
     service_uid: Option<u32>,
+    /// Read the principal credential from this private token file.
     #[arg(long)]
     token_file: PathBuf,
+    /// Delegation ID that authorizes the listed tool calls.
     #[arg(long)]
     delegation: String,
     /// Include an unbound diagnostic. Defaults to system.status when no tools are selected.
@@ -764,7 +772,23 @@ fn serve(mut adapter: Adapter, mut input: impl BufRead, mut output: impl Write) 
 }
 
 fn run() -> io::Result<()> {
-    let options = Options::parse();
+    let options = match Options::try_parse() {
+        Ok(options) => options,
+        // Help and version text is a result written to stdout; a failed write must not be
+        // reported as success like clap's default `exit(0)` would.
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.print().map_err(|error| {
+                io::Error::other(format!("cannot write result to stdout: {error}"))
+            })?;
+            return Ok(());
+        }
+        Err(error) => error.exit(),
+    };
     if options.tools.len() > 2 || options.tools.len() == 2 && options.tools[0] == options.tools[1] {
         return Err(io::Error::other("select one or two distinct tools"));
     }

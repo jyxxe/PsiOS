@@ -1,7 +1,7 @@
-use psios_api::{Client, ConversationExportRequest, MAX_LOCAL_CONVERSATION_MESSAGES};
+use psios_api::{ApiError, Client, ConversationExportRequest, MAX_LOCAL_CONVERSATION_MESSAGES};
 use serde_json::{Value, json};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{BufWriter, Error, ErrorKind, Write},
     path::Path,
 };
@@ -12,6 +12,7 @@ pub(super) fn export(
     delegation_id: String,
     path: &Path,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    validate_output(path)?;
     let invalid = || Error::new(ErrorKind::InvalidData, "invalid conversation export page");
     let mut request = ConversationExportRequest {
         id,
@@ -24,14 +25,22 @@ pub(super) fn export(
     if expected > MAX_LOCAL_CONVERSATION_MESSAGES {
         return Err(invalid().into());
     }
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let directory = File::open(parent)?;
+    let parent = output_parent(path);
+    let directory = File::open(parent).map_err(|error| {
+        ApiError::new(
+            "StorageUnavailable",
+            format!("cannot open conversation export parent directory {parent:?}: {error}"),
+        )
+    })?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".psios-conversation-export-")
-        .tempfile_in(parent)?;
+        .tempfile_in(parent)
+        .map_err(|error| {
+            ApiError::new(
+                "StorageUnavailable",
+                format!("cannot create conversation export file in {parent:?}: {error}"),
+            )
+        })?;
     let mut writer = BufWriter::new(temporary.as_file_mut());
     write!(
         writer,
@@ -68,9 +77,75 @@ pub(super) fn export(
     writer.flush()?;
     drop(writer);
     temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|failure| failure.error)?;
+    temporary.persist_noclobber(path).map_err(|failure| {
+        ApiError::new(
+            "Conflict",
+            format!(
+                "conversation export output already exists: {path:?}: {}",
+                failure.error
+            ),
+        )
+    })?;
     directory.sync_all()?;
     Ok(json!({"conversation_id": request.id, "message_count": expected}))
+}
+
+fn validate_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if path.file_name().is_none() {
+        return Err(ApiError::new(
+            "InvalidArgument",
+            format!("conversation export output must name a file: {path:?}"),
+        )
+        .into());
+    }
+    let parent = output_parent(path);
+    match fs::metadata(parent) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "conversation export output {path:?} has a parent that is not a directory: {parent:?}"
+                ),
+            )
+            .into());
+        }
+        Err(error) => {
+            return Err(ApiError::new(
+                "InvalidArgument",
+                format!(
+                    "conversation export output {path:?} has an unavailable parent directory {parent:?}: {error}"
+                ),
+            )
+            .into());
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            let kind = if metadata.is_dir() {
+                "a directory"
+            } else if metadata.file_type().is_symlink() {
+                "a symbolic link"
+            } else {
+                "a file"
+            };
+            Err(ApiError::new(
+                "Conflict",
+                format!("conversation export output already exists as {kind}: {path:?}"),
+            )
+            .into())
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ApiError::new(
+            "StorageUnavailable",
+            format!("cannot inspect conversation export output {path:?}: {error}"),
+        )
+        .into()),
+    }
+}
+
+fn output_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }

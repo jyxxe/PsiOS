@@ -146,6 +146,63 @@ class RoomTests(unittest.TestCase):
         self.assertFalse(blocked.exists())
         self.assertEqual(list(n.base.glob(".psios-conversation-export-*")), [])
 
+    def test_cli_export_diagnostics_reject_unusable_output_before_contacting_core(self):
+        n = self.node
+        room = self.join(self.create(), self.bob)
+        issued = n.call("Grant.Issue", dict(principal_id=self.bob["principal_id"], actions=["chat.export"],
+                                            tool_targets=[room["id"]], units=1, ttl_seconds=180))
+        delegation = issued["delegation_ref"]["resource_id"]
+        token_file = n.base / "export-diagnostic-token"
+        with os.fdopen(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as token:
+            token.write(self.b)
+
+        def export(output, grant=delegation):
+            return subprocess.run([n.binaries / "psiosctl", "--socket", n.socket, "--token-file", token_file,
+                                   "conversation-export", room["id"], "--delegation", grant,
+                                   "--output", output], capture_output=True)
+
+        def diagnostic(result):
+            self.assertEqual(result.returncode, 1, result.stderr)
+            lines = result.stderr.decode().strip().splitlines()
+            self.assertEqual(len(lines), 1, result.stderr)
+            return lines[0]
+
+        existing = n.base / "existing.json"
+        existing.write_bytes(b"keep")
+        message = diagnostic(export(existing))
+        self.assertIn(str(existing), message)
+        self.assertIn("already exists", message)
+        self.assertEqual(existing.read_bytes(), b"keep")
+
+        directory = n.base / "existing-directory"
+        directory.mkdir()
+        message = diagnostic(export(directory))
+        self.assertIn(str(directory), message)
+        self.assertIn("directory", message)
+
+        missing = n.base / "missing-parent" / "conversation.json"
+        message = diagnostic(export(missing))
+        self.assertIn(str(missing), message)
+        self.assertIn(str(missing.parent), message)
+        self.assertFalse(missing.exists())
+
+        not_directory = n.base / "parent-is-a-file"
+        not_directory.write_bytes(b"parent")
+        target = not_directory / "conversation.json"
+        message = diagnostic(export(target))
+        self.assertIn(str(target), message)
+        self.assertIn(str(not_directory), message)
+        self.assertFalse(target.exists())
+
+        message = diagnostic(export("/"))
+        self.assertIn('"/"', message)
+        self.assertIn("must name a file", message)
+
+        # Local path validation must run before the first Conversation.Export request.
+        message = diagnostic(export(existing, "delegation-does-not-exist"))
+        self.assertIn("already exists", message)
+        self.assertEqual(list(n.base.glob(".psios-conversation-export-*")), [])
+
     def test_room_consent_capacity_and_fixed_direct_membership(self):
         n = self.node
         spec = dict(key=key(), name="pair-and-group", capacity=3, ttl_seconds=120)

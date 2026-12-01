@@ -25,12 +25,14 @@ export function projectView(request, byId, element, message, fields, downloadEvi
   let nextItem = null;
   let selection = null;
   let reviewer = null;
+  let inspectedItem = null;
 
   function clearItemDetail() {
     detailRevision += 1;
     itemDetail.hidden = true;
     itemTitle.textContent = "工作项详情";
     itemContent.replaceChildren();
+    inspectedItem = null;
     content.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
   }
 
@@ -53,6 +55,7 @@ export function projectView(request, byId, element, message, fields, downloadEvi
   }
 
   function renderItemDetail(item) {
+    inspectedItem = item.reference.resource_id;
     itemTitle.textContent = item.title;
     itemContent.replaceChildren();
     if (item.description) itemContent.append(element("p", item.description));
@@ -219,7 +222,8 @@ export function projectView(request, byId, element, message, fields, downloadEvi
     }
   }
 
-  async function loadProjects(pages = directory, selected = selection, workPages = items) {
+  async function loadProjects(pages = directory, selected = selection, workPages = items,
+                             reopenItem = inspectedItem) {
     hide();
     const revision = directoryRevision;
     message(notice, "正在读取项目…");
@@ -248,7 +252,7 @@ export function projectView(request, byId, element, message, fields, downloadEvi
       rows.append(result);
       message(notice, "");
       selection = null;
-      if (page.items.some(project => project.id === selected)) void loadItems(selected, workPages);
+      if (page.items.some(project => project.id === selected)) void loadItems(selected, workPages, false, reopenItem);
     } catch (error) {
       if (revision === directoryRevision) message(notice, error.message, true);
     }
@@ -280,6 +284,6 @@ export function projectView(request, byId, element, message, fields, downloadEvi
       hide();
     },
     setReviewer(principal) { reviewer = principal; },
-    refresh: loadProjects,
+    refresh: () => loadProjects(directory, selection, items, inspectedItem),
   };
 }

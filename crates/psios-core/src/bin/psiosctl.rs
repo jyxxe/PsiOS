@@ -336,8 +336,8 @@ enum Cmd {
     Artifact {
         #[arg(default_value = "-")]
         file: String,
-        /// Maximum number of Artifact bytes to read.
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max_bytes: usize,
     },
     /// Write a verified file from an exact Volume revision to stdout.
@@ -463,8 +463,8 @@ enum Cmd {
         /// Identity of the configured local Docker Engine.
         #[arg(long)]
         engine_id: String,
-        /// Maximum archive bytes for the approved Task, defaulting to 8 MiB.
-        #[arg(long)]
+        /// Maximum archive bytes for the approved Task, 1 to 134217728 (128 MiB); default 8 MiB.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=128 * 1024 * 1024))]
         max_archive_bytes: Option<u32>,
         /// Client-generated idempotency key for this request.
         #[arg(long)]
@@ -537,8 +537,8 @@ enum Cmd {
         /// JSON Artifact ResourceRef from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
-        /// Maximum number of Artifact bytes to read.
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::value_parser!(u64).range(1..))]
         max_bytes: u64,
     },
     /// Verify and record the availability of a settled Task's pinned results.
@@ -2154,9 +2154,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn main() {
     if let Err(e) = run() {
+        // A shape error from a deserialized input is an InvalidArgument per the API error
+        // contract, but a bare serde_json::Error displays without the required `<Code>:`
+        // prefix. Name the class here so every input site shares one contract.
+        let message = match e.downcast_ref::<serde_json::Error>() {
+            Some(serde) => format!("InvalidArgument: invalid JSON structure: {serde}"),
+            None => format!("{e}"),
+        };
         // A diagnostic that cannot be written must not turn a handled error into a panic
         // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
-        let _ = writeln!(std::io::stderr(), "{e}");
+        let _ = writeln!(std::io::stderr(), "{message}");
         std::process::exit(1)
     }
 }

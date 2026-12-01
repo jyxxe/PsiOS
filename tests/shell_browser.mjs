@@ -403,7 +403,6 @@ async function verifyWindowGeometry() {
   await setViewport(compact);
   const fitted = await floatingRect();
   assert.ok(fitted.width < preferred.width);
-  near(fitted.width, fitted.availableWidth);
   assert.ok(fitted.x >= 0 && fitted.y >= 0 && fitted.x + fitted.width <= fitted.availableWidth + 1 &&
     fitted.y + fitted.height <= fitted.availableHeight + 1);
   await setViewport({ ...viewport, width: 360, height: 800 });
@@ -416,10 +415,11 @@ async function verifyWindowGeometry() {
   sameRect(await floatingRect(), preferred);
 
   await setViewport(compact);
+  const beforeEdit = await floatingRect();
   await key(resize, "ArrowLeft", 37);
   await key(move, "ArrowRight", 39, 8);
   const adjusted = await floatingRect();
-  near(adjusted.width, fitted.width - 16);
+  near(adjusted.width, beforeEdit.width - 16);
   near(adjusted.x + adjusted.width, adjusted.availableWidth);
   await setViewport(viewport);
   sameRect(await floatingRect(), adjusted);

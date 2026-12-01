@@ -132,6 +132,10 @@ fn lookup(db: &Db<'_>, owner: &str, consumer: &str) -> Result<Option<(String, Op
 
 pub(crate) fn get(db: &Db<'_>, actor: &str, params: &Value) -> Result<Value> {
     let p: Get = decode(params)?;
+    // Reading shares the consumer identifier rules of ack, list and delete; an
+    // unchecked name would report "no checkpoint" for a consumer that can
+    // never be confirmed.
+    label(&p.id)?;
     let current = lookup(db, actor, &p.id)?;
     if !p.include_revision {
         return Ok(json!({"cursor":current.map(|(cursor, _)| cursor)}));
@@ -333,6 +337,41 @@ mod tests {
                     db.c.query_row("SELECT count(*) FROM event_offsets", [], |r| r
                         .get::<_, i64>(0))?,
                     PER_AUTHORITY
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn reads_reject_malformed_consumer_identifiers() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = crate::Config::local(&directory.path().join("authority"));
+        crate::Store::init(&config).unwrap();
+        let mut store = crate::Store::open(config).unwrap();
+        let actor = policy::OWNER;
+        store
+            .transaction("event-offset-consumer-label", |db| {
+                for id in ["".to_string(), "a".repeat(201), "bad\u{1}name".to_string()] {
+                    for include_revision in [false, true] {
+                        let error = get(
+                            db,
+                            actor,
+                            &json!({"id":id,"include_revision":include_revision}),
+                        )
+                        .unwrap_err();
+                        assert_eq!(error.0.code, "InvalidArgument", "{id:?}");
+                        assert_eq!(error.0.message, "invalid identifier", "{id:?}");
+                    }
+                }
+                // A legal but unregistered consumer still reports an empty checkpoint.
+                assert_eq!(
+                    get(db, actor, &json!({"id":"unknown"}))?,
+                    json!({"cursor":null})
+                );
+                assert_eq!(
+                    get(db, actor, &json!({"id":"unknown","include_revision":true}))?,
+                    json!({"cursor":null,"revision":null})
                 );
                 Ok(())
             })

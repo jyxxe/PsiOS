@@ -30,6 +30,10 @@ class HostToolError(ValueError):
     """A required host executable is unavailable."""
 
 
+class OutputInputError(ValueError):
+    """The --output argument cannot be used to create the instance."""
+
+
 def check_package(package):
     try:
         metadata = package.stat()
@@ -88,8 +92,12 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
     else:
         raise HostToolError("NoCloud seed assembly requires genisoimage or xorriso")
     if os.path.lexists(output):
-        raise FileExistsError(f"output already exists: {output}")
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-qemu-") as stage:
+        raise OutputInputError(f"output path {output} already exists")
+    try:
+        stage_dir = tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-qemu-")
+    except OSError as error:
+        raise OutputInputError(f"cannot create output path {output}: {error.strerror}") from error
+    with stage_dir as stage:
         instance = Path(stage) / "instance"
         instance.mkdir(mode=0o700)
         disk = instance / "system.qcow2"
@@ -196,7 +204,7 @@ def main():
     os.umask(0o077)
     try:
         create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
-    except (PackageInputError, AuthorizedKeyError, HostToolError) as error:
+    except (PackageInputError, AuthorizedKeyError, HostToolError, OutputInputError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

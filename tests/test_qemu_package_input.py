@@ -1,5 +1,6 @@
 """Check QEMU package preflight without external tools or a real disk."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,3 +75,40 @@ class QemuPackageInputTests(unittest.TestCase):
             self.assertIn("genisoimage or xorriso", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertFalse(output.exists())
+
+    def test_existing_or_uncreatable_output_is_diagnosed_before_preparation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "fixture.qcow2"
+            with base.open("wb") as disk:
+                disk.truncate(json.loads((QEMU / "base.json").read_text())["size_bytes"])
+            package = root / "fixture.deb"
+            package.write_bytes(b"placeholder")
+            key = root / "key.pub"
+            key.write_text(PUBLIC_KEY)
+            tools = root / "bin"
+            tools.mkdir()
+            builder = tools / "genisoimage"
+            builder.write_text("#!/bin/sh\nexit 0\n")
+            builder.chmod(0o755)
+            environment = {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+            existing = root / "node"
+            existing.mkdir()
+            (existing / "keep").write_text("keep")
+            missing = root / "missing" / "node"
+            for output, reason in (
+                (existing, "already exists"),
+                (missing, "No such file or directory"),
+            ):
+                with self.subTest(output=str(output)):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(QEMU / "create.py"), "--base", str(base),
+                         "--package", str(package), "--authorized-key", str(key),
+                         "--output", str(output)],
+                        capture_output=True, text=True, timeout=5, env=environment,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(str(output), result.stderr)
+                    self.assertIn(reason, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual((existing / "keep").read_text(), "keep")

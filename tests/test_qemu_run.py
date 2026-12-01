@@ -174,6 +174,18 @@ class QemuRunTests(unittest.TestCase):
             f"cannot read prepared OVMF code {self.code}: {os.strerror(errno.ENOENT)}",
         )
 
+    def test_unreadable_ovmf_code_reports_path_before_qemu(self):
+        if os.geteuid() == 0:
+            self.skipTest("permission denial requires an unprivileged user")
+        self.code.chmod(0)
+        try:
+            self.assert_rejected(
+                self.launch("OVMF"),
+                f"cannot read prepared OVMF code {self.code}: {os.strerror(errno.EACCES)}",
+            )
+        finally:
+            self.code.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
     def test_nonregular_ovmf_code_is_rejected_without_blocking(self):
         self.code.unlink()
         os.mkfifo(self.code)

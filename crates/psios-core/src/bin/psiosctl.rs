@@ -299,6 +299,20 @@ enum Cmd {
         #[arg(default_value = "-")]
         file: String,
     },
+    /// Read one page of a Task's execution history in revision order.
+    TaskHistory {
+        /// Task ID to inspect.
+        id: String,
+        /// Maximum revisions per page, from 1 to 128 (default 32).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=128))]
+        limit: Option<u32>,
+        /// Start after this revision. Use the previous page's next_after_version.
+        #[arg(long, value_name = "REV")]
+        after_version: Option<String>,
+        /// Last revision to include. Reuse the first page's through_version to keep the upper bound fixed.
+        #[arg(long, value_name = "REV")]
+        through_version: Option<String>,
+    },
     /// Read a Task's available result references and status.
     TaskResults {
         id: String,
@@ -1931,6 +1945,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             after_version,
             wait_ms,
         } => c.wait_session(&id, after_version.as_deref(), wait_ms)?,
+        Cmd::TaskHistory {
+            id,
+            limit,
+            after_version,
+            through_version,
+        } => c.call(
+            "Task.History",
+            json!({
+                "id": id,
+                "limit": limit,
+                "after_version": after_version,
+                "through_version": through_version,
+            }),
+        )?,
         Cmd::TaskResults { id } => c.task_results(&id)?,
         Cmd::TaskResultEvictionPlan { file } => serde_json::to_value(
             c.prepare_result_eviction_batch(&serde_json::from_value(input(&file)?)?)?,

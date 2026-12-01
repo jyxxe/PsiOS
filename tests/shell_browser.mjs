@@ -1082,6 +1082,9 @@ async function test() {
     await waitFor("first work item page", 'document.querySelectorAll("#project-content li").length === 12');
     await click("#work-items-next");
     await waitFor("second work item page", 'document.querySelectorAll("#project-content li").length === 1');
+    await click('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed second work item page", 'document.querySelectorAll("#project-content li").length === 1 && ' +
+      '!document.querySelector("#work-items-previous").disabled');
     if (!await evaluate(present(item))) {
       await click("#work-items-previous");
       await waitFor("blocked item", present(item));
@@ -1090,6 +1093,12 @@ async function test() {
     assert.deepEqual(await evaluate(`[${selector}.querySelector("strong").textContent, ${selector}.querySelector("b")]`),
       ["<b>核对交付条件</b>", null]);
     assert.ok(await evaluate(`${selector}.textContent.includes("有未完成的依赖") && ${selector}.textContent.includes("优先级 高")`));
+    await keyboardActivate(item + " button");
+    await waitFor("opened work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
+    await click('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 750, deviceScaleFactor: 1, mobile: true });
     assert.ok(await evaluate('document.documentElement.scrollWidth <= 360 && !document.querySelector("#project-detail").hidden'));
     await click('#window-projects [data-action="minimize"]');

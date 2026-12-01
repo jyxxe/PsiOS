@@ -14,7 +14,8 @@
       <h1 id="login-title">连接本机</h1>
       <form id="pair-form">
         <label for="code">终端中的一次性配对码</label>
-        <input id="code" type="password" autocomplete="one-time-code" spellcheck="false" required maxlength="32">
+        <input id="code" type="password" autocomplete="one-time-code" spellcheck="false" required
+               pattern="\s*\S{32}\s*" title="请输入终端显示的 32 位配对码，可包含首尾空白。">
         <button id="connect" class="primary" type="submit">连接</button>
       </form>
       <p id="pair-message" class="message" role="status"></p>

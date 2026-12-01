@@ -63,6 +63,23 @@ class DocumentationValidationModes(unittest.TestCase):
         self.check_cli(VALIDATOR, [], "DocumentationPackageStaticValidationOnly", 0)
         self.check_cli(VALIDATOR, ["--contracts-only"], CONTRACT_SCOPE, 0)
 
+    def test_report_destination_errors_name_the_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocking = root / "blocked"
+            blocking.write_text("not a directory", encoding="utf-8")
+            for report in (root, blocking / "report.json"):
+                with self.subTest(report=report):
+                    result = subprocess.run(
+                        [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(report)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("--report", result.stderr)
+                    self.assertIn(str(report), result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

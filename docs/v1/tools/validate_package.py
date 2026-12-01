@@ -314,6 +314,13 @@ def main():
     parser.add_argument('--report',type=Path)
     parser.add_argument('--original-delivery', type=Path, help='sealed v1 ZIP for checking historical source excerpts')
     args=parser.parse_args()
+    if args.report:
+        if args.report.is_dir():
+            parser.error(f'--report must name a file, not a directory: {args.report}')
+        try:
+            args.report.parent.mkdir(parents=True,exist_ok=True)
+        except OSError as error:
+            parser.error(f'cannot create the report directory for {args.report}: {error}')
     failures=[];checks=Counter();results=[]
     def fail(scope,message):failures.append({'scope':scope,'message':message})
     schema_files = sorted((ROOT / 'schemas').glob('*.schema.json'))

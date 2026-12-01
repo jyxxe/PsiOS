@@ -819,7 +819,18 @@ async function verifyLayoutTransfer() {
   const width = 'document.getElementById("window-node").style.getPropertyValue("--window-width")';
   const savedWidth = await evaluate(width);
   assert.ok(savedWidth.endsWith("px"));
-  await createWorkspace("作业");
+  const workspaceName = "𠮷".repeat(32);
+  const overlongName = workspaceName + "𠮷";
+  await createWorkspace(overlongName);
+  assert.ok(await evaluate('document.getElementById("workspaces").open && document.getElementById("workspace-message").classList.contains("error")'));
+  assert.equal(await evaluate('document.getElementById("workspace-name").value'), overlongName);
+  assert.equal(await evaluate('document.querySelectorAll("#workspace-list [data-workspace-id]").length'), 1);
+  await evaluate('document.getElementById("workspace-name").select()');
+  await send("Input.insertText", { text: workspaceName });
+  await keyboardActivate("#workspace-name");
+  const currentWorkspaceLabel = 'document.getElementById("open-workspaces").textContent';
+  const expectedLabel = "工作区 · " + workspaceName;
+  assert.equal(await evaluate(currentWorkspaceLabel), expectedLabel);
   await keyboardActivate("#nav-tasks");
   await waitFor("original Task before layout export", 'document.querySelector("#task-rows button") !== null');
   await keyboardActivate('#window-tasks [data-action="minimize"]');
@@ -833,7 +844,7 @@ async function verifyLayoutTransfer() {
   assert.deepEqual(Object.keys(layout).sort(), ["current", "scope", "version", "windows", "workspaces"]);
   assert.equal(layout.version, 1);
   assert.match(layout.scope, /^[0-9a-f]{64}$/);
-  assert.deepEqual(layout.workspaces.map(workspace => workspace.name), ["桌面", "作业"]);
+  assert.deepEqual(layout.workspaces.map(workspace => workspace.name), ["桌面", workspaceName]);
   assert.equal(layout.current, 1);
   assert.equal(layout.windows.find(window => window.id === "tasks").state, "minimized");
   assert.ok(layout.windows.some(window => window.id === "files"));
@@ -877,7 +888,7 @@ async function verifyLayoutTransfer() {
   await waitFor("oversized layout refused", 'document.getElementById("workspace-message").textContent.includes("超过 8 KiB")');
   await importFile(filename);
   await waitFor("saved workspace and minimized Task window restored",
-    'document.getElementById("open-workspaces").textContent.includes("作业") && ' +
+    currentWorkspaceLabel + " === " + JSON.stringify(expectedLabel) + " && " +
     'document.getElementById("nav-tasks").dataset.state === "minimized" && ' +
     'document.getElementById("node-view").textContent === "" && ' +
     'document.getElementById("task-rows").childElementCount === 0 && ' +

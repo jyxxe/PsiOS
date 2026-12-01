@@ -85,7 +85,7 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 命名 JSON 输入可用 `-` 从标准输入读取，此时不受常规文件限制，但仍受 512 KiB 帧上限约束（超限报 `input exceeds frame limit`）。
 
-`psiosctl` 与 `psiosd` 的错误只写到标准错误，保持一行诊断并以退出码 1 结束；结果写入失败（例如管道读端提前关闭或设备已满）也按同一契约报告，不会 panic 或转储调用栈。`--help` 与 `--version` 同样如此。
+`psiosctl` 与 `psiosd` 的运行期失败只写到标准错误，保持一行诊断并以退出码 1 结束；结果写入失败（例如管道读端提前关闭或设备已满）也按同一契约报告，不会 panic 或转储调用栈。`--help` 与 `--version` 写标准输出并以退出码 0 结束。未知子命令、缺少参数或非法取值由命令行解析报告：标准错误上先给出 `error:` 行，再给出用法提示，进程以退出码 2 结束。
 
 ## 本机 PsiOS Shell
 

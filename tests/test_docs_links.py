@@ -27,7 +27,8 @@ def relative_targets(text):
 def missing_targets(path):
     """Yield unresolved targets in their original URL spelling."""
     for target in relative_targets(path.read_text(encoding="utf-8", errors="replace")):
-        if not (path.parent / unquote(target)).exists():
+        filename = target.split("?", 1)[0]
+        if filename and not (path.parent / unquote(filename)).exists():
             yield target
 
 
@@ -58,16 +59,16 @@ class DocumentLinks(unittest.TestCase):
     def test_encoded_paths_resolve_once_and_keep_source_spelling_in_errors(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
-            (root / "guide #1.md").touch()
+            (root / "guide #1?.md").touch()
             (root / "literal%20.md").touch()
             doc = root / "doc.md"
             doc.write_text(
-                "[guide](guide%20%231.md#intro)\n"
+                "[guide](guide%20%231%3F.md?view=plain#intro)\n"
                 "[literal](literal%2520.md)\n"
-                "[missing](missing%20guide.md)\n",
+                "[missing](missing%20guide.md?view=plain)\n",
                 encoding="utf-8",
             )
-            self.assertEqual(broken_links(root, excluded=()), [f"{doc} -> missing%20guide.md"])
+            self.assertEqual(broken_links(root, excluded=()), [f"{doc} -> missing%20guide.md?view=plain"])
 
     def test_a_missing_target_is_reported(self):
         with tempfile.TemporaryDirectory() as temp:

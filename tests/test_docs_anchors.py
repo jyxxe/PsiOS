@@ -34,7 +34,8 @@ def fragments(path):
         name, fragment = target.split("#", 1)
         if not fragment:
             continue
-        document = (path.parent / unquote(name)) if name else path
+        filename = name.split("?", 1)[0]
+        document = (path.parent / unquote(filename)) if filename else path
         if document.suffix == ".md" and document.exists():
             yield document, unquote(fragment)
 
@@ -65,7 +66,7 @@ class DocumentAnchors(unittest.TestCase):
             target.write_text("# Present\n", encoding="utf-8")
             source = root / "doc.md"
             source.write_text(
-                "[ok](guide%20%231.md#present) [bad](guide%20%231.md#missing)\n",
+                "[ok](guide%20%231.md?view=plain#present) [bad](guide%20%231.md?view=plain#missing)\n",
                 encoding="utf-8",
             )
             self.assertEqual(broken_fragments([source]), [f"{source} -> {target}#missing"])

@@ -13,12 +13,31 @@ import uuid
 
 
 HERE = Path(__file__).resolve().parent
+PACKAGE_LIMIT = 128 * 1024 * 1024
 MAX_AUTHORIZED_KEY_BYTES = 16 * 1024
+
+
+class PackageInputError(ValueError):
+    """The --package argument cannot be used to build the seed."""
 
 
 class AuthorizedKeyError(ValueError):
     pass
 
+
+def check_package(package):
+    try:
+        metadata = package.stat()
+    except FileNotFoundError as error:
+        raise PackageInputError(f"Core package {package} does not exist") from error
+    except OSError as error:
+        raise PackageInputError(f"cannot inspect Core package {package}: {error.strerror}") from error
+    if not stat.S_ISREG(metadata.st_mode):
+        raise PackageInputError(f"Core package {package} is not a regular file")
+    if not 1 <= metadata.st_size <= PACKAGE_LIMIT:
+        raise PackageInputError(
+            f"Core package {package}: {metadata.st_size} bytes; expected 1..{PACKAGE_LIMIT} bytes"
+        )
 
 def digest(path):
     with path.open("rb") as f:
@@ -55,8 +74,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
     base = json.loads((HERE / "base.json").read_text())
     if not base_path.is_file() or base_path.stat().st_size != base["size_bytes"]:
         raise ValueError("unexpected base image size")
-    if not package.is_file() or not 0 < package.stat().st_size <= 128 * 1024 * 1024:
-        raise ValueError("expected a local Core package within 128 MiB")
+    check_package(package)
     pubkey = read_authorized_key(key_path)
     if genisoimage := shutil.which("genisoimage"):
         seed_builder = [genisoimage]
@@ -140,5 +158,5 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
-    except AuthorizedKeyError as error:
-        parser.exit(1, f"{parser.prog}: error: {error}\n")
+    except (PackageInputError, AuthorizedKeyError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")

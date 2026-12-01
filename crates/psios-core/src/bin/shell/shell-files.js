@@ -83,7 +83,13 @@ export function filesView(request, byId, element, message, downloadFile, openTas
         editable = { name: entry.name, volume_version: volumeVersion, file_revision: result.file_revision };
         edit.hidden = false;
       }
-      message(previewStatus, !result.eof ? "显示文件开头最多 6 KiB。" : text ? "" : "文件为空。");
+      let hint = "";
+      if (!result.eof) {
+        hint = "显示文件开头最多 6 KiB。";
+      } else if (!text) {
+        hint = bytes.length === 0 ? "文件为空。" : "文件仅含 UTF-8 字节顺序标记（BOM）。";
+      }
+      message(previewStatus, hint);
       previewTitle.focus();
     } catch (error) {
       if (version !== previewRevision) return;
@@ -181,7 +187,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
     message(status, "");
   }
 
-  async function load(attempt) {
+  async function load(attempt, resume = null) {
     const version = ++revision;
     clear();
     location.textContent = "/" + attempt.path;
@@ -234,7 +240,23 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       next.disabled = continuation === null;
       pending = null;
       message(status, "");
-      if (attempt.focus) location.focus();
+      let restored = false;
+      if (resume) {
+        const entry = page.entries.find(item => item.kind === "file" && item.name === resume.name);
+        const opener = entry && [...rows.querySelectorAll("button")].find(button => button.textContent === resume.name);
+        if (opener) await openPreview(entry, page.volume_version, opener);
+        if (version !== revision) return;
+        if (opener && !edit.hidden && editable) {
+          edit.hidden = previewText.hidden = true;
+          editForm.hidden = false;
+          editText.value = resume.draft;
+          editText.focus();
+          restored = true;
+        } else {
+          message(status, "刷新后未能恢复编辑草稿。", true);
+        }
+      }
+      if (attempt.focus && !restored) location.focus();
     } catch (error) {
       if (version !== revision) return;
       parent.disabled = path === "";
@@ -245,8 +267,14 @@ export function filesView(request, byId, element, message, downloadFile, openTas
   }
 
   function start(target, checkpoints = [null], focus = true) {
+    // 只有重新读取同一目录的同一页（刷新）才恢复草稿；翻页仍共享目录，但换了检查点链，
+    // 此时保留草稿会误报“刷新后未能恢复编辑草稿”。
+    const samePage = checkpoints.length === pages.length &&
+      checkpoints.every((cursor, index) => cursor === pages[index]);
+    const resume = target === path && samePage && !editForm.hidden && editable
+      ? { name: editable.name, draft: editText.value } : null;
     pending = { path: target, pages: checkpoints, focus, key: crypto.randomUUID() };
-    void load(pending);
+    void load(pending, resume);
   }
 
   parent.addEventListener("click", () => start(path.split("/").slice(0, -1).join("/")));
@@ -266,7 +294,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       downloadAllowed = enabled && downloadEnabled;
       editAllowed = enabled && previewEnabled && editEnabled;
     },
-    show() { start(path, [null], false); },
+    show() { start(path, pages, false); },
     refresh() { start(pending?.path ?? path); },
     hide() { revision += 1; pending = null; clear(); },
     reset() { path = ""; pages = [null]; },

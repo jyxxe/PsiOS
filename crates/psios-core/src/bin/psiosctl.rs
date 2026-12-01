@@ -172,6 +172,12 @@ enum Cmd {
         /// Narrow the listing to this exact resource ID.
         #[arg(long)]
         id: Option<String>,
+        /// Continue after this cursor from the previous list response.
+        #[arg(long, value_name = "CURSOR")]
+        cursor: Option<String>,
+        /// Maximum number of entries to return (1 to 128).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=128))]
+        limit: Option<u32>,
     },
     Watch {
         cursor: String,
@@ -1702,9 +1708,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             delegation,
             output,
         } => conversation::export(&c, id, delegation, &output)?,
-        Cmd::List { kind, id } => {
-            c.resource_snapshot(kind.as_deref(), id.as_deref(), None, None)?
-        }
+        Cmd::List {
+            kind,
+            id,
+            cursor,
+            limit,
+        } => c.resource_snapshot(
+            kind.as_deref(),
+            id.as_deref(),
+            cursor.as_deref(),
+            limit,
+        )?,
         Cmd::Watch { cursor, wait_ms } => c.watch_resources(&cursor, None, wait_ms)?,
         Cmd::EventOffset { consumer } => c.event_offset(&consumer)?,
         Cmd::EventAck {

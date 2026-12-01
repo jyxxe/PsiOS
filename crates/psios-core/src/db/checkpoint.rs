@@ -158,14 +158,26 @@ fn with_checkpoint<T>(
     max_bytes: u64,
     action: impl FnOnce(&Connection, &Checkpoint, &Path) -> Result<T>,
 ) -> Result<T> {
+    let metadata = fs::symlink_metadata(directory).map_err(|error| {
+        err(
+            crate::input_io_code(&error),
+            format!("cannot read checkpoint directory {directory:?}: {error}"),
+        )
+    })?;
     require(
-        fs::symlink_metadata(directory)?.is_dir(),
+        metadata.is_dir(),
         "InvalidArgument",
-        "checkpoint must be a real directory",
+        &format!("checkpoint must be a real directory: {directory:?}"),
     )?;
     let source = directory.canonicalize()?;
     private_dir(&source, false)?;
-    let manifest = open_regular(&source.join(MANIFEST))?;
+    let manifest_path = source.join(MANIFEST);
+    let manifest = open_regular(&manifest_path).map_err(|error| {
+        err(
+            crate::input_io_code(&error),
+            format!("cannot read checkpoint manifest {manifest_path:?}: {error}"),
+        )
+    })?;
     let mut bytes = Vec::new();
     manifest.take(MAX_MANIFEST + 1).read_to_end(&mut bytes)?;
     require(

@@ -81,14 +81,27 @@ pub(super) fn open_detached(
         "InvalidArgument",
         "expected a SHA-256 manifest digest",
     )?;
-    let root = File::from(
-        open(
-            directory,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?,
-    );
+    let root = match open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(error) => {
+            let error = io::Error::from(error);
+            return Err(err(
+                crate::input_io_code(&error),
+                format!("cannot open backup directory {directory:?}: {error}"),
+            ));
+        }
+    };
+    let manifest_path = directory.join("manifest.json");
+    if let Err(error) = fs::symlink_metadata(&manifest_path) {
+        return Err(err(
+            crate::input_io_code(&error),
+            format!("cannot read backup manifest {manifest_path:?}: {error}"),
+        ));
+    }
     open_detached_root(root, manifest_digest)
 }
 

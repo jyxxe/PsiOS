@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from urllib.parse import urlsplit, unquote
 
@@ -429,19 +430,34 @@ def make_zip(target):
         details.extend(f'Extra manifest entry: {name}' for name in extra)
         raise SystemExit('\n'.join([*details, 'Run --seal before creating the ZIP.']))
     target.parent.mkdir(parents=True,exist_ok=True)
-    with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-        for p in files:
-            info=zipfile.ZipInfo('PsiOS-v1/'+p.relative_to(ROOT).as_posix(),date_time=(2026,11,22,0,0,0))
-            info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
-            z.writestr(info,p.read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
-    with zipfile.ZipFile(target) as z:
-        bad=z.testzip()
-        if bad:raise SystemExit('ZIP CRC failure: '+bad)
-        names=z.namelist()
-        if len(names)!=len(set(names)) or any(n.startswith('/') or '..' in Path(n).parts for n in names):
-            raise SystemExit('Invalid ZIP paths or duplicate entries')
-    print(json.dumps({'zip':str(target),'bytes':target.stat().st_size,'entries':len(names),
-                      'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'crc':'Passed'},ensure_ascii=False))
+    # An atomic replace needs only directory access. Retain the access checks
+    # and ordinary permission bits of an existing archive without truncating it.
+    try:
+        with target.open('r+b') as previous:
+            mode = os.fstat(previous.fileno()).st_mode & 0o777
+    except FileNotFoundError:
+        mode = None
+
+    with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
+        staged = Path(temporary) / 'package.zip'
+        with zipfile.ZipFile(staged,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+            for p in files:
+                info=zipfile.ZipInfo('PsiOS-v1/'+p.relative_to(ROOT).as_posix(),date_time=(2026,11,22,0,0,0))
+                info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
+                z.writestr(info,p.read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+        with zipfile.ZipFile(staged) as z:
+            bad=z.testzip()
+            if bad:raise SystemExit('ZIP CRC failure: '+bad)
+            names=z.namelist()
+            if len(names)!=len(set(names)) or any(n.startswith('/') or '..' in Path(n).parts for n in names):
+                raise SystemExit('Invalid ZIP paths or duplicate entries')
+        report = json.dumps({'zip': str(target), 'bytes': staged.stat().st_size, 'entries': len(names),
+                             'sha256': hashlib.sha256(staged.read_bytes()).hexdigest(), 'crc': 'Passed'},
+                            ensure_ascii=False)
+        if mode is not None:
+            staged.chmod(mode)
+        staged.replace(target)
+    print(report)
 
 
 def discard_stdout():

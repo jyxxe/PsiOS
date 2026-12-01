@@ -587,6 +587,35 @@ class CliPaths(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"input exceeds frame limit", result.stderr)
 
+    def test_psiosd_json_parse_errors_name_the_input_source(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            bad = base / "bad.json"
+            bad.write_text("not json\n")
+            command = [binaries / "psiosd", "--state", str(base / "state"),
+                       "inspect-retained-inputs", "--references-file"]
+            cases = (
+                ("file", [str(bad)], None,
+                 [b"malformed or ambiguous JSON", b"in retained input reference list",
+                  str(bad).encode()]),
+                ("stdin", ["-"], b"not json\n",
+                 [b"malformed or ambiguous JSON",
+                  b"in retained input reference list from stdin"]),
+            )
+            for name, arguments, payload, needles in cases:
+                with self.subTest(name=name):
+                    result = subprocess.run(
+                        command + arguments, input=payload, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, b"", result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertTrue(result.stderr.startswith(b"InvalidArgument: "),
+                                    result.stderr)
+                    for needle in needles:
+                        self.assertIn(needle, result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+
     def test_connect_failure_names_the_socket_and_os_reason(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

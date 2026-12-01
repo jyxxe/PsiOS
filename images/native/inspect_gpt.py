@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import sys
 import uuid
 
 import create
@@ -123,5 +124,19 @@ def main():
     return int(report["status"] != "Matched")
 
 
+def cli():
+    try:
+        try:
+            return main()
+        finally:
+            # argparse exits after printing help; flush before interpreter shutdown.
+            sys.stdout.flush()
+    except OSError as error:
+        # Discard the failed buffer on shutdown without another write to the sink.
+        with open(os.devnull, "wb") as null:
+            os.dup2(null.fileno(), sys.stdout.fileno())
+        raise SystemExit(f"cannot write result to stdout: {error.strerror or error}") from None
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())

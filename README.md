@@ -21,4 +21,4 @@ The paired local PsiOS Shell provides a browser desktop with a menu bar, Dock an
 - [Architecture and API contracts](docs/v1/docs/00-reading-and-authority.md)
 - [ADR register](docs/v1/adr/README.md)
 - [Acceptance plans](docs/v1/acceptance/README.md)
-- [Document validation report](docs/v1/validation-report.json)\n
+- [Document validation report](docs/v1/validation-report.json)

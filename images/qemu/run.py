@@ -73,7 +73,10 @@ def main():
                "-drive", "file=system.qcow2,format=qcow2,if=virtio",
                "-drive", seed,
                "-nic", f"user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:{args.ssh_port}-:22"]
-    os.execvp(command[0], command)
+    try:
+        os.execvp(command[0], command)
+    except OSError as error:
+        parser.error(f"cannot execute {command[0]}: {error.strerror}")
 
 
 if __name__ == "__main__":

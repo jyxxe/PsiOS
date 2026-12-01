@@ -45,6 +45,7 @@ jobs:
           "$RUNNER_TEMP/psios-docs/bin/pip" install -r docs/v1/tools/requirements.txt
           python3 docs/releases/restore_v1.py --verify-current
           "$RUNNER_TEMP/psios-docs/bin/python" docs/v1/tools/validate_package.py
+          "$RUNNER_TEMP/psios-docs/bin/python" tests/doc_validation_modes.py
       - name: Test local system API and process recovery
         run: |
           python3 tests/system.py

@@ -48,10 +48,13 @@ struct Opts {
     /// Use an isolated state directory and its sibling witness (same layout as psiosd).
     #[arg(long, global = true)]
     state: Option<PathBuf>,
+    /// Connect to the Core socket at this path instead of the configured one.
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
+    /// Read the principal credential from this private token file.
     #[arg(long, global = true)]
     token_file: Option<PathBuf>,
+    /// Run as this service UID when resolving the local owner credential.
     #[arg(long, global = true)]
     service_uid: Option<u32>,
     #[command(subcommand)]
@@ -115,6 +118,7 @@ enum Cmd {
         application_actions_delegation: Option<String>,
     },
     Status {
+        /// Delegation ID that authorizes the system.status call.
         #[arg(long, default_value = "owner-delegation")]
         delegation: String,
     },
@@ -124,6 +128,7 @@ enum Cmd {
         reference: String,
         #[arg(value_name = "COMMIT")]
         expected_commit: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long, value_name = "DELEGATION_ID")]
         delegation: String,
         /// Reuse this key to retrieve the result of the same accepted Task.
@@ -155,13 +160,16 @@ enum Cmd {
     /// Export the visible history of one conversation into a new private JSON file.
     ConversationExport {
         id: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Path of the new private conversation file.
         #[arg(long)]
         output: PathBuf,
     },
     List {
         kind: Option<String>,
+        /// Narrow the listing to this exact resource ID.
         #[arg(long)]
         id: Option<String>,
     },
@@ -179,6 +187,7 @@ enum Cmd {
     EventAck {
         consumer: String,
         cursor: String,
+        /// Previously confirmed cursor required to advance.
         #[arg(long)]
         previous: Option<String>,
         /// Guard the advance with a revision from event-offset.
@@ -190,14 +199,17 @@ enum Cmd {
         /// Revoked principal ID for local-owner maintenance.
         #[arg(long)]
         owner: Option<String>,
+        /// Return entries after this consumer ID.
         #[arg(long)]
         after: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
     /// Remove the exact confirmed event offset revision.
     EventOffsetDelete {
         consumer: String,
+        /// Revision that must still match before the advance.
         #[arg(long)]
         expected_revision: String,
         /// Revoked principal ID for local-owner maintenance.
@@ -211,12 +223,14 @@ enum Cmd {
     /// Request a local confirmation challenge for an exact trial.
     NetworkTrialConfirmation {
         operation: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
     /// Confirm a trial with the challenge JSON from a file or stdin.
     NetworkTrialConfirm {
         operation: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
         #[arg(default_value = "-")]
@@ -225,6 +239,7 @@ enum Cmd {
     /// Request immediate rollback of an exact active trial.
     NetworkTrialRollback {
         operation: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
@@ -246,6 +261,7 @@ enum Cmd {
     /// Read unacknowledged signals from a mailbox, optionally waiting for delivery.
     Inbox {
         id: String,
+        /// Maximum number of signals to return.
         #[arg(long)]
         limit: Option<u32>,
         /// Wait for new signals for 1 to 10000 milliseconds.
@@ -254,8 +270,10 @@ enum Cmd {
     },
     Submit {
         tool: String,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long, default_value = "owner-delegation")]
         delegation: String,
         /// JSON array of producing Task IDs and required output digests.
@@ -266,6 +284,7 @@ enum Cmd {
     },
     Wait {
         id: String,
+        /// Seconds to wait for the Task, up to the daemon limit.
         #[arg(long, default_value_t = 30)]
         seconds: u64,
     },
@@ -317,17 +336,21 @@ enum Cmd {
     Artifact {
         #[arg(default_value = "-")]
         file: String,
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max_bytes: usize,
     },
     /// Write a verified file from an exact Volume revision to stdout.
     VolumeRead {
         /// Relative path within the authorized Volume.
         path: String,
+        /// Volume ID.
         #[arg(long)]
         volume: String,
+        /// Exact Volume revision that must still match when the file is read.
         #[arg(long)]
         revision: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
         /// Maximum file size in bytes. Supports up to 393216 bytes.
@@ -340,6 +363,7 @@ enum Cmd {
         /// Reuse the same key and source to resume a previous attempt.
         #[arg(long)]
         key: String,
+        /// Media type recorded for the upload.
         #[arg(long, default_value = "application/octet-stream")]
         declared_media_type: String,
         /// Upload lifetime in seconds accepted by the ingress profile.
@@ -367,17 +391,22 @@ enum Cmd {
     /// Revoke a publisher key at its current resource revision.
     ArtifactPublisherKeyRevoke {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
     },
     /// Prepare a Task to install an uploaded OCI declaration.
     ArtifactPrepareInstall {
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON file containing key_ref and signature_base64.
@@ -392,10 +421,13 @@ enum Cmd {
         /// JSON Application ResourceRef from a file.
         #[arg(long, value_name = "FILE")]
         application: String,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON file containing key_ref and signature_base64.
@@ -407,12 +439,16 @@ enum Cmd {
     },
     /// Prepare a single-copy local volume clone. Submit and approve it separately.
     VolumePrepareClone {
+        /// Name of the cloned Volume.
         #[arg(long)]
         name: String,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON source Volume ResourceRef from a file or stdin.
@@ -427,22 +463,28 @@ enum Cmd {
         /// Identity of the configured local Docker Engine.
         #[arg(long)]
         engine_id: String,
-        /// Maximum archive bytes for the approved Task, defaulting to 8 MiB.
-        #[arg(long)]
+        /// Maximum archive bytes for the approved Task, 1 to 134217728 (128 MiB); default 8 MiB.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=128 * 1024 * 1024))]
         max_archive_bytes: Option<u32>,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
     },
     /// Prepare the Task to restore a signed release image. Submit and approve it separately.
     ApplicationPrepareImageRestore {
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON with application_ref, release_ref, image_archive_ref, publisher_key_ref and expected_engine_id.
@@ -451,10 +493,13 @@ enum Cmd {
     },
     /// Prepare a read-only inspection of an unresolved image restore operation.
     ApplicationPrepareImageRestoreInspection {
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON ResourceRef for the original Operation, from a file or stdin.
@@ -463,10 +508,13 @@ enum Cmd {
     },
     /// Prepare removal of a verified stopped OCI container. Submit and approve separately.
     ApplicationPrepareStopContinuation {
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
+        /// Optional RFC 3339 deadline for the prepared Task.
         #[arg(long)]
         deadline_at: Option<String>,
         /// JSON with application_ref, operation_ref and evidence_ref, from a file or stdin.
@@ -476,8 +524,10 @@ enum Cmd {
     /// List the selected, staged, previous and retired releases of an application.
     ApplicationReleases {
         id: String,
+        /// Continue after this release cursor.
         #[arg(long)]
         cursor: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -487,7 +537,8 @@ enum Cmd {
         /// JSON Artifact ResourceRef from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
-        #[arg(long, default_value_t = 8 * 1024 * 1024)]
+        /// Read at most this many Artifact bytes (1 or more; default 8 MiB).
+        #[arg(long, default_value_t = 8 * 1024 * 1024, value_parser = clap::value_parser!(u64).range(1..))]
         max_bytes: u64,
     },
     /// Verify and record the availability of a settled Task's pinned results.
@@ -503,13 +554,16 @@ enum Cmd {
     /// Release a settled read-only Task's verified unavailable results.
     TaskAbandonResults {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
     },
     /// Release a damaged upload by its immutable Artifact reference.
     ArtifactAbandonUpload {
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
         /// JSON Artifact ResourceRef from a file or stdin.
@@ -518,6 +572,7 @@ enum Cmd {
     },
     /// Export a verified backup to a new directory under a private parent.
     BackupExport {
+        /// Path of the new private backup file.
         #[arg(long)]
         output: PathBuf,
         /// JSON Backup ResourceRef from a file or stdin.
@@ -531,14 +586,17 @@ enum Cmd {
         resume: bool,
     },
     Agent {
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
+        /// Delegation ID that authorizes this request.
         #[arg(long)]
         delegation: String,
     },
     /// Process one durable model turn with the local node inventory provider.
     ModelStep {
         session: String,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
         /// Existing private directory for a pending decision or failure report.
@@ -552,10 +610,13 @@ enum Cmd {
     ModelWorker {
         /// Local file containing the exact ResourceRef returned by Model.Register.
         model: String,
+        /// Existing private directory for pending worker decisions.
         #[arg(long)]
         decision_dir: PathBuf,
+        /// Optional local model identifier to record.
         #[arg(long)]
         local_model: Option<String>,
+        /// Wait up to this many milliseconds for a pending decision.
         #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..=10_000))]
         wait_ms: u64,
         /// Process at most one model turn and print its receipt or an empty queue.
@@ -565,6 +626,7 @@ enum Cmd {
     /// Continue a Session on a model already authorized when the Session opened.
     SessionUseFallback {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
         /// JSON Model ResourceRef from a file or stdin.
@@ -574,14 +636,17 @@ enum Cmd {
     /// Pause a Session immediately or when its current Task settles.
     SessionPause {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
     },
     /// Resume an operator-paused Session or recoverable model or tool content failure.
     SessionResume {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
@@ -592,8 +657,10 @@ enum Cmd {
     /// Wait for a Session to pause, finish, or advance past a selected revision.
     SessionWait {
         id: String,
+        /// Return entries after this model version.
         #[arg(long)]
         after_version: Option<String>,
+        /// Wait up to this many milliseconds for a model pause.
         #[arg(long, default_value_t = 5_000, value_parser = clap::value_parser!(u32).range(1..=10_000))]
         wait_ms: u32,
     },
@@ -625,6 +692,7 @@ enum Cmd {
     /// Retire an exact block enrollment revision as the local owner.
     BlockDeviceRetire {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
@@ -640,14 +708,17 @@ enum Cmd {
     /// Inspect exact queued work, holds and leases at the observed admission revision.
     NodeWorkAdmissionBlockers {
         revision: String,
+        /// Maximum number of blockers to return.
         #[arg(long)]
         limit: Option<u32>,
     },
     /// Observe Core work at a draining revision, optionally waiting for it to clear.
     NodeWorkAdmissionQuiescence {
         revision: String,
+        /// Maximum number of blockers to return.
         #[arg(long)]
         limit: Option<u32>,
+        /// Wait up to this many milliseconds for quiescence.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000))]
         wait_ms: Option<u32>,
     },
@@ -668,10 +739,12 @@ enum NodeCredentialCommand {
     Get,
     /// Generate the first key or replace the exact current revision.
     Rotate {
+        /// Expected current credential revision, omitted only for the first key.
         #[arg(long)]
         revision: Option<String>,
     },
     Revoke {
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
@@ -690,8 +763,10 @@ enum NodeCredentialCommand {
 struct ClusterOfferFiles {
     #[arg(default_value = "-")]
     file: String,
+    /// Signed Cluster resource JSON from a file or stdin (-).
     #[arg(long)]
     cluster: String,
+    /// Controller public credential JSON from a file or stdin (-).
     #[arg(long)]
     controller_key: String,
 }
@@ -726,6 +801,7 @@ enum JoinChallengeCommand {
     Prepare {
         #[arg(default_value = "-")]
         file: String,
+        /// Seconds the challenge remains valid.
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=120))]
         ttl_seconds: u32,
         /// Scope the challenge to this exact controller response JSON.
@@ -737,8 +813,10 @@ enum JoinChallengeCommand {
     },
     /// Verify a signed response against the original challenge JSON.
     Confirm {
+        /// Challenge reference JSON from a file or stdin (-).
         #[arg(long)]
         challenge: String,
+        /// JSON proof from a file or stdin (-).
         #[arg(long, default_value = "-")]
         proof: String,
     },
@@ -754,8 +832,10 @@ enum JoinChallengeCommand {
     },
     /// Validate both signatures and persist an authenticated join receipt.
     ConfirmOffer {
+        /// Signed join offer JSON from a file or stdin (-).
         #[arg(long)]
         offer: String,
+        /// JSON proof from a file or stdin (-).
         #[arg(long, default_value = "-")]
         proof: String,
     },
@@ -776,8 +856,10 @@ enum ClusterControllerCommand {
     },
     /// Replace the binding using its current response and the new Node credential.
     Rebind {
+        /// Controller ID authorized for this action.
         #[arg(long)]
         controller: String,
+        /// Node credential JSON from a file or stdin (-).
         #[arg(long, default_value = "-")]
         credential: String,
     },
@@ -787,8 +869,10 @@ enum ClusterControllerCommand {
 enum ClusterMemberCommand {
     /// Enroll using the active controller and an authenticated confirmation receipt.
     Enroll {
+        /// Controller ID authorized for this action.
         #[arg(long)]
         controller: String,
+        /// Authenticated confirmation receipt JSON from a file or stdin (-).
         #[arg(long, default_value = "-")]
         confirmation: String,
     },
@@ -797,8 +881,10 @@ enum ClusterMemberCommand {
     },
     /// List visible membership records with an optional page position.
     List {
+        /// Return entries after this ID.
         #[arg(long)]
         after_id: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=32))]
         limit: Option<u32>,
     },
@@ -814,12 +900,16 @@ enum ClusterMemberCommand {
     },
     /// Verify and record the signed API and platform observation.
     RecordCompatibility {
+        /// Member ID authorized for this action.
         #[arg(long)]
         member: String,
+        /// Controller ID authorized for this action.
         #[arg(long)]
         controller: String,
+        /// Authenticated confirmation receipt JSON from a file or stdin (-).
         #[arg(long)]
         confirmation: String,
+        /// Node API and platform profile JSON from a file or stdin (-).
         #[arg(long, default_value = "-")]
         profile: String,
     },
@@ -830,20 +920,24 @@ enum SecretCommand {
     /// Import UTF-8 bytes from a private file or piped standard input.
     Put {
         name: String,
+        /// Secret value bytes from a private file or stdin (-).
         #[arg(long, default_value = "-")]
         value_file: PathBuf,
     },
     /// Replace one exact active Secret revision.
     Rotate {
         id: String,
+        /// Reject the rotation unless the Secret is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Secret value bytes from a private file or stdin (-).
         #[arg(long, default_value = "-")]
         value_file: PathBuf,
     },
     /// Revoke one exact Secret revision.
     Revoke {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
@@ -861,8 +955,10 @@ enum ProjectCommand {
     },
     /// List projects for which you have active membership and an exact read grant.
     List {
+        /// Return entries after this ID.
         #[arg(long)]
         after_id: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -885,22 +981,27 @@ enum MilestoneCommand {
     },
     List {
         project_id: String,
+        /// Return entries after this ID.
         #[arg(long)]
         after_id: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
     /// Accept the milestone once all grouped WorkItems are closed.
     Close {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
     /// End the milestone without accepting its WorkItems.
     Abandon {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
     },
@@ -919,8 +1020,10 @@ enum WorkItemCommand {
     /// Read a fixed ascending page of immutable WorkItem revisions.
     History {
         id: String,
+        /// Continue after this history cursor.
         #[arg(long)]
         cursor: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -932,8 +1035,10 @@ enum WorkItemCommand {
     /// List the direct children of this work item.
     Children {
         id: String,
+        /// Return entries after this ID.
         #[arg(long)]
         after_id: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -944,8 +1049,10 @@ enum WorkItemCommand {
     },
     List {
         project_id: String,
+        /// Return entries after this ID.
         #[arg(long)]
         after_id: Option<String>,
+        /// Maximum number of entries to return.
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -956,6 +1063,7 @@ enum WorkItemCommand {
     },
     Review {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
         #[arg(value_enum)]
@@ -967,6 +1075,7 @@ enum WorkItemCommand {
     /// Send the current pending WorkItem reference from a JSON file or stdin.
     RequestReview {
         mailbox: String,
+        /// Client-generated idempotency key for this request.
         #[arg(long)]
         key: String,
         #[arg(default_value = "-")]
@@ -979,12 +1088,14 @@ enum WorkItemCommand {
     },
     Close {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
     },
     /// Assign an unsubmitted work item to a scoped contributor.
     Reassign {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
         assignee: String,
@@ -992,6 +1103,7 @@ enum WorkItemCommand {
     /// Change the priority of a ready work item at its current revision.
     Reprioritize {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
         #[arg(value_enum)]
@@ -1000,8 +1112,10 @@ enum WorkItemCommand {
     /// End open work with a recorded reason.
     Abandon {
         id: String,
+        /// Reject the change unless the resource is still at this revision.
         #[arg(long)]
         revision: String,
+        /// Human-readable reason recorded with this action.
         #[arg(long)]
         reason: String,
     },
@@ -2040,9 +2154,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn main() {
     if let Err(e) = run() {
+        // A shape error from a deserialized input is an InvalidArgument per the API error
+        // contract, but a bare serde_json::Error displays without the required `<Code>:`
+        // prefix. Name the class here so every input site shares one contract.
+        let message = match e.downcast_ref::<serde_json::Error>() {
+            Some(serde) => format!("InvalidArgument: invalid JSON structure: {serde}"),
+            None => format!("{e}"),
+        };
         // A diagnostic that cannot be written must not turn a handled error into a panic
         // (exit 101). Ignore the stderr write result and keep the normal exit code 1.
-        let _ = writeln!(std::io::stderr(), "{e}");
+        let _ = writeln!(std::io::stderr(), "{message}");
         std::process::exit(1)
     }
 }

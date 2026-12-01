@@ -20,6 +20,16 @@ fn require_mac_secret(secret: &Doc) -> Result<()> {
     )
 }
 
+/// Reject an out-of-range value while naming the actual size and the accepted range, so a
+/// caller can tell an empty value from one that is too large.
+fn require_secret_size(size: usize) -> Result<()> {
+    require(
+        (1..=MAX_SECRET_BYTES).contains(&size),
+        "InvalidArgument",
+        &format!("secret is {size} bytes, outside the 1..={MAX_SECRET_BYTES}-byte limit"),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SecretPut {
@@ -41,11 +51,7 @@ pub fn secret_put(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     let s: SecretPut = decode(p)?;
     label(&s.name)?;
     let value = Zeroizing::new(s.value);
-    require(
-        (1..=MAX_SECRET_BYTES).contains(&value.len()),
-        "InvalidArgument",
-        "secret size outside limit",
-    )?;
+    require_secret_size(value.len())?;
     Mutation {
         method: "Secret.Put",
         request_key: s.idempotency_key.as_deref(),
@@ -130,11 +136,7 @@ pub fn secret_rotate(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     can(db, actor, "secret.manage")?;
     let v: Rotate = decode(p)?;
     let value = Zeroizing::new(v.value);
-    require(
-        (1..=MAX_SECRET_BYTES).contains(&value.len()),
-        "InvalidArgument",
-        "secret size outside limit",
-    )?;
+    require_secret_size(value.len())?;
     Mutation {
         method: "Secret.Rotate",
         request_key: v.idempotency_key.as_deref(),

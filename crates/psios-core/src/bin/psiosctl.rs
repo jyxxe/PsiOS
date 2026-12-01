@@ -1087,10 +1087,29 @@ fn secret_input(path: &Path) -> Result<Zeroizing<String>, Box<dyn std::error::Er
             )
             .into());
         }
+        // The opened descriptor is a regular file, so its length is exact and lets the
+        // rejection name the real size instead of the read bound.
+        let size = metadata.len();
+        if !(1..=MAX_SECRET_BYTES as u64).contains(&size) {
+            return Err(format!(
+                "secret value file {path:?} is {size} bytes, outside the 1..={MAX_SECRET_BYTES}-byte limit"
+            )
+            .into());
+        }
         file.take(limit).read_to_end(&mut bytes)?;
     }
     if !(1..=MAX_SECRET_BYTES).contains(&bytes.len()) {
-        return Err("secret size outside limit".into());
+        // stdin is read only up to the limit plus one byte, so an over-limit read is a lower bound.
+        let size = bytes.len();
+        let qualifier = if size > MAX_SECRET_BYTES {
+            "at least "
+        } else {
+            ""
+        };
+        return Err(format!(
+            "secret input is {qualifier}{size} bytes, outside the 1..={MAX_SECRET_BYTES}-byte limit"
+        )
+        .into());
     }
     let value = std::str::from_utf8(&bytes).map_err(|_| "secret input must be valid UTF-8")?;
     Ok(Zeroizing::new(value.to_owned()))

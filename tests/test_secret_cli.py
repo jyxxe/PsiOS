@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import unittest
 
-from support import Node
+from support import Failure, Node
 
 
 class SecretCliTests(unittest.TestCase):
@@ -88,7 +88,7 @@ class SecretCliTests(unittest.TestCase):
         os.mkfifo(pipe, mode=0o600)
         for file in (link, pipe):
             self.assertNotEqual(self.run_cli("put", "nonregular-input", "--value-file", file).returncode, 0)
-        for data in (b"", b"\xff", b"a" * 8193):
+        for data in (b"\xff",):
             self.assertNotEqual(self.run_cli("put", "invalid-input", data=data).returncode, 0)
 
         master, slave = os.openpty()
@@ -110,3 +110,53 @@ class SecretCliTests(unittest.TestCase):
         self.assertIn(b"PermissionDenied", denied.stderr)
         with closing(sqlite3.connect(self.node.state / "state.db")) as database:
             self.assertEqual(database.execute("SELECT count(*) FROM current WHERE kind='Secret'").fetchone(), (0,))
+
+    def test_cli_size_limits_name_the_actual_bytes_and_accepted_range(self):
+        empty = self.run_cli("put", "empty-input", data=b"")
+        self.assertEqual(empty.returncode, 1, empty)
+        self.assertEqual(empty.stdout, b"")
+        self.assertEqual(empty.stderr, b"secret input is 0 bytes, outside the 1..=8192-byte limit\n")
+
+        oversized = self.run_cli("put", "oversized-input", data=b"a" * 8193)
+        self.assertEqual(oversized.returncode, 1, oversized)
+        self.assertEqual(oversized.stdout, b"")
+        self.assertEqual(oversized.stderr,
+                         b"secret input is at least 8193 bytes, outside the 1..=8192-byte limit\n")
+
+        big = self.node.base / "oversized-value"
+        big.write_bytes(b"a" * 10000)
+        big.chmod(0o600)
+        from_file = self.run_cli("put", "oversized-file", "--value-file", big)
+        self.assertEqual(from_file.returncode, 1, from_file)
+        self.assertEqual(from_file.stdout, b"")
+        self.assertEqual(
+            from_file.stderr,
+            f'secret value file "{big}" is 10000 bytes, outside the 1..=8192-byte limit\n'.encode())
+
+        zero = self.node.base / "empty-value"
+        zero.touch(mode=0o600)
+        empty_file = self.run_cli("put", "empty-file", "--value-file", zero)
+        self.assertEqual(empty_file.returncode, 1, empty_file)
+        self.assertEqual(
+            empty_file.stderr,
+            f'secret value file "{zero}" is 0 bytes, outside the 1..=8192-byte limit\n'.encode())
+
+    def test_server_put_and_rotate_size_limits_name_the_actual_bytes_and_range(self):
+        with self.assertRaises(Failure) as rejected:
+            self.node.call("Secret.Put", {"name": "oversized", "value": "a" * 8193})
+        self.assertEqual(rejected.exception.code, "InvalidArgument")
+        self.assertEqual(rejected.exception.args[0]["message"],
+                         "secret is 8193 bytes, outside the 1..=8192-byte limit")
+
+        boundary = self.run_cli("put", "rotate-boundary", data=b"a" * 8192)
+        self.assertEqual(boundary.returncode, 0, boundary.stderr)
+        reference = json.loads(boundary.stdout)
+        with self.assertRaises(Failure) as rejected_rotation:
+            self.node.call("Secret.Rotate", {
+                "id": reference["resource_id"],
+                "expected_resource_version": reference["version"],
+                "value": "a" * 8193,
+            })
+        self.assertEqual(rejected_rotation.exception.code, "InvalidArgument")
+        self.assertEqual(rejected_rotation.exception.args[0]["message"],
+                         "secret is 8193 bytes, outside the 1..=8192-byte limit")

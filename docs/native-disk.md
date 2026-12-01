@@ -54,15 +54,11 @@ qemu-system-x86_64 -nodefaults -no-user-config -machine q35 -m 768 -smp 2 \
 
 状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
 
-制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。root 可更新该文件，并在重启后应用。停机升级沿用源盘配置。无效文件会在 `host-name` 阶段进入救援流程。
-
 设置独立的本机 root 密码时还可传入 `--maintenance-console`。已核验的生产启动遇到 Core 权威检查失败时，系统可切换到串口维护控制台。它使用当前磁盘上有效的 root 串口凭据，只在本机接受 root 登录。持久状态和主目录初始以只读方式挂载，原 root 主目录可在 `/mnt/psios-homes/root` 查阅。维护登录使用内存中的独立账户文件和系统启动配置。使用 `poweroff` 安全退出并继续通过外部介质修复。授权配置缺失或不符合要求时，启动关闭磁盘并提示使用外部救援。[本机维护验收](../tests/native_maintenance.py)
-
-状态分区和主目录的 `capacity` 报告已核对挂载的 ext4 总字节、空闲字节、可供普通写入者使用的字节，以及 inode 总数和空闲数。空闲字节包含文件系统的保留空间。主目录和操作者目录可以指向同一个文件系统，两处统计不应相加。`null` 表示该挂载没有可用的 ext4 计数。读数反映采样时的文件系统计数，写入时空间可能已改变。[真实写入及释放后的容量检查](../tests/native_disk.py)
 
 本机 root 可用 `psios-console-password < operator.hash` 轮换 `psios` 的控制台密码。输入与安装器相同，为一行 SHA-512 crypt 散列。命令在私有临时目录调用镜像自带的 BusyBox，核对其他账号记录，再原子更新持久的 `/etc/shadow` 并刷盘。新密码在下一次登录生效，重启和停机升级保留修改。[登录、断电及升级验收](../tests/native_console_password.py)
 
-制作新盘时可用 `--hostname psi-edge-17` 设置本机名。生产引导在启动服务前从 root 所有的 `/etc/hostname` 读取一个 DNS 标签，缺省名称为 `psios`。普通账户可用 `psios-hostname show` 查询内核当前主机名，用 `psios-hostname configured` 查询持久配置。本机 root 可用 `psios-hostname set psi-edge-18` 原子写入持久配置并立即更新内核。重启和停机升级保留修改及原有节点身份。无效文件会在 `host-name` 阶段进入救援流程。[权限、断电和停机升级验收](../tests/native_hostname.py)
+制作新盘时可用 `--hostname psi-edge-17` 设置本机名，默认名称为 `psios`。名称须是单个 DNS 标签，由 1–63 个 ASCII 字母、数字或连字符组成，首尾须为字母或数字。普通账户可用 `psios-hostname show` 查询内核当前名称，用 `psios-hostname configured` 查询持久配置。本机 root 可用 `psios-hostname set psi-edge-18` 原子写入 `/etc/hostname` 并立即更新内核。重启和停机升级保留修改及原有节点身份。生产引导在启动服务前读取 root 所有的 `/etc/hostname`，遇到无效文件会在 `host-name` 阶段进入救援流程。[权限、断电和停机升级验收](../tests/native_hostname.py)
 
 第一次生产启动生成标准的 `/etc/machine-id`，由系统分区中的 root 只读文件提供。每台从同一未启动盘部署的节点在各自启动时生成 ID。之后重启沿用原值，停机升级保留它。早期镜像首次运行新引导时会补建文件。已存在的 ID 必须是非全零的 32 个小写十六进制字符。启动遇到格式、类型或所有者不符时，记录 `machine-identity` 阶段并进入原有救援流程。
 

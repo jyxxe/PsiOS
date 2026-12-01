@@ -884,3 +884,38 @@ class CliPaths(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 2, result)
                     self.assertNotIn(b"invalid value", result.stderr, result.stderr)
 
+    def test_capture_archive_limit_rejects_values_outside_the_protocol_contract(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        image = "sha256:" + "a" * 64
+        for value in ("0", "134217729"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "application-prepare-image-capture",
+                     "--image-id", image, "--engine-id", "engine-0123456789abcdef",
+                     "--max-archive-bytes", value, "--key", "k", "--delegation", "d"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"--max-archive-bytes", result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+
+    def test_capture_archive_limit_accepts_the_protocol_bounds(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        image = "sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as temp:
+            for value in ("1", "134217728"):
+                with self.subTest(value=value):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "--state", str(Path(temp) / "state"),
+                         "application-prepare-image-capture", "--image-id", image,
+                         "--engine-id", "engine-0123456789abcdef",
+                         "--max-archive-bytes", value, "--key", "k",
+                         "--delegation", "d"],
+                        capture_output=True, timeout=10)
+                    # The state directory has no credential, so accepted values reach the
+                    # credential read instead of failing clap parsing.
+                    self.assertNotEqual(result.returncode, 2, result)
+                    self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+

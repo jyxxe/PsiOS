@@ -34,7 +34,8 @@ def fragments(path):
         name, fragment = target.split("#", 1)
         if not fragment:
             continue
-        document = (path.parent / name) if name else path
+        filename = name.split("?", 1)[0]
+        document = (path.parent / unquote(filename)) if filename else path
         if document.suffix == ".md" and document.exists():
             yield document, unquote(fragment)
 
@@ -57,6 +58,18 @@ class DocumentAnchors(unittest.TestCase):
     def test_every_top_level_fragment_resolves(self):
         problems = broken_fragments(scanned_documents())
         self.assertEqual(problems, [], "broken anchors: " + "; ".join(problems))
+
+    def test_fragments_in_encoded_paths_are_checked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            target = root / "guide #1.md"
+            target.write_text("# Present\n", encoding="utf-8")
+            source = root / "doc.md"
+            source.write_text(
+                "[ok](guide%20%231.md?view=plain#present) [bad](guide%20%231.md?view=plain#missing)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(broken_fragments([source]), [f"{source} -> {target}#missing"])
 
     def test_a_missing_fragment_is_reported(self):
         with tempfile.TemporaryDirectory() as temp:

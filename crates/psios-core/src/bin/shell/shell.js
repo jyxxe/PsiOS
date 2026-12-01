@@ -1544,7 +1544,7 @@ for (const [id, app] of apps) {
     if (id === "node") loadNode();
     else if (id === "tasks") loadTasks();
     else if (id === "files") files.refresh();
-    else if (id === "applications") loadApplications([null], selectedApplication, [null]);
+    else if (id === "applications") loadApplications();
     else if (id === "chat") chat.refresh();
     else if (id === "projects") projects.refresh();
     else agentRuntime.refresh();

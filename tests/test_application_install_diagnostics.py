@@ -45,14 +45,21 @@ class ApplicationInstallDiagnostics(unittest.TestCase):
         self.assertIn('OCI argv[0] must be an absolute path, got "relative-command"', message)
 
     def test_oversized_argument_names_index_and_length(self):
-        message = self.refusal(argv=["/probe", "x" * 4097])
+        payload = "z" * 4097
+        message = self.refusal(argv=["/probe", payload])
         self.assertIn("OCI argv[1] is 4097 bytes, over the 4096-byte limit", message)
-        self.assertNotIn("x" * 4097, message)
+        self.assertNotIn("z" * 65, message)
 
     def test_long_relative_program_reports_length_without_echo(self):
         program = "x" * 4097
         message = self.refusal(argv=[program])
         self.assertIn("OCI argv[0] must be an absolute path, got a relative path of 4097 bytes", message)
+        self.assertNotIn(program, message)
+
+    def test_65_byte_relative_program_reports_length_without_echo(self):
+        program = "q" * 65
+        message = self.refusal(argv=[program])
+        self.assertIn("OCI argv[0] must be an absolute path, got a relative path of 65 bytes", message)
         self.assertNotIn(program, message)
 
     def test_argument_with_nul_names_index(self):

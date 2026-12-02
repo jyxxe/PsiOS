@@ -1765,10 +1765,18 @@ mod tests {
             refusal(|spec| spec.argv = vec!["/probe".to_string(), "x\0y".to_string()])
                 .contains("OCI argv[1] contains a NUL byte")
         );
+        let oversized = "z".repeat(4097);
+        let message = refusal(|spec| spec.argv = vec!["/probe".to_string(), oversized.clone()]);
+        assert!(message.contains("OCI argv[1] is 4097 bytes, over the 4096-byte limit"));
+        assert!(!message.contains(&"z".repeat(65)));
         let long = "x".repeat(4097);
         let message = refusal(|spec| spec.argv = vec![long.clone()]);
         assert!(message.contains("got a relative path of 4097 bytes"));
         assert!(!message.contains(&long));
+        let edge = "q".repeat(65);
+        let message = refusal(|spec| spec.argv = vec![edge.clone()]);
+        assert!(message.contains("got a relative path of 65 bytes"));
+        assert!(!message.contains(&edge));
     }
 
     #[test]

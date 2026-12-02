@@ -105,6 +105,11 @@ class ApplicationInstallDiagnostics(unittest.TestCase):
                               license_expression="L" * 200)
         self.assertEqual(planned["deployment"]["desired_state"], "Stopped")
 
+    def test_label_length_counts_utf8_bytes(self):
+        self.prepare(name="名" * 66)
+        message = self.refusal(name="名" * 67)
+        self.assertIn("OCI name is 201 bytes, over the 200-byte limit", message)
+
     def test_boundary_values_are_accepted(self):
         planned = self.prepare(
             argv=["/probe"] + ["arg"] * 62 + ["x" * 4096],

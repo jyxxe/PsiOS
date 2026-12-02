@@ -84,7 +84,7 @@ fn valid_image_id(image: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn install_label(field: &str, value: &str) -> Result<()> {
+fn install_label(field: &'static str, value: &str) -> Result<()> {
     require(
         !value.is_empty(),
         "InvalidArgument",
@@ -1876,5 +1876,14 @@ mod tests {
         spec.release_version = "v".repeat(200);
         spec.license_expression = "L".repeat(200);
         validate(&spec).expect("200-byte labels are valid");
+    }
+
+    #[test]
+    fn label_length_counts_utf8_bytes() {
+        let mut spec = install();
+        spec.name = "名".repeat(66);
+        validate(&spec).expect("a 198-byte name is valid");
+        let message = refusal(|spec| spec.name = "名".repeat(67));
+        assert!(message.contains("OCI name is 201 bytes, over the 200-byte limit"));
     }
 }

@@ -139,6 +139,42 @@ command -p mktemp "$@"
         self.assertIn("output directory already exists", result.stderr)
         self.assertFalse(self.started_build())
 
+    def assert_dangling_output_refused(self, suffix):
+        target = self.work / "package-next"
+        output = self.work / "package"
+        output.symlink_to(target.name)
+        result = self.run_tool(str(output) + suffix)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("output directory already exists", result.stderr)
+        self.assertFalse(self.started_build())
+        self.assertEqual(output.readlink(), Path(target.name))
+        self.assertFalse(target.exists())
+
+    def test_dangling_output_link_is_refused_before_packaging(self):
+        self.assert_dangling_output_refused("")
+
+    def test_dangling_output_link_with_trailing_slash_is_refused(self):
+        self.assert_dangling_output_refused("/")
+
+    def test_new_output_in_a_linked_parent_is_published(self):
+        parent = self.work / "builds"
+        parent.mkdir()
+        linked_parent = self.work / "latest"
+        linked_parent.symlink_to(parent.name, target_is_directory=True)
+        result = self.run_tool(str(linked_parent / "package"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((parent / "package" / "SHA256SUMS").is_file())
+
+    def test_relative_output_uses_the_exact_parent_name(self):
+        parent = self.work / "builds\n"
+        parent.mkdir()
+        (self.work / "builds").mkdir()
+        relative = os.path.relpath(parent / "package")
+        result = self.run_tool(relative)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((parent / "package" / "SHA256SUMS").is_file())
+        self.assertFalse((self.work / "builds" / "package").exists())
+
     def test_a_valid_path_still_produces_the_package_and_sums(self):
         out = self.work / "package"
         result = self.run_tool(str(out))

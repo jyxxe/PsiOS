@@ -15,8 +15,20 @@ build_number=12651
 source_sha=18bf46e6e4299e83ddc5645d6448735c4377671954921d11a6e2db4ec397657a
 export SOURCE_DATE_EPOCH=1795420614 LC_ALL=C
 input=$1
-if [ ! -f "$input" ] || [ "$(stat -c %s -- "$input")" != 39335051 ]; then
-    echo "expected the pinned regular llama.cpp source archive" >&2
+if [ ! -e "$input" ] && [ ! -L "$input" ]; then
+    echo "cannot read llama.cpp source archive $input: No such file or directory" >&2
+    exit 2
+fi
+if [ ! -f "$input" ]; then
+    echo "llama.cpp source archive must be a regular file: $input" >&2
+    exit 2
+fi
+if ! size=$(stat -c %s -- "$input"); then
+    echo "cannot measure llama.cpp source archive: $input" >&2
+    exit 2
+fi
+if [ "$size" != 39335051 ]; then
+    echo "llama.cpp source archive $input is $size bytes, expected 39335051" >&2
     exit 2
 fi
 output_parent=$(dirname -- "$2")

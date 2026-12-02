@@ -18,6 +18,7 @@ from model_leases import open_session
 
 ROOT = Path(__file__).resolve().parents[1]
 CTL = "sudo -n -u psios /usr/bin/psiosctl"
+SSH_COMMAND_TIMEOUT = 40
 
 
 @contextlib.contextmanager
@@ -39,21 +40,38 @@ def boot(instance, key, number, *, power_cut=False, launch=None, readiness_timeo
                "-o", "HostKeyAlias=" + instance.name, "-o", "UserKnownHostsFile=" + str(instance / "known_hosts"),
                "psios-admin@127.0.0.1"]
 
-        def run(command, *, check=True, timeout=40, data=None, stdin=None):
+        def run(command, *, check=True, timeout=SSH_COMMAND_TIMEOUT, data=None, stdin=None):
             return subprocess.run(ssh + [command], check=check, input=data, stdin=stdin,
                                   text=True, capture_output=True, timeout=timeout)
+
         try:
             deadline = time.monotonic() + readiness_timeout
+
+            def probe(command):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                try:
+                    return run(command, check=False, timeout=min(SSH_COMMAND_TIMEOUT, remaining))
+                except subprocess.TimeoutExpired:
+                    return None
+
             while time.monotonic() < deadline:
                 if vm.poll() is not None:
                     raise RuntimeError("guest exited before provisioning")
-                status = run("sudo -n test -f /var/lib/psios-provision/complete && systemctl is-active --quiet psiosd && " + CTL + " whoami >/dev/null",
-                             check=False)
-                if status.returncode == 0:
+                status = probe("sudo -n test -f /var/lib/psios-provision/complete && systemctl is-active --quiet psiosd && "
+                               + CTL + " whoami >/dev/null")
+                if status is not None and status.returncode == 0:
                     break
-                if status.returncode != 255 and run("systemctl is-failed --quiet psios-provision", check=False).returncode == 0:
-                    raise RuntimeError(run("sudo -n journalctl -b -u psios-provision -u psiosd --no-pager", check=False).stdout)
-                time.sleep(2)
+                if status is not None and status.returncode != 255:
+                    failed = probe("systemctl is-failed --quiet psios-provision")
+                    if failed is not None and failed.returncode == 0:
+                        journal = probe("sudo -n journalctl -b -u psios-provision -u psiosd --no-pager")
+                        details = journal.stdout if journal is not None else ""
+                        raise RuntimeError(details or "psios-provision failed during guest startup")
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(2, remaining))
             else:
                 raise RuntimeError("guest provisioning readiness timeout")
             yield run

@@ -11,6 +11,7 @@ import unittest
 
 VALIDATOR = Path(__file__).resolve().parents[1] / "docs/v1/tools/validate_package.py"
 BUILDER = VALIDATOR.with_name("build_package.py")
+RESTORE = Path(__file__).resolve().parents[1] / "docs/releases/restore_v1.py"
 CONTRACT_SCOPE = "DocumentationContractsStaticValidationOnly"
 
 
@@ -59,7 +60,7 @@ class DocumentationValidationModes(unittest.TestCase):
 
 
 class DocumentationToolStdout(unittest.TestCase):
-    TOOLS = (BUILDER, VALIDATOR)
+    TOOLS = (BUILDER, VALIDATOR, RESTORE)
 
     def run_tool(self, tool, options, stdout=subprocess.PIPE):
         return subprocess.run(

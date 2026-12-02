@@ -1186,8 +1186,8 @@ function placeWindow(app) {
   const floating = available && app.geometry !== null;
   app.window.classList.toggle("floating", floating);
   if (floating) {
-    app.geometry = constrainWindow(app.geometry, desktopBounds());
-    const { x, y, width, height } = app.geometry;
+    // Fit this viewport while retaining the user's placement for a larger desktop.
+    const { x, y, width, height } = constrainWindow(app.geometry, desktopBounds());
     app.window.style.setProperty("--window-x", x + desktop.scrollLeft + "px");
     app.window.style.setProperty("--window-y", y + desktop.scrollTop + "px");
     app.window.style.setProperty("--window-width", width + "px");
@@ -1215,7 +1215,7 @@ function adjustWindow(app, original, dx, dy, resize) {
     rect.x += dx;
     rect.y += dy;
   }
-  app.geometry = rect;
+  app.geometry = constrainWindow(rect, bounds);
   placeWindow(app);
 }
 

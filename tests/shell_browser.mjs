@@ -378,25 +378,51 @@ async function verifyWindowGeometry() {
   near((await rectangle(window)).x, placed.x);
   near((await rectangle(window)).width, placed.width);
 
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 820, height: 490, deviceScaleFactor: 1, mobile: false,
-  });
-  await waitFor("floating window fits a smaller desktop", `(() => {
-    const area = document.getElementById("desktop").getBoundingClientRect();
-    const rect = document.getElementById("window-node").getBoundingClientRect();
-    return rect.left >= area.left && rect.top >= area.top &&
-      rect.right <= area.right + 1 && rect.bottom <= area.bottom + 1;
-  })()`);
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 360, height: 800, deviceScaleFactor: 1, mobile: false,
-  });
-  await waitFor("normal stacked layout on narrow screens", 'innerWidth === 360 && ' +
-    '!document.querySelector("#window-node").classList.contains("floating") && ' +
-    'document.querySelector("#window-node [data-geometry=resize]").hidden');
+  async function setViewport(size) {
+    await send("Emulation.setDeviceMetricsOverride", size);
+    await waitFor("updated viewport", `innerWidth === ${size.width} && innerHeight === ${size.height}`);
+    // ResizeObserver runs during rendering. Sample the rectangle on the following frame.
+    await send("Runtime.evaluate", { awaitPromise: true,
+      expression: "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))" });
+  }
+  function floatingRect() {
+    return evaluate(`(() => {
+      const desktop = document.getElementById("desktop");
+      const area = desktop.getBoundingClientRect();
+      const rect = document.getElementById("window-node").getBoundingClientRect();
+      return { x: rect.left - area.left, y: rect.top - area.top, width: rect.width, height: rect.height,
+        availableWidth: desktop.clientWidth, availableHeight: desktop.clientHeight };
+    })()`);
+  }
+  function sameRect(actual, expected) {
+    for (const field of ["x", "y", "width", "height"]) near(actual[field], expected[field]);
+  }
+
+  const preferred = await floatingRect();
+  const compact = { ...viewport, width: 820, height: 490 };
+  await setViewport(compact);
+  const fitted = await floatingRect();
+  assert.ok(fitted.width < preferred.width);
+  assert.ok(fitted.x >= 0 && fitted.y >= 0 && fitted.x + fitted.width <= fitted.availableWidth + 1 &&
+    fitted.y + fitted.height <= fitted.availableHeight + 1);
+  await setViewport({ ...viewport, width: 360, height: 800 });
+  assert.ok(await evaluate('!document.querySelector("#window-node").classList.contains("floating") && ' +
+    'document.querySelector("#window-node [data-geometry=resize]").hidden'));
   const narrow = await evaluate("({client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth})");
   assert.equal(narrow.scroll, narrow.client, "stacked layout must fit without horizontal scrolling");
-  await send("Emulation.setDeviceMetricsOverride", viewport);
-  await waitFor("geometry restored on wide screens", 'document.querySelector("#window-node").classList.contains("floating")');
+  await setViewport(viewport);
+  assert.ok(await evaluate('document.querySelector("#window-node").classList.contains("floating")'));
+  sameRect(await floatingRect(), preferred);
+
+  await setViewport(compact);
+  const beforeEdit = await floatingRect();
+  await key(resize, "ArrowLeft", 37);
+  await key(move, "ArrowRight", 39, 8);
+  const adjusted = await floatingRect();
+  near(adjusted.width, beforeEdit.width - 16);
+  near(adjusted.x + adjusted.width, adjusted.availableWidth);
+  await setViewport(viewport);
+  sameRect(await floatingRect(), adjusted);
   await key(resize, "Home", 36);
   assert.ok(await evaluate('!document.querySelector("#window-node").classList.contains("floating")'));
   await key(resize, "ArrowLeft", 37);

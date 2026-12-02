@@ -133,6 +133,42 @@ class WorkItemReviewSignalFixture:
 
 
 class WorkItemReviewSignals(WorkItemReviewSignalFixture, unittest.TestCase):
+    def test_cli_acknowledges_only_delivered_signals_and_replays_the_receipt(self):
+        self.result_grant()
+        signals = [self.call("Signal.Send", self.request(k), self.sender) for k in ("first", "second")]
+        token = self.n.base / "reviewer.token"
+        token.write_text(self.reviewer["token"])
+        token.chmod(0o600)
+
+        def read_one():
+            return self.n.cli(token, "inbox", self.mailbox, "--limit", "1")
+
+        page = read_one()
+        self.assertEqual(page["acked"], 0)
+        self.assertEqual(read_one(), page)
+        skip = subprocess.run([self.n.binaries / "psiosctl", "--socket", self.n.socket, "--token-file", token,
+                               "inbox-ack", self.mailbox, "--previous", "0", "--through", "2"],
+                              capture_output=True, text=True, timeout=5)
+        self.assertEqual(skip.returncode, 1, skip)
+        self.assertEqual(skip.stdout, "")
+        self.assertTrue(skip.stderr.startswith("Conflict:"), skip.stderr)
+        self.assertEqual(read_one(), page)
+
+        for expected in signals:
+            item, = page["items"]
+            self.assertEqual(item["reference"], expected)
+            previous, through = page["acked"], item["signal"]["seq"]
+            args = ("inbox-ack", self.mailbox, "--previous", str(previous), "--through", str(through))
+            receipt = self.n.cli(token, *args)
+            self.assertEqual(receipt["resource_id"], self.mailbox)
+            self.assertEqual(self.n.cli(token, *args), receipt)
+            page = read_one()
+            self.assertEqual(page["acked"], through)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(receipt, self.call("Mailbox.Ack", {
+            "id": self.mailbox, "previous": previous, "through": through,
+        }, self.reviewer))
+
     def test_scoped_reply_is_atomic_and_exact_after_lost_response_and_restart(self):
         n = self.n
         request = self.request("exact-review")

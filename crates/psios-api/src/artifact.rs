@@ -347,9 +347,14 @@ impl Client {
                 ApiError::new("RecoveryRequired", "artifact metadata has no valid size")
             })?;
         if size > max_bytes {
-            return Err(
-                ApiError::new("QuotaExceeded", "artifact exceeds repair byte limit").into(),
-            );
+            return Err(ApiError::new(
+                "QuotaExceeded",
+                format!(
+                    "artifact {} is {size} bytes, over the {max_bytes}-byte repair limit",
+                    reference.resource_id
+                ),
+            )
+            .into());
         }
 
         let origin = input.stream_position().map_err(source_error)?;

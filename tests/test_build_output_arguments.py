@@ -53,6 +53,23 @@ exit 1
             self.run_tool("build-portable-core", ""),
             "output archive path must not be empty")
 
+    def test_help_flags_print_usage_without_starting_a_build(self):
+        tools = ("build-portable-core", "build-local-inference",
+                 "build-host-package", "build-compatibility-core",
+                 "ci-install-ubuntu-packages")
+        for tool in tools:
+            for flag in ("-h", "--help"):
+                with self.subTest(tool=tool, flag=flag):
+                    result = subprocess.run(
+                        ["bash", str(TOOLS / tool), flag], cwd=self.work,
+                        env=self.environment, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("usage:", result.stdout)
+                    self.assertEqual(result.stderr, "")
+                    self.assertFalse(self.log.exists(), "no build command may run for help")
+                    self.assertEqual(sorted(path.name for path in self.work.iterdir()), ["bin"],
+                                     "help must not create output or staging entries")
+
 
 if __name__ == "__main__":
     unittest.main()

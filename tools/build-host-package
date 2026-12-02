@@ -1,6 +1,10 @@
 #!/bin/bash
 # Build a versioned binary package from committed source, outside the checkout.
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    echo "usage: $0 NEW_OUTPUT_DIRECTORY [GIT_REVISION]"
+    exit 0
+fi
 if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "usage: $0 NEW_OUTPUT_DIRECTORY [GIT_REVISION]" >&2
     exit 2

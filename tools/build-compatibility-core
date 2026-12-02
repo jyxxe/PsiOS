@@ -1,6 +1,12 @@
 #!/bin/sh
 # Rebuild the archived workspace while sharing its dependency artifacts.
 set -eu
+case ${1:-} in
+    -h|--help)
+        echo "usage: $0 ARCHIVED_WORKSPACE COMPATIBILITY_TARGET_DIR"
+        exit 0
+        ;;
+esac
 if [ "$#" -ne 2 ]; then
     echo "usage: $0 ARCHIVED_WORKSPACE COMPATIBILITY_TARGET_DIR" >&2
     exit 2

@@ -1,6 +1,12 @@
 #!/bin/sh
 # Build the optional local CPU inference engine using a verified local source archive.
 set -eu
+case ${1:-} in
+    -h|--help)
+        echo "usage: $0 LLAMA_SOURCE_TAR_GZ NEW_OUTPUT_TAR_GZ"
+        exit 0
+        ;;
+esac
 if [ "$#" -ne 2 ]; then
     echo "usage: $0 LLAMA_SOURCE_TAR_GZ NEW_OUTPUT_TAR_GZ" >&2
     exit 2

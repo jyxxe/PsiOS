@@ -57,6 +57,7 @@ def exercise(args, work):
         console.send("exit")
         console.login("root", admin)
         assert console.run("stat -c '%u:%g:%a' /etc/psios/maintenance-console") == "0:0:444"
+        assert console.run("psios-timezone set Asia/Shanghai") == "Asia/Shanghai"
         console.run("printf 'trusted user data' > /root/fixture && printf 'echo persisted-profile' > /root/.profile")
         console.send("poweroff")
         assert console.vm.wait(35) == 0
@@ -78,6 +79,11 @@ def exercise(args, work):
         assert record["format"] == 1 and record["stage"] == "authority"
         assert record["boot_id"] == console.run("cat /proc/sys/kernel/random/boot_id")
         assert console.run("cat /mnt/psios-homes/root/fixture") == "trusted user data"
+        recovery_zone = console.run("psios-timezone show")
+        refusal = console.run("psios-timezone set Europe/Berlin 2>&1; test $? -ne 0")
+        assert "native persistent configuration is not mounted" in refusal, refusal
+        assert console.run("psios-timezone show") == recovery_zone
+        assert console.run("readlink /var/lib/etc/localtime") == "../usr/share/zoneinfo/Asia/Shanghai"
         for mountpoint in ("/var/lib", "/mnt/psios-homes"):
             refusal = console.run(f"touch {mountpoint}/maintenance-write 2>&1; test $? -ne 0")
             assert "Read-only file system" in refusal, refusal
@@ -98,6 +104,7 @@ def exercise(args, work):
         node, receipt, result, boot_id = check_state(console)
         assert node == baseline[0] and receipt["task_id"] == baseline[1]["task_id"] and result == baseline[2]
         assert receipt["deduplicated"] and boot_id not in (record["boot_id"], baseline[3])
+        assert console.run("psios-timezone show") == "Asia/Shanghai"
         shutdown(console, admin)
     check_clean_shutdown(disk)
     print("PASS authenticated native maintenance, read-only state and home, safe refusal and recovery of the same Core Task")

@@ -1505,7 +1505,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
 def build(args):
     output = args.output.absolute()
     if os.path.lexists(output):
-        raise ValueError("output already exists")
+        raise ValueError(f"output already exists: {output}")
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-disk-") as tmp:
         work = Path(tmp)
         disk = work / "installed.raw"

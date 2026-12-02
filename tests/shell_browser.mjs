@@ -1237,16 +1237,38 @@ async function test() {
     return;
   }
   if (input.chatSend) {
+    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    async function refreshHistory() {
+      // Wait for a newly rendered history page, even when its contents are identical.
+      await evaluate('document.querySelector("#chat-content").firstElementChild.dataset.beforeRefresh = "true"');
+      await keyboardActivate('#window-chat [data-action="refresh"]');
+      await waitFor("reloaded chat history and composer",
+        'document.querySelector("#chat-content > :is(.empty, .chat-thread):not([data-before-refresh])") && ' +
+        '!document.querySelector("#chat-composer").hidden');
+    }
     await click("#nav-chat");
     await waitFor("writable conversation", 'document.querySelector("#chat-rows button") !== null');
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("enabled composer", '!document.querySelector("#chat-composer").hidden');
     if (input.chatThreadRoot) {
+      await evaluate('document.querySelector("#chat-draft").value = "仅属于主会话的草稿"');
       await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
       await waitFor("thread composer", '!document.querySelector("#chat-thread-back").hidden && ' +
         '!document.querySelector("#chat-composer").hidden');
+      assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     }
-    await evaluate('document.querySelector("#chat-draft").value = "唯一一条交接消息"');
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.insertText", { text: "唯一一条交接" });
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").value === "唯一一条交接" && ' +
+      '!document.querySelector("#chat-draft").readOnly && !document.querySelector("#chat-send").disabled'));
+    assert.equal(count("/api/chat-prepare"), 0);
+    assert.equal(count("/api/chat-send"), 0);
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.insertText", { text: "消息" });
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "唯一一条交接消息");
     await click("#chat-send");
     await waitFor("lost send receipt", 'document.querySelector("#chat-send-status").textContent.includes("待核实")');
     assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
@@ -1255,7 +1277,12 @@ async function test() {
     const signal = Buffer.alloc(1);
     assert.equal(readSync(input.control_fd, signal), 1);
     assert.equal(signal.toString(), "K");
-    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
+      'document.querySelector("#chat-draft").value === "唯一一条交接消息" && ' +
+      'document.querySelector("#chat-send").textContent === "核对并重试" && !document.querySelector("#chat-send").disabled && ' +
+      'Array.from(document.querySelectorAll(".chat-entry p")).at(-1)?.textContent === "唯一一条交接消息"'));
+    assert.equal(count("/api/chat-prepare"), 1);
     assert.equal(count("/api/chat-send"), 1);
     await click("#chat-send");
     await waitFor("authoritative send after retry", 'document.querySelector("#chat-send-status").textContent === "已记录发送回执。" && ' +
@@ -1264,8 +1291,10 @@ async function test() {
     assert.equal(count("/api/chat-send"), 2);
     assert.ok(await evaluate('document.querySelectorAll(".chat-entry").length === ' + (input.chatThreadRoot ? 2 : 1) +
       ' && !document.querySelector("#chat-draft").value'));
+    await evaluate('document.querySelector("#chat-draft").value = "退出时清除"');
     await click("#logout");
     await waitFor("closed Chat session", 'document.querySelector("#workspace").hidden');
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     assert.deepEqual(exceptions, []);
     return;
   }

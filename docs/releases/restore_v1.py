@@ -45,8 +45,8 @@ def file_digest(path: Path) -> str:
     return hashed.hexdigest()
 
 
-def rebuild(directory: Path) -> Path:
-    temp_fd, temp_name = tempfile.mkstemp(prefix="psios-v1-", suffix=".zip", dir=directory)
+def rebuild(directory: Path, *, temp_dir: Path | None = None) -> Path:
+    temp_fd, temp_name = tempfile.mkstemp(prefix="psios-v1-", suffix=".zip", dir=temp_dir)
     temp_path = Path(temp_name)
     os.close(temp_fd)
     full_hash = hashlib.sha256()
@@ -153,7 +153,8 @@ def main() -> None:
     releases = Path(__file__).resolve().parent
     docs_root = releases.parent / "v1"
     try:
-        temp = rebuild(releases)
+        # Only a ZIP published with os.replace needs to be staged on the destination filesystem.
+        temp = rebuild(releases, temp_dir=releases if args.write_zip else None)
     except (OSError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{parser.prog}: cannot rebuild documentation ZIP: {error}\n")
     try:

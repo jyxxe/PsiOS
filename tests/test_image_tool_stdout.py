@@ -8,7 +8,15 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     REPO / "images" / "qemu" / "create.py",
+    REPO / "images" / "qemu" / "run.py",
+    REPO / "images" / "native" / "activate_update.py",
+    REPO / "images" / "native" / "backup.py",
     REPO / "images" / "native" / "create.py",
+    REPO / "images" / "native" / "inspect_gpt.py",
+    REPO / "images" / "native" / "install.py",
+    REPO / "images" / "native" / "repair_gpt.py",
+    REPO / "images" / "native" / "select_update.py",
+    REPO / "images" / "native" / "stage_update.py",
 )
 
 

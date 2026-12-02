@@ -406,37 +406,54 @@ impl Config {
                 "owner client settings require an explicit owner peer UID",
             )?;
         }
-        for p in [
-            &self.state_dir,
-            &self.witness_dir,
-            &self.socket,
-            &self.docker_socket,
+        for (field, p) in [
+            ("state_dir", &self.state_dir),
+            ("witness_dir", &self.witness_dir),
+            ("socket", &self.socket),
+            ("docker_socket", &self.docker_socket),
         ]
         .into_iter()
         .chain(
             self.owner_client
                 .iter()
-                .map(|client| &client.credential_file),
+                .map(|client| ("credential_file", &client.credential_file)),
         ) {
             require(
-                p.is_absolute()
-                    && p.components().all(|c| {
-                        matches!(
-                            c,
-                            std::path::Component::Normal(_) | std::path::Component::RootDir
-                        )
-                    })
-                    && p.file_name().is_some(),
+                p.is_absolute(),
                 "InvalidArgument",
-                "use absolute normalized configuration paths",
+                &format!("configuration {field} path {p:?} must be an absolute path"),
+            )?;
+            require(
+                !p.components().any(|c| c == std::path::Component::ParentDir),
+                "InvalidArgument",
+                &format!("configuration {field} path {p:?} must not contain \"..\" components"),
+            )?;
+            require(
+                p.file_name().is_some(),
+                "InvalidArgument",
+                &format!("configuration {field} path {p:?} must not be the filesystem root"),
             )?;
         }
-        require(
-            !self.state_dir.starts_with(&self.witness_dir)
-                && !self.witness_dir.starts_with(&self.state_dir),
-            "InvalidArgument",
-            "witness must be outside state directory",
-        )?;
+        if self.witness_dir.starts_with(&self.state_dir) {
+            require(
+                false,
+                "InvalidArgument",
+                &format!(
+                    "witness directory {:?} must not be inside state directory {:?}",
+                    self.witness_dir, self.state_dir
+                ),
+            )?;
+        }
+        if self.state_dir.starts_with(&self.witness_dir) {
+            require(
+                false,
+                "InvalidArgument",
+                &format!(
+                    "state directory {:?} must not be inside witness directory {:?}",
+                    self.state_dir, self.witness_dir
+                ),
+            )?;
+        }
         require(
             self.owner_client.as_ref().is_none_or(|client| {
                 !client.credential_file.starts_with(&self.state_dir)

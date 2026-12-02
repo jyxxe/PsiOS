@@ -93,6 +93,33 @@ class CliPaths(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result)
                     self.assertFalse(result.stdout, result)
 
+    def test_state_file_is_rejected_as_a_directory_before_credentials(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "state-file"
+            state.write_text("not a directory\n")
+            for label, option in (("file", state), ("file parent", state / "child")):
+                with self.subTest(state=label):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "--state", str(option),
+                         "--token-file", str(base / "absent.token"), "list"],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    self.assertIn(b"InvalidArgument: --state must be a directory: ", result.stderr)
+                    self.assertIn(str(option).encode(), result.stderr)
+                    self.assertNotIn(b"credential", result.stderr)
+            directory = base / "state"
+            directory.mkdir()
+            accepted = subprocess.run(
+                [binaries / "psiosctl", "--state", str(directory),
+                 "--token-file", str(base / "absent.token"), "list"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+            self.assertEqual(accepted.returncode, 1, accepted)
+            self.assertIn(b"cannot read credential file", accepted.stderr)
+
     def test_successful_command_is_unaffected_by_an_unwritable_stderr(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp, open("/dev/full", "wb") as sink:

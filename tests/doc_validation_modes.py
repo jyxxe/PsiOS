@@ -541,5 +541,123 @@ class DocumentationGeneratorStdout(StdoutFailureAssertions):
                               "tools/build_package.py", "tools/validate_package.py"])
 
 
+HISTORICAL_READER = """
+import importlib.util
+import json
+from pathlib import Path
+import sys
+spec = importlib.util.spec_from_file_location('psios_document_validator', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+if sys.argv[3] != '--default-root':
+    module.ROOT = Path(sys.argv[3])
+delivery = None if sys.argv[2] == '--auto' else Path(sys.argv[2])
+try:
+    records = module.historical_sources({'sources/archive/space-unified-v0.6.md'}, delivery)
+except (OSError, ValueError) as error:
+    print(type(error).__name__ + ': ' + str(error))
+    raise SystemExit(1)
+print(json.dumps({'files': len(records), 'lines': sum(len(lines) for lines in records.values())}))
+"""
+
+
+class HistoricalSourceInputs(unittest.TestCase):
+    def read_original(self, delivery, root=None):
+        arguments = [sys.executable, '-B', '-c', HISTORICAL_READER, str(VALIDATOR),
+                     str(delivery) if delivery is not None else '--auto',
+                     str(root) if root is not None else '--default-root']
+        try:
+            return subprocess.run(arguments, capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            raise self.failureException(f'historical_sources blocked on {delivery or root}') from None
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires POSIX FIFOs')
+    def test_fifo_originals_are_rejected_without_waiting_for_a_writer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            fifo = work / 'original.fifo'
+            os.mkfifo(fifo)
+            alias = work / 'original-link.zip'
+            alias.symlink_to(fifo.name)
+            root = work / 'default' / 'v1'
+            root.mkdir(parents=True)
+            volumes = root.parent / 'releases'
+            volumes.mkdir()
+            first = volumes / 'PsiOS-v1.0.0-docs-2026-11-22.zip.part01'
+            os.mkfifo(first)
+            cases = [('explicit', fifo, None), ('symlink', alias, None), ('discovered', None, root)]
+            for name, delivery, package in cases:
+                with self.subTest(source=name):
+                    result = self.read_original(delivery, package)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('regular file', result.stdout)
+                    self.assertIn(str(delivery or first), result.stdout)
+
+    def test_directory_and_device_are_rejected_as_non_regular_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory)]
+            if os.name == 'posix':
+                paths.append(Path(os.devnull))
+            for path in paths:
+                with self.subTest(path=path):
+                    result = self.read_original(path)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('regular file', result.stdout)
+                    self.assertIn(str(path), result.stdout)
+
+    def test_regular_files_and_their_aliases_reach_the_digest_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            original = work / 'original delivery.zip'
+            original.write_bytes(b'not the trusted archive')
+            paths = [original]
+            if os.name == 'posix':
+                alias = work / 'delivery-link.zip'
+                alias.symlink_to(original.name)
+                paths.append(alias)
+            for path in paths:
+                with self.subTest(path=path):
+                    result = self.read_original(path)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('Original delivery SHA-256 mismatch', result.stdout)
+
+    def test_oversized_regular_original_keeps_the_published_length_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            oversized = Path(directory) / 'oversized.zip'
+            with oversized.open('wb') as source:
+                source.truncate(5566789)
+            result = self.read_original(oversized)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Original delivery exceeds its published length', result.stdout)
+
+    def test_missing_original_keeps_the_path_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / 'missing.zip'
+            result = self.read_original(missing)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('FileNotFoundError', result.stdout)
+            self.assertIn(str(missing), result.stdout)
+
+
+class OriginalDeliveryCli(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires POSIX FIFOs')
+    def test_cli_reports_a_fifo_original_as_a_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            fifo = work / 'original.fifo'
+            os.mkfifo(fifo)
+            report = work / 'report.json'
+            result = subprocess.run([sys.executable, '-B', str(VALIDATOR), '--original-delivery', str(fifo),
+                                     '--report', str(report)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            summary = json.loads(result.stdout)
+            details = json.loads(report.read_text())
+            self.assertEqual(summary['result'], 'Failed')
+            self.assertEqual(details['scope'], 'DocumentationPackageStaticValidationOnly')
+            failures = [item for item in summary['failures'] if item['scope'] == 'original delivery']
+            self.assertTrue(any('regular file' in item['message'] and str(fifo) in item['message']
+                                for item in failures), failures)
+
+
 if __name__ == "__main__":
     unittest.main()

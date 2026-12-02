@@ -25,7 +25,7 @@ class DocumentArchiveMembers(unittest.TestCase):
         self.builder = tools / BUILDER.name
         shutil.copyfile(BUILDER, self.builder)
         # The tiny fixture has no schemas or historical delivery to validate.
-        (tools / "validate_package.py").write_text("requirements = strict_load = None\n")
+        (tools / "validate_package.py").write_text("load_legacy_registry = requirements = strict_load = None\n")
         self.manifest = self.package / "MANIFEST.sha256"
         self.archive = Path(temp.name) / "delivery.zip"
         self.report = self.package / "validation-report.json"

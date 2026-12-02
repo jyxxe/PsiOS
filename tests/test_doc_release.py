@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from unittest.mock import patch
 
@@ -38,6 +39,30 @@ class DocumentationReleaseTests(unittest.TestCase):
                     self.assertIn(reason, result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
                     self.assertFalse(list(root.glob("psios-v1-*.zip")))
+
+    def test_current_manifest_must_cover_each_restored_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree = root / "docs"
+            tree.mkdir()
+            archive = root / "delivery.zip"
+            name = "oversized.json"
+            payload = b"{}\n"
+            chapter = b"# Chapter\n"
+            chapter_row = f"{release.digest(chapter)}  chapter.md\n"
+            restored_row = f"{release.digest(payload)}  {name}\n"
+            (tree / "chapter.md").write_bytes(chapter)
+            manifest = tree / "MANIFEST.sha256"
+            manifest.write_text(chapter_row, encoding="utf-8")
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr(f"PsiOS-v1/{name}", payload)
+                output.writestr("PsiOS-v1/MANIFEST.sha256", restored_row)
+            with mock.patch.object(release, "RESTORED", {name: release.digest(payload)}):
+                with self.assertRaisesRegex(RuntimeError, "Current manifest is missing restored files: oversized"):
+                    release.restore_from_zip(archive, tree, False, True)
+                self.assertEqual((tree / name).read_bytes(), payload)
+                manifest.write_text(chapter_row + restored_row, encoding="utf-8")
+                self.assertEqual(release.restore_from_zip(archive, tree, False, True), 0)
 
     def test_original_archive_amended_tree_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:

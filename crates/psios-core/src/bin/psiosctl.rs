@@ -1808,12 +1808,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             id,
             cursor,
             limit,
-        } => c.resource_snapshot(
-            kind.as_deref(),
-            id.as_deref(),
-            cursor.as_deref(),
-            limit,
-        )?,
+        } => c.resource_snapshot(kind.as_deref(), id.as_deref(), cursor.as_deref(), limit)?,
         Cmd::Watch { cursor, wait_ms } => c.watch_resources(&cursor, None, wait_ms)?,
         Cmd::EventOffset { consumer } => c.event_offset(&consumer)?,
         Cmd::EventAck {

@@ -11,6 +11,7 @@ from collections import Counter
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -407,6 +408,30 @@ def make_zip(target):
                       'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'crc':'Passed'},ensure_ascii=False))
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null=os.open(os.devnull,os.O_WRONLY)
+        try:
+            os.dup2(null,sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError,ValueError):
+        pass
+
+
+def stdout_error(error):
+    return f'cannot write result to stdout: {error.strerror or error} (os error {error.errno})'
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     mode = ap.add_mutually_exclusive_group()
@@ -424,4 +449,10 @@ def main():
                       'offline_html_bytes':(ROOT/'html/index.html').stat().st_size}))
 
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

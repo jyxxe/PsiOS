@@ -1,5 +1,6 @@
 """Exercise the v1 validation CLI with the documentation dependencies installed."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import unittest
 
 
 VALIDATOR = Path(__file__).resolve().parents[1] / "docs/v1/tools/validate_package.py"
+BUILDER = VALIDATOR.with_name("build_package.py")
 CONTRACT_SCOPE = "DocumentationContractsStaticValidationOnly"
 
 
@@ -54,6 +56,56 @@ class DocumentationValidationModes(unittest.TestCase):
             summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
             self.assertEqual([failure["scope"] for failure in summary["failures"]],
                              ["digest-vector:" + first["contract"]])
+
+
+class DocumentationToolStdout(unittest.TestCase):
+    TOOLS = (BUILDER, VALIDATOR)
+
+    def run_tool(self, tool, options, stdout=subprocess.PIPE):
+        return subprocess.run(
+            [sys.executable, "-B", str(tool), *options],
+            stdout=stdout, stderr=subprocess.PIPE, text=True,
+        )
+
+    def assert_stdout_failure(self, result):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertRegex(lines[0], r"^cannot write result to stdout: .+ \(os error \d+\)$")
+        self.assertNotIn("Exception ignored", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_help_succeeds_on_writable_stdout(self):
+        for tool in self.TOOLS:
+            with self.subTest(tool=tool.name):
+                result = self.run_tool(tool, ["--help"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertTrue(result.stdout.startswith("usage: "), result.stdout[:80])
+
+    @unittest.skipUnless(os.name == "posix" and Path("/dev/full").exists(), "requires /dev/full")
+    def test_full_device_reports_one_stdout_failure(self):
+        for tool in self.TOOLS:
+            with self.subTest(tool=tool.name), open("/dev/full", "w") as full:
+                self.assert_stdout_failure(self.run_tool(tool, ["--help"], stdout=full))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX pipes")
+    def test_closed_pipe_reports_one_stdout_failure(self):
+        for tool in self.TOOLS:
+            with self.subTest(tool=tool.name):
+                read_fd, write_fd = os.pipe()
+                os.close(read_fd)
+                try:
+                    result = self.run_tool(tool, ["--help"], stdout=write_fd)
+                finally:
+                    os.close(write_fd)
+                self.assert_stdout_failure(result)
+
+    @unittest.skipUnless(os.name == "posix" and Path("/dev/full").exists(), "requires /dev/full")
+    def test_result_output_failure_is_reported(self):
+        with open("/dev/full", "w") as full:
+            result = self.run_tool(VALIDATOR, ["--contracts-only"], stdout=full)
+        self.assert_stdout_failure(result)
 
 
 if __name__ == "__main__":

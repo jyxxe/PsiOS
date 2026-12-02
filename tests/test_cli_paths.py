@@ -766,6 +766,56 @@ class CliPaths(unittest.TestCase):
                     for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE"):
                         self.assertNotIn(leak, result.stderr)
 
+    def test_model_decision_directory_errors_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = base / "token"
+            token.write_bytes(b"tok\n")
+            token.chmod(0o600)
+            model = base / "model.json"
+            model.write_bytes(
+                b'{"resource_id":"m","version":"v1","digest":"sha256:'
+                + b"a" * 64 + b'"}\n')
+            absent = base / "absent"
+            plain = base / "plain"
+            plain.write_bytes(b"")
+            public = base / "public"
+            public.mkdir()
+            public.chmod(0o755)
+            worker = [str(binaries / "psiosctl"), "--socket", str(base / "absent.sock"),
+                      "--token-file", str(token), "model-worker", str(model),
+                      "--decision-dir"]
+            step = [str(binaries / "psiosctl"), "--socket", str(base / "absent.sock"),
+                    "--token-file", str(token), "model-step", "session", "--key", "key",
+                    "--decision-dir"]
+            for label, command in (("worker", worker), ("step", step)):
+                for directory, code, reason in (
+                    (absent, b"StorageUnavailable", b"No such file or directory"),
+                    (plain, b"StorageUnavailable", b"Not a directory"),
+                    (public, b"PermissionDenied", b"private"),
+                ):
+                    with self.subTest(entry=label, case=directory.name):
+                        result = subprocess.run(
+                            [*command, str(directory)], capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, 1, result)
+                        self.assertFalse(result.stdout, result)
+                        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                        self.assertIn(os.fsencode(directory), result.stderr)
+                        self.assertIn(code, result.stderr)
+                        self.assertIn(reason, result.stderr)
+                        self.assertNotIn(b"panicked", result.stderr)
+            # A private directory still opens the journal, so the error comes from
+            # the absent daemon rather than the decision directory.
+            private = base / "private"
+            private.mkdir()
+            private.chmod(0o700)
+            result = subprocess.run(
+                [*step, str(private)], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn(b"DependencyUnavailable", result.stderr)
+            self.assertNotIn(b"provider decision directory", result.stderr)
+
     def test_named_input_path_with_newlines_stays_on_one_line(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

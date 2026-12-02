@@ -5,7 +5,13 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, open, openat, renameat_with
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
-use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{
+    fs::File,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const PENDING: &str = "psios-model-pending.json";
 const STAGING: &str = ".psios-model-pending.tmp";
@@ -14,8 +20,12 @@ const FILE_LIMIT: u64 = RECORD_LIMIT + 256;
 const LATE_DECISION_FORMAT: u32 = 4;
 const DECISION_REJECTION_FORMAT: u32 = 5;
 
-fn storage_error(_: impl std::fmt::Display) -> Box<ApiError> {
-    ApiError::new("StorageUnavailable", "provider decision journal I/O failed").into()
+fn journal_error(path: &Path, error: impl std::fmt::Display) -> Box<ApiError> {
+    ApiError::new(
+        "StorageUnavailable",
+        format!("cannot use provider decision directory {path:?}: {error}"),
+    )
+    .into()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,10 +153,13 @@ impl Pending {
     }
 }
 
-struct Journal(File);
+struct Journal {
+    dir: File,
+    path: PathBuf,
+}
 impl Drop for Journal {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = self.dir.unlock();
     }
 }
 impl Journal {
@@ -157,43 +170,52 @@ impl Journal {
                 OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
-            .map_err(storage_error)?,
+            .map_err(|error| journal_error(path, error))?,
         );
-        let meta = dir.metadata().map_err(storage_error)?;
+        let meta = dir.metadata().map_err(|error| journal_error(path, error))?;
         if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
             return Err(ApiError::new(
                 "PermissionDenied",
-                "expected a private, owned provider directory",
+                format!("expected a private, owned provider decision directory: {path:?}"),
             )
             .into());
         }
-        dir.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => {
-                ApiError::new("Conflict", "provider journal already in use").into()
-            }
-            std::fs::TryLockError::Error(e) => storage_error(e),
+        dir.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => ApiError::new(
+                "Conflict",
+                format!("provider journal already in use: {path:?}"),
+            )
+            .into(),
+            std::fs::TryLockError::Error(error) => journal_error(path, error),
         })?;
         // A staging record that never reached the atomic rename was never sent.
         match unlinkat(&dir, STAGING, AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => {}
-            Err(e) => return Err(storage_error(e)),
+            Err(error) => return Err(journal_error(path, error)),
         }
-        Ok(Self(dir))
+        Ok(Self {
+            dir,
+            path: path.to_path_buf(),
+        })
+    }
+
+    fn error(&self, error: impl std::fmt::Display) -> Box<ApiError> {
+        journal_error(&self.path, error)
     }
 
     fn pending(&self) -> ApiResult<Option<Pending>> {
         let fd = match openat(
-            &self.0,
+            &self.dir,
             PENDING,
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
         ) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(None),
-            Err(e) => return Err(storage_error(e)),
+            Err(error) => return Err(self.error(error)),
         };
         let f = File::from(fd);
-        let m = f.metadata().map_err(storage_error)?;
+        let m = f.metadata().map_err(|error| self.error(error))?;
         if !m.is_file()
             || m.nlink() != 1
             || m.mode() & 0o077 != 0
@@ -209,7 +231,7 @@ impl Journal {
         let mut bytes = Vec::new();
         f.take(FILE_LIMIT + 1)
             .read_to_end(&mut bytes)
-            .map_err(storage_error)?;
+            .map_err(|error| self.error(error))?;
         if bytes.len() as u64 > FILE_LIMIT {
             return Err(ApiError::new(
                 "RecoveryRequired",
@@ -220,7 +242,7 @@ impl Journal {
         let record = Pending::from_journal(&bytes)?;
         // A previous fsync of the renamed directory entry may have returned an
         // error. Establish its durability before allowing any retransmission.
-        self.0.sync_all().map_err(storage_error)?;
+        self.dir.sync_all().map_err(|error| self.error(error))?;
         Ok(Some(record))
     }
 
@@ -235,27 +257,33 @@ impl Journal {
         let envelope = JournalEnvelope {
             journal_version: 1,
             record_sha256: &sha256(record),
-            record: serde_json::from_slice(record).map_err(storage_error)?,
+            record: serde_json::from_slice(record).map_err(|error| self.error(error))?,
         };
         let mut f = File::from(
             openat(
-                &self.0,
+                &self.dir,
                 STAGING,
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                 Mode::RUSR | Mode::WUSR,
             )
-            .map_err(storage_error)?,
+            .map_err(|error| self.error(error))?,
         );
-        serde_json::to_writer(&mut f, &envelope).map_err(storage_error)?;
-        f.sync_all().map_err(storage_error)?;
-        renameat_with(&self.0, STAGING, &self.0, PENDING, RenameFlags::NOREPLACE)
-            .map_err(storage_error)?;
-        self.0.sync_all().map_err(storage_error)
+        serde_json::to_writer(&mut f, &envelope).map_err(|error| self.error(error))?;
+        f.sync_all().map_err(|error| self.error(error))?;
+        renameat_with(
+            &self.dir,
+            STAGING,
+            &self.dir,
+            PENDING,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|error| self.error(error))?;
+        self.dir.sync_all().map_err(|error| self.error(error))
     }
 
     fn remove(&self) -> ApiResult<()> {
-        unlinkat(&self.0, PENDING, AtFlags::empty()).map_err(storage_error)?;
-        self.0.sync_all().map_err(storage_error)
+        unlinkat(&self.dir, PENDING, AtFlags::empty()).map_err(|error| self.error(error))?;
+        self.dir.sync_all().map_err(|error| self.error(error))
     }
 }
 

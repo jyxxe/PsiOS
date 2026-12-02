@@ -310,9 +310,14 @@ pub fn extend(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
         "InvalidArgument",
         "invalid new turn limit",
     )?;
+    // Non-operator pause reasons stay on Cancelled records, so turn-limit extension
+    // must require an active Paused session with Known outcome before resuming it.
+    let turn_limit_paused = state(&s) == "Paused"
+        && s.body["pause_reason"] == "ModelTurnLimit"
+        && s.body["outcome_knowledge"] == "Known";
     require(
         matches!(state(&s), "AwaitingModel" | "ModelInFlight" | "WaitingTask")
-            || s.body["pause_reason"] == "ModelTurnLimit"
+            || turn_limit_paused
             || pause::parked(&s)
             || inference::not_started(&s),
         "PreconditionFailed",
@@ -320,10 +325,7 @@ pub fn extend(db: &Db<'_>, actor: &str, p: &Value) -> Result<Value> {
     )?;
     let mut b = s.body.clone();
     b["max_turns"] = json!(p.max_turns);
-    if state(&s) == "Paused"
-        && s.body["pause_reason"] == "ModelTurnLimit"
-        && s.body["outcome_knowledge"] == "Known"
-    {
+    if turn_limit_paused {
         b["lifecycle"] = json!("AwaitingModel");
         b.as_object_mut().unwrap().remove("pause_reason");
     }
@@ -1108,4 +1110,193 @@ pub fn check_dispatch(db: &Db<'_>, t: &Doc) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extend_rejects_cancelled_and_unknown_turn_limit_sessions_while_resuming_paused_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = Config::local(&directory.path().join("core"));
+        Store::init(&cfg).unwrap();
+        let mut store = Store::open(cfg.clone()).unwrap();
+        let actor = policy::OWNER;
+
+        let (cancelled_id, resumed_id) = store
+            .transaction("extend-turn-limit-setup", |db| {
+                let grant = policy::grant(
+                    db,
+                    actor,
+                    &json!({
+                        "principal_id": actor,
+                        "actions": ["model.serve", "session.run", "task.submit", "task.read", "system.status"],
+                        "model_calls": 6,
+                        "units": 4,
+                        "ttl_seconds": 180,
+                    }),
+                )?;
+                let model_ref = model(
+                    db,
+                    actor,
+                    &json!({
+                        "name": "extend-model",
+                        "revision": "1",
+                        "provider_principal_id": actor,
+                        "lease_seconds": 60,
+                        "max_context_bytes": 16384,
+                        "max_output_bytes": 2048,
+                    }),
+                )?;
+                let skill_ref = skill(
+                    db,
+                    actor,
+                    &json!({
+                        "name": "extend-skill",
+                        "version": "1",
+                        "license": "0BSD",
+                        "source": "fixture",
+                        "tools": ["system.status"],
+                        "instructions": "Report status.",
+                    }),
+                )?;
+                let create = |key| {
+                    open(
+                        db,
+                        actor,
+                        &json!({
+                            "goal": "Check turn limit extend rules",
+                            "key": key,
+                            "model_ref": model_ref,
+                            "skill_ref": skill_ref,
+                            "delegation_id": grant["delegation_ref"]["resource_id"],
+                            "context_policy": "ReferencesOnly",
+                            "max_turns": 1,
+                            "provider_queue": true,
+                        }),
+                    )
+                };
+                let cancelled_session = create("cancelled-turn-limit")?;
+                let resumed_session = create("resumed-turn-limit")?;
+                let cancelled_id = cancelled_session["reference"]["resource_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let resumed_id = resumed_session["reference"]["resource_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+
+                // Consume turn 1 on both queued sessions and expire their non-strict leases
+                // so queue::claim_next pauses both at ModelTurnLimit with outcome_knowledge=Known.
+                let first = claim_next(db, actor, &json!({"model_ref": model_ref, "key": "turn-1a"}))?;
+                let second = claim_next(db, actor, &json!({"model_ref": model_ref, "key": "turn-1b"}))?;
+                for lease in [
+                    first["lease_id"].as_str().unwrap(),
+                    second["lease_id"].as_str().unwrap(),
+                ] {
+                    db.c.execute(
+                        "UPDATE session_turns SET deadline_boot_ms=0 WHERE lease=?1",
+                        [lease],
+                    )?;
+                }
+                let next = claim_next(db, actor, &json!({"model_ref": model_ref, "key": "pause-both"}))?;
+                assert_eq!(next, json!({"available": false}));
+
+                for sid in [&cancelled_id, &resumed_id] {
+                    let paused = get(db, actor, &json!({"id": sid}))?;
+                    assert_eq!(paused["session"]["lifecycle"], "Paused");
+                    assert_eq!(paused["session"]["pause_reason"], "ModelTurnLimit");
+                    assert_eq!(paused["session"]["outcome_knowledge"], "Known");
+                }
+
+                // Cancel the first session; non-operator pause_reason remains on the record.
+                let paused = get(db, actor, &json!({"id": &cancelled_id}))?;
+                let cancelled = cancel(
+                    db,
+                    actor,
+                    &json!({
+                        "id": &cancelled_id,
+                        "expected_resource_version": paused["reference"]["version"],
+                    }),
+                )?;
+                assert_eq!(cancelled["session"]["lifecycle"], "Cancelled");
+                assert_eq!(cancelled["session"]["pause_reason"], "ModelTurnLimit");
+                assert_eq!(cancelled["session"]["max_turns"], 1);
+
+                // Session.Extend must reject the terminal Cancelled session without mutating it.
+                let err = extend(
+                    db,
+                    actor,
+                    &json!({
+                        "id": &cancelled_id,
+                        "expected_resource_version": cancelled["reference"]["version"],
+                        "max_turns": 2,
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(err.0.code, "PreconditionFailed");
+                let after = get(db, actor, &json!({"id": &cancelled_id}))?;
+                assert_eq!(after["reference"], cancelled["reference"]);
+                assert_eq!(after["session"]["lifecycle"], "Cancelled");
+                assert_eq!(after["session"]["max_turns"], 1);
+
+                // An active Paused/ModelTurnLimit/Known session still extends and resumes.
+                let paused = get(db, actor, &json!({"id": &resumed_id}))?;
+                let extended = extend(
+                    db,
+                    actor,
+                    &json!({
+                        "id": &resumed_id,
+                        "expected_resource_version": paused["reference"]["version"],
+                        "max_turns": 2,
+                    }),
+                )?;
+                assert_eq!(extended["session"]["lifecycle"], "AwaitingModel");
+                assert_eq!(extended["session"]["max_turns"], 2);
+                assert!(extended["session"].get("pause_reason").is_none());
+
+                Ok((cancelled_id, resumed_id))
+            })
+            .unwrap();
+
+        drop(store);
+        Store::verify(&cfg, directory.path(), 64 * 1024 * 1024).unwrap();
+
+        // Defensive invariant: a Paused/ModelTurnLimit record whose outcome_knowledge is not
+        // Known must also be rejected rather than incrementing max_turns while staying Paused.
+        let mut store = Store::open(cfg).unwrap();
+        store
+            .transaction("extend-rejects-unknown-turn-limit", |db| {
+                let doc = db.of(&resumed_id, "Session")?;
+                let mut body = doc.body.clone();
+                body["lifecycle"] = json!("Paused");
+                body["pause_reason"] = json!("ModelTurnLimit");
+                body["outcome_knowledge"] = json!("Unknown");
+                let unknown = db.status(&doc, body)?;
+
+                let err = extend(
+                    db,
+                    actor,
+                    &json!({
+                        "id": &resumed_id,
+                        "expected_resource_version": unknown.version(),
+                        "max_turns": 3,
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(err.0.code, "PreconditionFailed");
+                let after = db.of(&resumed_id, "Session")?;
+                assert_eq!(after.reference(), unknown.reference());
+                assert_eq!(after.body["max_turns"], 2);
+
+                // The earlier cancelled session remains untouched across reopen too.
+                let still_cancelled = db.of(&cancelled_id, "Session")?;
+                assert_eq!(still_cancelled.body["lifecycle"], "Cancelled");
+                assert_eq!(still_cancelled.body["max_turns"], 1);
+                Ok(())
+            })
+            .unwrap();
+    }
 }

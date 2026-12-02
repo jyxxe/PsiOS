@@ -399,6 +399,8 @@ class ShellTests(unittest.TestCase):
         original = "原始内容\n"
         replacement = "新内容\n第二行\t正文\n"
         (root / name).write_text(original)
+        (root / "a-empty.txt").write_bytes(b"")
+        (root / "a-bom-only.txt").write_bytes(b"\xef\xbb\xbf")
         (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
         (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
         (root / "a-big.txt").write_bytes(b"x" * 7000)
@@ -449,7 +451,7 @@ class ShellTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_files_navigation_rechecks_its_grant_after_restoring(self):
-        _, grant, binding = self.file_volume()
+        root, grant, binding = self.file_volume()
         shell = self.shell(files=binding)
         parent, child = socket.socketpair()
         with parent, child:
@@ -463,6 +465,9 @@ class ShellTests(unittest.TestCase):
                 try:
                     browser.stdin.write(json.dumps(args).encode())
                     browser.stdin.close()
+                    self.assertEqual(parent.recv(1), b"M")
+                    (root / "added.txt").write_text("added between pages")
+                    parent.sendall(b"K")
                     self.assertEqual(parent.recv(1), b"R")
                     self.node.call("Grant.Revoke", target(grant["grant_ref"]))
                     parent.sendall(b"K")
@@ -1753,7 +1758,10 @@ class ShellTests(unittest.TestCase):
             methods = ["Principal.WhoAmI", "Conversation.List", "Message.List"]
             if thread:
                 methods.append("Message.List")
-            methods.extend(["Message.OpenSendWindow", "Message.Prepare", "Message.Send", "Message.Send", "Message.List"])
+            methods.extend(["Conversation.List", "Message.List",  # refresh the editable draft
+                            "Message.OpenSendWindow", "Message.Prepare", "Message.Send",
+                            "Conversation.List", "Message.List",  # refresh the unconfirmed send
+                            "Message.Send", "Message.List"])
             relaying = pool.submit(self.relay, listener, methods, drop="Message.Send")
             shell = Shell(self.node, identity, proxy, send_chat=True)
             self.addCleanup(shell.close)

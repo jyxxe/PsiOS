@@ -6,31 +6,76 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
 
 
 HERE = Path(__file__).resolve().parent
+PACKAGE_LIMIT = 128 * 1024 * 1024
+MAX_AUTHORIZED_KEY_BYTES = 16 * 1024
 
+
+class PackageInputError(ValueError):
+    """The --package argument cannot be used to build the seed."""
+
+
+class AuthorizedKeyError(ValueError):
+    pass
+
+
+def check_package(package):
+    try:
+        metadata = package.stat()
+    except FileNotFoundError as error:
+        raise PackageInputError(f"Core package {package} does not exist") from error
+    except OSError as error:
+        raise PackageInputError(f"cannot inspect Core package {package}: {error.strerror}") from error
+    if not stat.S_ISREG(metadata.st_mode):
+        raise PackageInputError(f"Core package {package} is not a regular file")
+    if not 1 <= metadata.st_size <= PACKAGE_LIMIT:
+        raise PackageInputError(
+            f"Core package {package}: {metadata.st_size} bytes; expected 1..{PACKAGE_LIMIT} bytes"
+        )
 
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def read_authorized_key(path):
+    label = f"--authorized-key {str(path)!r}"
+    try:
+        metadata = path.stat()
+        if not stat.S_ISREG(metadata.st_mode):
+            raise AuthorizedKeyError(f"{label}: expected a regular public key file")
+        if metadata.st_size > MAX_AUTHORIZED_KEY_BYTES:
+            raise AuthorizedKeyError(
+                f"{label}: public key is {metadata.st_size} bytes, limit is {MAX_AUTHORIZED_KEY_BYTES} bytes (16 KiB)"
+            )
+        pubkey = path.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise AuthorizedKeyError(f"{label}: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise AuthorizedKeyError(f"{label}: public key file is not valid UTF-8") from None
+    if "\n" in pubkey or not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
+        raise AuthorizedKeyError(f"{label}: expected one OpenSSH public key")
+    try:
+        subprocess.run(["ssh-keygen", "-lf", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    except OSError as error:
+        raise AuthorizedKeyError(f"{label}: cannot run ssh-keygen: {error.strerror}") from None
+    except subprocess.CalledProcessError as error:
+        raise AuthorizedKeyError(f"{label}: ssh-keygen rejected the public key (exit {error.returncode})") from None
+    return pubkey
+
+
 def create(base_path, package, key_path, output, firmware, ovmf_dir):
     base = json.loads((HERE / "base.json").read_text())
     if not base_path.is_file() or base_path.stat().st_size != base["size_bytes"]:
         raise ValueError("unexpected base image size")
-    if not package.is_file() or not 0 < package.stat().st_size <= 128 * 1024 * 1024:
-        raise ValueError("expected a local Core package within 128 MiB")
-    if not key_path.is_file() or key_path.stat().st_size > 16 * 1024:
-        raise ValueError("expected an OpenSSH public key file")
-    pubkey = key_path.read_text().strip()
-    if "\n" in pubkey or not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
-        raise ValueError("expected one OpenSSH public key")
-    subprocess.run(["ssh-keygen", "-lf", key_path], stdout=subprocess.DEVNULL, check=True)
+    check_package(package)
+    pubkey = read_authorized_key(key_path)
     if genisoimage := shutil.which("genisoimage"):
         seed_builder = [genisoimage]
     elif xorriso := shutil.which("xorriso"):
@@ -111,4 +156,7 @@ if __name__ == "__main__":
                         help="trusted distribution directory containing the standard 4 MiB OVMF pair")
     args = parser.parse_args()
     os.umask(0o077)
-    create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
+    try:
+        create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
+    except (PackageInputError, AuthorizedKeyError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")

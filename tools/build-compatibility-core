@@ -5,8 +5,23 @@ if [ "$#" -ne 2 ]; then
     echo "usage: $0 ARCHIVED_WORKSPACE COMPATIBILITY_TARGET_DIR" >&2
     exit 2
 fi
-manifest=$1/Cargo.toml
+workspace=$1
+manifest=$workspace/Cargo.toml
 target=$2
+if [ ! -d "$workspace" ]; then
+    echo "archived workspace is missing or not a directory: $workspace" >&2
+    exit 2
+fi
+if [ ! -f "$manifest" ]; then
+    echo "archived workspace has no Cargo.toml: $manifest" >&2
+    exit 2
+fi
+if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ ! -d "$target" ]; then
+        echo "compatibility target path is not a directory: $target" >&2
+        exit 2
+    fi
+fi
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 # Git archives preserve commit timestamps and old workspaces share local
 # package identities. Drop their artifacts before selecting a different archive.

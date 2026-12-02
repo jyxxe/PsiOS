@@ -15,7 +15,8 @@ for pushes to `main`, and defines the `linux`, `early-format-migration`,
 `work-item-migration`, `oci-archive`, `host-package`, `guest-boot`,
 `native-virtio-install`, `package-provenance` and `verify-provenance` jobs.
 `.github/workflows/portable.yml` also runs for pull requests and `main`, and
-defines `portable-core`, `rescue-disk`, `local-inference`, `attest` and `verify`.
+defines `portable-core`, `rescue-disk`, `native-boot-network`, `local-inference`,
+`attest` and `verify`.
 Read the current files instead of copying this list blindly: jobs and branch
 protection can change, and only the protected-branch configuration decides which
 checks are required for a merge.

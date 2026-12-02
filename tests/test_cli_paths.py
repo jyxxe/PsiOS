@@ -587,6 +587,35 @@ class CliPaths(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"input exceeds frame limit", result.stderr)
 
+    def test_psiosd_json_parse_errors_name_the_input_source(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            bad = base / "bad.json"
+            bad.write_text("not json\n")
+            command = [binaries / "psiosd", "--state", str(base / "state"),
+                       "inspect-retained-inputs", "--references-file"]
+            cases = (
+                ("file", [str(bad)], None,
+                 [b"malformed or ambiguous JSON", b"in retained input reference list",
+                  str(bad).encode()]),
+                ("stdin", ["-"], b"not json\n",
+                 [b"malformed or ambiguous JSON",
+                  b"in retained input reference list from stdin"]),
+            )
+            for name, arguments, payload, needles in cases:
+                with self.subTest(name=name):
+                    result = subprocess.run(
+                        command + arguments, input=payload, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, b"", result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertTrue(result.stderr.startswith(b"InvalidArgument: "),
+                                    result.stderr)
+                    for needle in needles:
+                        self.assertIn(needle, result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+
     def test_connect_failure_names_the_socket_and_os_reason(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:
@@ -913,4 +942,110 @@ class CliPaths(unittest.TestCase):
                     # values get past parsing and fail later at the connection step.
                     self.assertNotEqual(result.returncode, 2, result)
                     self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+
+    def test_capture_archive_limit_rejects_values_outside_the_protocol_contract(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        image = "sha256:" + "a" * 64
+        for value in ("0", "134217729"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "application-prepare-image-capture",
+                     "--image-id", image, "--engine-id", "engine-0123456789abcdef",
+                     "--max-archive-bytes", value, "--key", "k", "--delegation", "d"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"--max-archive-bytes", result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+
+    def test_capture_archive_limit_accepts_the_protocol_bounds(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        image = "sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as temp:
+            for value in ("1", "134217728"):
+                with self.subTest(value=value):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "--state", str(Path(temp) / "state"),
+                         "application-prepare-image-capture", "--image-id", image,
+                         "--engine-id", "engine-0123456789abcdef",
+                         "--max-archive-bytes", value, "--key", "k",
+                         "--delegation", "d"],
+                        capture_output=True, timeout=10)
+                    # The state directory has no credential, so accepted values reach the
+                    # credential read instead of failing clap parsing.
+                    self.assertNotEqual(result.returncode, 2, result)
+                    self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+
+    def test_artifact_byte_limit_zero_is_rejected_before_reading_credentials(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        commands = {
+            "artifact": ["artifact", "-"],
+            "artifact-repair": ["artifact-repair", str(binaries / "missing-payload"), "-"],
+        }
+        for name, command in commands.items():
+            with self.subTest(command=name):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "--socket", "/nonexistent/psiosd.sock",
+                     "--token-file", "/nonexistent/token", *command, "--max-bytes", "0"],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"invalid value", result.stderr, result.stderr)
+                self.assertIn(b"--max-bytes", result.stderr, result.stderr)
+                self.assertNotIn(b"credential", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr, result.stderr)
+
+    def test_artifact_byte_limit_accepts_positive_values(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        commands = {
+            "artifact": ["artifact", "-"],
+            "artifact-repair": ["artifact-repair", str(binaries / "missing-payload"), "-"],
+        }
+        for name, command in commands.items():
+            with self.subTest(command=name):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "--socket", "/nonexistent/psiosd.sock",
+                     "--token-file", "/nonexistent/token", *command, "--max-bytes", "1"],
+                    capture_output=True, timeout=10)
+                # Accepted values reach the missing credential instead of clap parsing.
+                self.assertEqual(result.returncode, 1, result)
+                self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+                self.assertIn(b"credential", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr, result.stderr)
+        for name in commands:
+            with self.subTest(help=name):
+                help_result = subprocess.run([binaries / "psiosctl", name, "--help"],
+                                             capture_output=True, timeout=10)
+                self.assertEqual(help_result.returncode, 0, help_result)
+                self.assertIn(b"1 or more", help_result.stdout, help_result.stdout)
+
+    def test_verify_results_max_bytes_rejects_values_outside_the_daemon_contract(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for value in ("0", "67108865"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "task-verify-results", "task",
+                     "--revision", "revision", "--max-bytes", value],
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, b"", result)
+                self.assertTrue(result.stderr.startswith(b"error:"), result.stderr)
+                self.assertIn(b"invalid value", result.stderr, result.stderr)
+                self.assertNotIn(b"panicked", result.stderr)
+        for value in ("1", "67108864"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [binaries / "psiosctl", "task-verify-results", "task",
+                     "--revision", "revision", "--max-bytes", value],
+                    capture_output=True, timeout=10)
+                # The default socket and credential are absent here, so the accepted
+                # values get past parsing and fail later at the connection step.
+                self.assertNotEqual(result.returncode, 2, result)
+                self.assertNotIn(b"invalid value", result.stderr, result.stderr)
+        help_result = subprocess.run([binaries / "psiosctl", "task-verify-results", "--help"],
+                                     capture_output=True, timeout=10)
+        self.assertIn(b"1 to 67108864", help_result.stdout, help_result.stdout)
 

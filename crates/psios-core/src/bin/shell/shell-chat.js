@@ -24,13 +24,14 @@ export function chatView(request, byId, element, message) {
   let selection = null;
   let selectedName = "";
   const composer = chatComposer(request, byId, message, (id, root) => {
-    if (selection === id && history.root === root) void loadHistory(id, selectedName, history);
+    if (!detail.hidden && selection === id && history.root === root) void loadHistory(id, selectedName, history);
   });
 
-  function clearHistory() {
+  function clearHistory(keepComposer = false) {
     historyRevision += 1;
     detail.hidden = true;
-    composer.hide();
+    if (keepComposer) composer.suspend();
+    else composer.hide();
     title.textContent = "会话历史";
     threadBack.hidden = true;
     searchInput.value = "";
@@ -40,12 +41,12 @@ export function chatView(request, byId, element, message) {
     earlier.disabled = later.disabled = true;
   }
 
-  function hide() {
+  function hide(keepComposer = false) {
     listRevision += 1;
     rows.replaceChildren();
     byId("chat-empty").hidden = true;
     previous.disabled = next.disabled = true;
-    clearHistory();
+    clearHistory(keepComposer);
     message(notice, "");
   }
 
@@ -126,7 +127,7 @@ export function chatView(request, byId, element, message) {
   }
 
   async function loadList(pages = directory, selected = selection, savedHistory = history) {
-    hide();
+    hide(selected !== null);
     const revision = listRevision;
     message(notice, "正在读取会话…");
     try {
@@ -154,16 +155,20 @@ export function chatView(request, byId, element, message) {
       rows.append(result);
       byId("chat-empty").hidden = page.items.length !== 0;
       message(notice, "");
-      selection = null;
-      history = {};
       const restored = page.items.find(conversation => conversation.id === selected);
       if (restored) {
         void loadHistory(restored.id, restored.name, savedHistory);
       } else {
+        selection = null;
+        history = {};
         nextMessage = null;
+        composer.hide();
       }
     } catch (error) {
-      if (revision === listRevision) message(notice, error.message, true);
+      if (revision === listRevision) {
+        composer.hide();
+        message(notice, error.message, true);
+      }
     }
   }
 
@@ -242,12 +247,14 @@ function chatComposer(request, byId, message, committed) {
   }
 
   function show(id, root) {
-    if (!enabled || (conversation === id && thread === root)) return;
-    hide();
-    conversation = id;
-    thread = root;
+    if (!enabled) return;
+    if (conversation !== id || thread !== root) {
+      hide();
+      conversation = id;
+      thread = root;
+      if (unconfirmed.has(JSON.stringify([id, root]))) message(status, "上次发送结果待核实。请先查看消息。", true);
+    }
     form.hidden = false;
-    if (unconfirmed.has(JSON.stringify([id, root]))) message(status, "上次发送结果待核实。请先查看消息。", true);
   }
 
   form.addEventListener("submit", async event => {
@@ -301,6 +308,7 @@ function chatComposer(request, byId, message, committed) {
   });
   return {
     show, hide,
+    suspend() { form.hidden = true; },
     reset() { hide(); unconfirmed.clear(); },
     capability(value) { enabled = value; },
   };

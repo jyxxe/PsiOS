@@ -15,14 +15,41 @@ build_number=12651
 source_sha=18bf46e6e4299e83ddc5645d6448735c4377671954921d11a6e2db4ec397657a
 export SOURCE_DATE_EPOCH=1795420614 LC_ALL=C
 input=$1
-if [ ! -f "$input" ] || [ "$(stat -c %s -- "$input")" != 39335051 ]; then
-    echo "expected the pinned regular llama.cpp source archive" >&2
+if [ ! -e "$input" ] && [ ! -L "$input" ]; then
+    echo "cannot read llama.cpp source archive $input: No such file or directory" >&2
     exit 2
 fi
-out_dir=$(CDPATH= cd -- "$(dirname -- "$2")" && pwd -P)
+if [ ! -f "$input" ]; then
+    echo "llama.cpp source archive must be a regular file: $input" >&2
+    exit 2
+fi
+if ! size=$(stat -c %s -- "$input"); then
+    echo "cannot measure llama.cpp source archive: $input" >&2
+    exit 2
+fi
+if [ "$size" != 39335051 ]; then
+    echo "llama.cpp source archive $input is $size bytes, expected 39335051" >&2
+    exit 2
+fi
+output_parent=$(dirname -- "$2")
+if [ ! -e "$output_parent" ] && [ ! -L "$output_parent" ]; then
+    echo "output parent directory is missing: $output_parent" >&2
+    exit 2
+fi
+if [ ! -d "$output_parent" ]; then
+    echo "output parent is not a directory: $output_parent" >&2
+    exit 2
+fi
+if ! out_dir=$(CDPATH= cd -- "$output_parent" 2>/dev/null && pwd -P); then
+    echo "cannot enter the output parent directory: $output_parent" >&2
+    exit 2
+fi
 output="$out_dir/$(basename -- "$2")"
 umask 077
-work=$(mktemp -d -- "$(dirname -- "$output")/.psios-local-inference.XXXXXXXX")
+if ! work=$(mktemp -d -- "$out_dir/.psios-local-inference.XXXXXXXX" 2>/dev/null); then
+    echo "cannot create a directory in the output parent: $out_dir" >&2
+    exit 2
+fi
 trap 'rm -rf -- "$work"' EXIT
 cp -- "$input" "$work/source.tar.gz"
 (

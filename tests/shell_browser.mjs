@@ -378,25 +378,51 @@ async function verifyWindowGeometry() {
   near((await rectangle(window)).x, placed.x);
   near((await rectangle(window)).width, placed.width);
 
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 820, height: 490, deviceScaleFactor: 1, mobile: false,
-  });
-  await waitFor("floating window fits a smaller desktop", `(() => {
-    const area = document.getElementById("desktop").getBoundingClientRect();
-    const rect = document.getElementById("window-node").getBoundingClientRect();
-    return rect.left >= area.left && rect.top >= area.top &&
-      rect.right <= area.right + 1 && rect.bottom <= area.bottom + 1;
-  })()`);
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 360, height: 800, deviceScaleFactor: 1, mobile: false,
-  });
-  await waitFor("normal stacked layout on narrow screens", 'innerWidth === 360 && ' +
-    '!document.querySelector("#window-node").classList.contains("floating") && ' +
-    'document.querySelector("#window-node [data-geometry=resize]").hidden');
+  async function setViewport(size) {
+    await send("Emulation.setDeviceMetricsOverride", size);
+    await waitFor("updated viewport", `innerWidth === ${size.width} && innerHeight === ${size.height}`);
+    // ResizeObserver runs during rendering. Sample the rectangle on the following frame.
+    await send("Runtime.evaluate", { awaitPromise: true,
+      expression: "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))" });
+  }
+  function floatingRect() {
+    return evaluate(`(() => {
+      const desktop = document.getElementById("desktop");
+      const area = desktop.getBoundingClientRect();
+      const rect = document.getElementById("window-node").getBoundingClientRect();
+      return { x: rect.left - area.left, y: rect.top - area.top, width: rect.width, height: rect.height,
+        availableWidth: desktop.clientWidth, availableHeight: desktop.clientHeight };
+    })()`);
+  }
+  function sameRect(actual, expected) {
+    for (const field of ["x", "y", "width", "height"]) near(actual[field], expected[field]);
+  }
+
+  const preferred = await floatingRect();
+  const compact = { ...viewport, width: 820, height: 490 };
+  await setViewport(compact);
+  const fitted = await floatingRect();
+  assert.ok(fitted.width < preferred.width);
+  assert.ok(fitted.x >= 0 && fitted.y >= 0 && fitted.x + fitted.width <= fitted.availableWidth + 1 &&
+    fitted.y + fitted.height <= fitted.availableHeight + 1);
+  await setViewport({ ...viewport, width: 360, height: 800 });
+  assert.ok(await evaluate('!document.querySelector("#window-node").classList.contains("floating") && ' +
+    'document.querySelector("#window-node [data-geometry=resize]").hidden'));
   const narrow = await evaluate("({client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth})");
   assert.equal(narrow.scroll, narrow.client, "stacked layout must fit without horizontal scrolling");
-  await send("Emulation.setDeviceMetricsOverride", viewport);
-  await waitFor("geometry restored on wide screens", 'document.querySelector("#window-node").classList.contains("floating")');
+  await setViewport(viewport);
+  assert.ok(await evaluate('document.querySelector("#window-node").classList.contains("floating")'));
+  sameRect(await floatingRect(), preferred);
+
+  await setViewport(compact);
+  const beforeEdit = await floatingRect();
+  await key(resize, "ArrowLeft", 37);
+  await key(move, "ArrowRight", 39, 8);
+  const adjusted = await floatingRect();
+  near(adjusted.width, beforeEdit.width - 16);
+  near(adjusted.x + adjusted.width, adjusted.availableWidth);
+  await setViewport(viewport);
+  sameRect(await floatingRect(), adjusted);
   await key(resize, "Home", 36);
   assert.ok(await evaluate('!document.querySelector("#window-node").classList.contains("floating")'));
   await key(resize, "ArrowLeft", 37);
@@ -536,8 +562,20 @@ async function verifyFiles() {
   await keyboardActivate("#files-next");
   await waitFor("directory second page", entries("item-35.txt"));
   assert.ok(await evaluate('document.getElementById("files-next").disabled && document.activeElement.id === "files-path"'));
+  await keyboardActivate('#window-files [data-action="minimize"]');
+  await keyboardActivate("#nav-files");
+  await waitFor("restored directory second page", entries("item-35.txt"));
+  assert.ok(await evaluate('document.getElementById("files-next").disabled && ' +
+    '!document.getElementById("files-previous").disabled'));
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("refreshed directory keeps its page", entries("item-35.txt"));
+  assert.ok(await evaluate('document.getElementById("files-path").textContent === "/" && ' +
+    'document.getElementById("files-next").disabled && !document.getElementById("files-previous").disabled'));
   await keyboardActivate("#files-previous");
   await waitFor("directory return", 'document.querySelector("#files-rows button")?.textContent === "documents"');
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("refreshed first page", 'document.querySelector("#files-rows button")?.textContent === "documents" && ' +
+    'document.getElementById("files-previous").disabled');
   await keyboardActivate("#files-rows button");
   await waitFor("nested folder entries", entries("会议记录.txt"));
   assert.ok(await evaluate('document.getElementById("files-path").textContent === "/documents" && ' +
@@ -547,6 +585,21 @@ async function verifyFiles() {
   await waitFor("parent directory", entries("host-link"));
   await keyboardActivate("#files-rows button");
   await waitFor("nested folder restored", entries("会议记录.txt"));
+  await keyboardActivate("#files-parent");
+  await waitFor("root directory restored", entries("host-link"));
+  await keyboardActivate("#files-next");
+  await waitFor("second page before the change", entries("item-35.txt"));
+  writeSync(input.control_fd, Buffer.from("M"));
+  const changed = Buffer.alloc(1);
+  assert.equal(readSync(input.control_fd, changed), 1);
+  assert.equal(changed.toString(), "K");
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("changed directory conflict", 'document.getElementById("status-files").classList.contains("error")');
+  assert.ok(await evaluate('document.getElementById("files-rows").textContent === ""'));
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("conflict refresh reads the first page", entries("added.txt"));
+  assert.ok(await evaluate('document.getElementById("files-path").textContent === "/" && ' +
+    'document.getElementById("files-previous").disabled && !document.getElementById("files-next").disabled'));
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-rows").textContent === "" && ' +
     'document.getElementById("files-path").textContent === ""'));
@@ -613,19 +666,66 @@ async function verifyFilePreview() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyLatestTaskSelection(receiptButton, id) {
+  // Hold the decoded response from the next receipt navigation. All HTTP requests
+  // still reach the real Shell and Core, including the subsequent list refresh.
+  await evaluate(`(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (new URL(this.url).pathname !== "/api/tasks") return json.call(this);
+      Response.prototype.json = json;
+      const page = await json.call(this);
+      await new Promise(resolve => { window.releaseReceiptList = resolve; });
+      return page;
+    };
+  })()`);
+  await keyboardActivate(receiptButton);
+  await waitFor("held receipt list", 'typeof window.releaseReceiptList === "function"');
+  await keyboardActivate('#window-tasks [data-action="refresh"]');
+  const otherRow = '#task-rows button:not([data-task-id="' + id + '"])';
+  await waitFor("another Task in the refreshed list", 'document.querySelector(' + JSON.stringify(otherRow) + ')');
+  const otherId = await evaluate('document.querySelector(' + JSON.stringify(otherRow) + ').dataset.taskId');
+  await keyboardActivate(otherRow);
+  const content = 'document.querySelector("#task-content").textContent';
+  const otherDetail = content + '.includes(' + JSON.stringify(otherId) + ')';
+  await waitFor("the newly selected Task", otherDetail);
+  await evaluate('document.getElementById("close-task").focus()');
+  const detailReads = () => requests.filter(url => new URL(url).pathname === "/api/task").length;
+  const beforeRelease = detailReads();
+  // The older list and its caller resume in microtasks before the next browser task.
+  await evaluate('window.releaseReceiptList(); setTimeout(() => { window.receiptListDrained = true; }, 0)');
+  await waitFor("released receipt navigation", 'window.receiptListDrained === true');
+  assert.equal(detailReads(), beforeRelease);
+  assert.ok(await evaluate(otherDetail));
+  assert.equal(await evaluate('document.querySelector("#task-rows button[aria-pressed=true]")?.dataset.taskId'), otherId);
+  assert.equal(await evaluate('document.activeElement.id'), "close-task");
+}
+
 async function verifyFileEdit() {
   const openFile = async name => {
     const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
       'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
     assert.ok(position >= 0, name);
     await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
-    await waitFor("file preview", '!document.querySelector("#files-preview-text").hidden');
+    await waitFor("preview of " + name, 'document.activeElement.id === "files-preview-title" && ' +
+      'document.activeElement.textContent === ' + JSON.stringify(name));
   };
   await keyboardActivate("#nav-files");
   await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
-  for (const unsupported of ["a-big.txt", "a-bom.txt", "a-crlf.txt"]) {
+  for (const unsupported of ["a-big.txt", "a-crlf.txt"]) {
     await openFile(unsupported);
-    assert.ok(await evaluate('document.querySelector("#files-edit").hidden'));
+    assert.ok(await evaluate('!document.querySelector("#files-preview-text").hidden && document.querySelector("#files-edit").hidden'));
+  }
+  for (const [name, text, status, canEdit] of [
+    ["a-empty.txt", "", "文件为空。", true],
+    ["a-bom-only.txt", "", "文件仅含 UTF-8 字节顺序标记（BOM）。", false],
+    ["a-bom.txt", "BOM", "", false],
+  ]) {
+    await openFile(name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").textContent'), text, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-text").hidden'), text.length === 0, name);
+    assert.equal(await evaluate('document.querySelector("#files-preview-status").textContent'), status, name);
+    assert.equal(await evaluate('!document.querySelector("#files-edit").hidden'), canEdit, name);
   }
 
   await openFile(input.filename);
@@ -633,6 +733,10 @@ async function verifyFileEdit() {
   assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
   assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
   await send("Input.insertText", { text: "discard this private draft" });
+  await click('#window-files [data-action="refresh"]');
+  await waitFor("draft survives refresh", '!document.getElementById("files-edit-form").hidden && ' +
+    'document.getElementById("files-edit-text").value.endsWith("discard this private draft")');
+  await waitFor("draft focus after refresh", 'document.activeElement.id === "files-edit-text"');
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value === ""'));
@@ -652,6 +756,7 @@ async function verifyFileEdit() {
   const content = 'document.querySelector("#task-content").textContent';
   await waitFor("the original file edit Task", content + '.includes(' + JSON.stringify(id) +
     ') && ' + content + '.includes("等待审批")');
+  await verifyLatestTaskSelection("#files-edit-task", id);
   assert.equal(requests.filter(url => new URL(url).pathname === "/api/volume-edit").length, 1);
   await click("#logout");
   await waitFor("cleared file editor", 'document.getElementById("workspace").hidden && ' +
@@ -1082,6 +1187,20 @@ async function test() {
     await waitFor("first work item page", 'document.querySelectorAll("#project-content li").length === 12');
     await click("#work-items-next");
     await waitFor("second work item page", 'document.querySelectorAll("#project-content li").length === 1');
+    const secondPageId = await evaluate('document.querySelector("#project-content li").dataset.workItemId');
+    const projectReads = () => requests.filter(url => new URL(url).pathname === "/api/projects").length;
+    const itemReads = () => requests.filter(url => new URL(url).pathname === "/api/project-work-items").length;
+    const beforeProjects = projectReads();
+    const beforeItems = itemReads();
+    await keyboardActivate('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed second work item page",
+      'document.querySelectorAll("#project-content li").length === 1 && ' +
+      'document.querySelector("#project-content li").dataset.workItemId === ' + JSON.stringify(secondPageId));
+    assert.equal(projectReads(), beforeProjects + 1);
+    assert.equal(itemReads(), beforeItems + 1);
+    assert.equal(await evaluate('document.querySelector(' + JSON.stringify(project) + ').getAttribute("aria-pressed")'), "true");
+    assert.ok(await evaluate('!document.querySelector("#projects-previous").disabled && ' +
+      '!document.querySelector("#work-items-previous").disabled && document.querySelector("#work-items-next").disabled'));
     if (!await evaluate(present(item))) {
       await click("#work-items-previous");
       await waitFor("blocked item", present(item));
@@ -1090,6 +1209,12 @@ async function test() {
     assert.deepEqual(await evaluate(`[${selector}.querySelector("strong").textContent, ${selector}.querySelector("b")]`),
       ["<b>核对交付条件</b>", null]);
     assert.ok(await evaluate(`${selector}.textContent.includes("有未完成的依赖") && ${selector}.textContent.includes("优先级 高")`));
+    await keyboardActivate(item + " button");
+    await waitFor("opened work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
+    await click('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
+      'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 750, deviceScaleFactor: 1, mobile: true });
     assert.ok(await evaluate('document.documentElement.scrollWidth <= 360 && !document.querySelector("#project-detail").hidden'));
     await click('#window-projects [data-action="minimize"]');
@@ -1112,16 +1237,38 @@ async function test() {
     return;
   }
   if (input.chatSend) {
+    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    async function refreshHistory() {
+      // Wait for a newly rendered history page, even when its contents are identical.
+      await evaluate('document.querySelector("#chat-content").firstElementChild.dataset.beforeRefresh = "true"');
+      await keyboardActivate('#window-chat [data-action="refresh"]');
+      await waitFor("reloaded chat history and composer",
+        'document.querySelector("#chat-content > :is(.empty, .chat-thread):not([data-before-refresh])") && ' +
+        '!document.querySelector("#chat-composer").hidden');
+    }
     await click("#nav-chat");
     await waitFor("writable conversation", 'document.querySelector("#chat-rows button") !== null');
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("enabled composer", '!document.querySelector("#chat-composer").hidden');
     if (input.chatThreadRoot) {
+      await evaluate('document.querySelector("#chat-draft").value = "仅属于主会话的草稿"');
       await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
       await waitFor("thread composer", '!document.querySelector("#chat-thread-back").hidden && ' +
         '!document.querySelector("#chat-composer").hidden');
+      assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     }
-    await evaluate('document.querySelector("#chat-draft").value = "唯一一条交接消息"');
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.insertText", { text: "唯一一条交接" });
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").value === "唯一一条交接" && ' +
+      '!document.querySelector("#chat-draft").readOnly && !document.querySelector("#chat-send").disabled'));
+    assert.equal(count("/api/chat-prepare"), 0);
+    assert.equal(count("/api/chat-send"), 0);
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.insertText", { text: "消息" });
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "唯一一条交接消息");
     await click("#chat-send");
     await waitFor("lost send receipt", 'document.querySelector("#chat-send-status").textContent.includes("待核实")');
     assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
@@ -1130,7 +1277,12 @@ async function test() {
     const signal = Buffer.alloc(1);
     assert.equal(readSync(input.control_fd, signal), 1);
     assert.equal(signal.toString(), "K");
-    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
+      'document.querySelector("#chat-draft").value === "唯一一条交接消息" && ' +
+      'document.querySelector("#chat-send").textContent === "核对并重试" && !document.querySelector("#chat-send").disabled && ' +
+      'Array.from(document.querySelectorAll(".chat-entry p")).at(-1)?.textContent === "唯一一条交接消息"'));
+    assert.equal(count("/api/chat-prepare"), 1);
     assert.equal(count("/api/chat-send"), 1);
     await click("#chat-send");
     await waitFor("authoritative send after retry", 'document.querySelector("#chat-send-status").textContent === "已记录发送回执。" && ' +
@@ -1139,8 +1291,10 @@ async function test() {
     assert.equal(count("/api/chat-send"), 2);
     assert.ok(await evaluate('document.querySelectorAll(".chat-entry").length === ' + (input.chatThreadRoot ? 2 : 1) +
       ' && !document.querySelector("#chat-draft").value'));
+    await evaluate('document.querySelector("#chat-draft").value = "退出时清除"');
     await click("#logout");
     await waitFor("closed Chat session", 'document.querySelector("#workspace").hidden');
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     assert.deepEqual(exceptions, []);
     return;
   }
@@ -1321,6 +1475,7 @@ async function test() {
     await waitFor("the original application task", '!document.querySelector("#task-detail").hidden && ' +
       content + '.includes(' + JSON.stringify(taskId) + ')');
     if (input.applicationAction === "Start") assert.ok(await evaluate(content + '.includes("等待审批")'));
+    await verifyLatestTaskSelection(".application-actions button", taskId);
     assert.equal(requests.filter(url => new URL(url).pathname === "/api/application-action").length, 1);
     await click("#logout");
     await waitFor("cleared application controls", 'document.querySelector("#workspace").hidden && document.querySelector(".application-actions") === null');
@@ -1333,6 +1488,9 @@ async function test() {
     await waitFor("first application page", 'document.querySelectorAll("#application-rows button").length === 8');
     await click("#applications-next");
     await waitFor("the last application page", 'document.querySelector("#application-rows button")?.textContent === "catalog-8"');
+    await click('#window-applications [data-action="refresh"]');
+    await waitFor("refreshed application page", 'document.querySelector("#application-rows button")?.textContent === "catalog-8" && ' +
+      '!document.getElementById("applications-previous").disabled');
     await click("#applications-previous");
     await waitFor("return to the first application page", 'document.querySelectorAll("#application-rows button").length === 8');
     await click('#application-rows button[data-application-id="' + input.application + '"]');
@@ -1341,6 +1499,10 @@ async function test() {
     assert.ok(await evaluate('document.activeElement.id === "application-detail" && document.querySelector(".release-list").textContent.includes("已选用")'));
     await click("#releases-next");
     await waitFor("second release page", 'document.querySelectorAll(".release-list li").length === 1 && document.querySelector(".release-list li strong").textContent === "9.0.0"');
+    await click('#window-applications [data-action="refresh"]');
+    await waitFor("refreshed release page", 'document.querySelectorAll(".release-list li").length === 1 && ' +
+      'document.querySelector(".release-list li strong").textContent === "9.0.0" && ' +
+      '!document.getElementById("application-detail").hidden');
     await send("Emulation.setDeviceMetricsOverride", {
       width: 360, height: 800, screenWidth: 360, screenHeight: 800, deviceScaleFactor: 1, mobile: true,
     });

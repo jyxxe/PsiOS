@@ -24,7 +24,7 @@ python3 images/qemu/create.py --base ubuntu-minimal.img \
 python3 images/qemu/run.py ./node-a --ssh-port 2222
 ```
 
-启动器在执行 QEMU 前核对只读 `seed.iso` 与 `manifest.json` 中的 `seed_sha256`；种子缺失、不可读、不是常规文件（包括符号链接），或摘要缺失、格式错误、不匹配时会立即报错。UEFI 路径还核对 OVMF code 摘要。系统盘和 OVMF variables 会在运行中变化，因此重启不要求它们与初始摘要一致。此检查依赖操作者信任并妥善保存本机清单，不验证清单来源，也不能防止校验后并发替换文件；启动期间应保持实例目录由操作者独占。
+启动器在执行 QEMU 前核对只读 `seed.iso` 与 `manifest.json` 中的 `seed_sha256`；种子缺失、不可读、不是常规文件（包括符号链接），或摘要缺失、格式错误、不匹配时会立即报错。UEFI 路径还核对 OVMF code 摘要，固件必须是常规文件（可通过符号链接指向常规文件），FIFO 等其他文件类型会被拒绝。系统盘和 OVMF variables 会在运行中变化，因此重启不要求它们与初始摘要一致。此检查依赖操作者信任并妥善保存本机清单，不验证清单来源，也不能防止校验后并发替换文件；启动期间应保持实例目录由操作者独占。
 
 `--accel tcg` 可显式使用软件模拟，`--serial-log FILE` 可将串口日志写到指定文件。另一终端使用上述公钥对应的私钥登录。管理员用 sudo 管理 Linux，Core 所有者调用使用专用服务 UID。
 

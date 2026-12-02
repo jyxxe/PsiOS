@@ -33,17 +33,49 @@ const MAX_EPHEMERAL_BYTES: u64 = 64 * 1024 * 1024;
 
 fn environment(env: &BTreeMap<String, String>) -> Result<()> {
     require(
-        env.len() <= 32
-            && env.iter().all(|(k, v)| {
-                !k.is_empty()
-                    && k.len() < 128
-                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && v.len() <= 1024
-                    && !v.contains('\0')
-            }),
+        env.len() <= 32,
         "InvalidArgument",
-        "invalid non-secret environment",
-    )
+        &format!(
+            "OCI environment has {} entries, over the 32-entry limit",
+            env.len()
+        ),
+    )?;
+    for (key, value) in env {
+        require(
+            !key.is_empty(),
+            "InvalidArgument",
+            "OCI environment key must not be empty",
+        )?;
+        require(
+            key.len() < 128,
+            "InvalidArgument",
+            &format!(
+                "OCI environment key {key:?} is {} bytes, must be under 128 bytes",
+                key.len()
+            ),
+        )?;
+        require(
+            key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "InvalidArgument",
+            &format!(
+                "OCI environment key {key:?} must contain only ASCII letters, digits and underscore"
+            ),
+        )?;
+        require(
+            value.len() <= 1024,
+            "InvalidArgument",
+            &format!(
+                "OCI environment value for {key:?} is {} bytes, over the 1024-byte limit",
+                value.len()
+            ),
+        )?;
+        require(
+            !value.contains('\0'),
+            "InvalidArgument",
+            &format!("OCI environment value for {key:?} contains a NUL byte"),
+        )?;
+    }
+    Ok(())
 }
 fn valid_image_id(image: &str) -> bool {
     image.len() == 71
@@ -63,13 +95,44 @@ pub fn validate(s: &Install) -> Result<()> {
         "expected immutable local OCI image configuration digest",
     )?;
     require(
-        !s.argv.is_empty()
-            && s.argv.len() <= 64
-            && s.argv[0].starts_with('/')
-            && s.argv.iter().all(|a| a.len() <= 4096 && !a.contains('\0')),
+        !s.argv.is_empty(),
         "InvalidArgument",
-        "invalid OCI argv",
+        "OCI argv must contain between 1 and 64 entries",
     )?;
+    require(
+        s.argv.len() <= 64,
+        "InvalidArgument",
+        &format!(
+            "OCI argv has {} entries, over the 64-entry limit",
+            s.argv.len()
+        ),
+    )?;
+    let program = &s.argv[0];
+    let shown = if program.len() <= 64 {
+        format!("{program:?}")
+    } else {
+        format!("a relative path of {} bytes", program.len())
+    };
+    require(
+        program.starts_with('/'),
+        "InvalidArgument",
+        &format!("OCI argv[0] must be an absolute path, got {shown}"),
+    )?;
+    for (index, argument) in s.argv.iter().enumerate() {
+        require(
+            argument.len() <= 4096,
+            "InvalidArgument",
+            &format!(
+                "OCI argv[{index}] is {} bytes, over the 4096-byte limit",
+                argument.len()
+            ),
+        )?;
+        require(
+            !argument.contains('\0'),
+            "InvalidArgument",
+            &format!("OCI argv[{index}] contains a NUL byte"),
+        )?;
+    }
     require(
         (10..=4000).contains(&s.cpu_millicores),
         "InvalidArgument",

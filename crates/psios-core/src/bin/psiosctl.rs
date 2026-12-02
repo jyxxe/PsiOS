@@ -34,6 +34,15 @@ macro_rules! emit {
     }};
 }
 
+/// Binary results share the `emit!` contract: without an explicit flush, `Stdout`'s
+/// line buffering would silently drop small results on a full device or closed pipe.
+fn emit_result_bytes(bytes: &[u8]) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("cannot write result to stdout: {e}"))
+}
+
 #[path = "psiosctl/conversation.rs"]
 mod conversation;
 #[path = "shell/mod.rs"]
@@ -1405,7 +1414,7 @@ fn model_worker(
             break;
         }
         match result {
-            Ok(Some(receipt)) => writeln!(std::io::stdout(), "{receipt}")?,
+            Ok(Some(receipt)) => emit!("{receipt}")?,
             Ok(None) => {}
             Err(e)
                 if e.retryable
@@ -1808,12 +1817,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             id,
             cursor,
             limit,
-        } => c.resource_snapshot(
-            kind.as_deref(),
-            id.as_deref(),
-            cursor.as_deref(),
-            limit,
-        )?,
+        } => c.resource_snapshot(kind.as_deref(), id.as_deref(), cursor.as_deref(), limit)?,
         Cmd::Watch { cursor, wait_ms } => c.watch_resources(&cursor, None, wait_ms)?,
         Cmd::EventOffset { consumer } => c.event_offset(&consumer)?,
         Cmd::EventAck {
@@ -2069,7 +2073,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Artifact { file, max_bytes } => {
             let reference = serde_json::from_value(input(&file)?)?;
-            std::io::stdout().write_all(&c.artifact_bytes(&reference, max_bytes)?)?;
+            emit_result_bytes(&c.artifact_bytes(&reference, max_bytes)?)?;
             return Ok(());
         }
         Cmd::VolumeRead {
@@ -2080,7 +2084,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             max_bytes,
         } => {
             let bytes = c.volume_file_bytes(&volume, &revision, &path, &delegation, max_bytes)?;
-            std::io::stdout().write_all(&bytes)?;
+            emit_result_bytes(&bytes)?;
             return Ok(());
         }
         Cmd::ArtifactUpload {

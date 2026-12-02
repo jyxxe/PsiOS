@@ -5,7 +5,7 @@ use psios_core::{
 };
 use std::{
     fs,
-    io::{Read, Write, stdin, stdout},
+    io::{Read, Write, stdin},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -21,6 +21,15 @@ macro_rules! emit {
             .and_then(|()| out.write_all(b"\n"))
             .map_err(|e| format!("cannot write result to stdout: {e}"))
     }};
+}
+
+/// Binary results share the `emit!` contract: without an explicit flush, `Stdout`'s
+/// line buffering would silently drop small results on a full device or closed pipe.
+fn emit_result_bytes(bytes: &[u8]) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("cannot write result to stdout: {e}"))
 }
 
 #[derive(Parser)]
@@ -386,7 +395,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &reference,
                 max_bytes,
             )?;
-            stdout().lock().write_all(&bytes)?;
+            emit_result_bytes(&bytes)?;
         }
         Cmd::VerifyBackup {
             directory,

@@ -2,12 +2,14 @@ use crate::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
+
+const RPC_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Four-byte big-endian length followed by exactly one UTF-8 JSON document.
 pub fn read_frame(r: &mut impl Read) -> ApiResult<Vec<u8>> {
@@ -39,6 +41,55 @@ pub struct Client {
     token: String,
     service_uid: u32,
     fail_fast_connect: bool,
+}
+
+#[derive(Clone, Copy)]
+struct WaitBudget {
+    started: Instant,
+    timeout: Duration,
+}
+
+impl WaitBudget {
+    fn remaining(self) -> Duration {
+        self.timeout.saturating_sub(self.started.elapsed())
+    }
+
+    fn io_timeout(self) -> io::Result<Duration> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(remaining.min(RPC_IO_TIMEOUT))
+    }
+}
+
+// Set the remaining budget before every I/O operation, including each read of
+// a fragmented frame. Plain RPCs keep the socket's original I/O timeout.
+struct RpcStream {
+    socket: UnixStream,
+    budget: Option<WaitBudget>,
+}
+
+impl Read for RpcStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(budget) = self.budget {
+            self.socket.set_read_timeout(Some(budget.io_timeout()?))?;
+        }
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for RpcStream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if let Some(budget) = self.budget {
+            self.socket.set_write_timeout(Some(budget.io_timeout()?))?;
+        }
+        self.socket.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
 }
 
 /// States at which a completion wait returns control to the task operator.
@@ -139,24 +190,41 @@ impl Client {
         self
     }
 
-    fn connect(&self) -> std::io::Result<UnixStream> {
-        if !self.fail_fast_connect {
+    fn connect(&self, budget: Option<WaitBudget>) -> io::Result<UnixStream> {
+        if budget.is_none() && !self.fail_fast_connect {
             return UnixStream::connect(&self.socket);
         }
+        use rustix::io::Errno;
         use rustix::net::{
             AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
         };
         let address = SocketAddrUnix::new(self.socket.as_path())?;
-        let socket = socket_with(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            None,
-        )?;
-        connect(&socket, &address)?;
-        let stream = UnixStream::from(socket);
-        stream.set_nonblocking(false)?;
-        Ok(stream)
+        loop {
+            if let Some(budget) = budget {
+                budget.io_timeout()?;
+            }
+            let socket = socket_with(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                None,
+            )?;
+            if let Err(error) = connect(&socket, &address) {
+                // A full Linux Unix-socket listen queue returns EAGAIN on
+                // nonblocking connect. Bound any retries by the caller's wait.
+                if let Some(budget) = budget
+                    && error == Errno::AGAIN
+                    && !self.fail_fast_connect
+                {
+                    std::thread::sleep(budget.io_timeout()?.min(Duration::from_millis(10)));
+                    continue;
+                }
+                return Err(error.into());
+            }
+            let stream = UnixStream::from(socket);
+            stream.set_nonblocking(false)?;
+            return Ok(stream);
+        }
     }
 
     /// List a fixed snapshot and obtain its matching change cursor.
@@ -397,14 +465,23 @@ impl Client {
     }
 
     pub(crate) fn call_params<T: Serialize>(&self, method: &str, params: T) -> ApiResult<Value> {
+        self.call_params_with_budget(method, params, None)
+    }
+
+    fn call_params_with_budget<T: Serialize>(
+        &self,
+        method: &str,
+        params: T,
+        budget: Option<WaitBudget>,
+    ) -> ApiResult<Value> {
         let req = self.request(method, params);
-        let mut stream = self.connect().map_err(|e| {
+        let socket = self.connect(budget).map_err(|e| {
             ApiError::new(
                 "DependencyUnavailable",
                 format!("cannot connect to psiosd at {:?}: {e}", self.socket),
             )
         })?;
-        let peer = rustix::net::sockopt::socket_peercred(&stream).map_err(|e| {
+        let peer = rustix::net::sockopt::socket_peercred(&socket).map_err(|e| {
             invalid(format!(
                 "socket peer credentials unavailable for {:?}: {e}",
                 self.socket
@@ -422,16 +499,17 @@ impl Client {
             )
             .into());
         }
-        let timeout = Some(Duration::from_secs(15));
-        stream
+        let timeout = Some(RPC_IO_TIMEOUT);
+        socket
             .set_read_timeout(timeout)
-            .and_then(|_| stream.set_write_timeout(timeout))
+            .and_then(|_| socket.set_write_timeout(timeout))
             .map_err(|e| {
                 invalid(format!(
                     "socket timeout configuration failed for {:?}: {e}",
                     self.socket
                 ))
             })?;
+        let mut stream = RpcStream { socket, budget };
         let mut serialized = Zeroizing::new(Vec::new());
         serde_json::to_writer(&mut *serialized, &req).map_err(|_| invalid("request encoding"))?;
         write_frame(&mut stream, &serialized)?;
@@ -789,24 +867,50 @@ impl Client {
             self.call(method, params)
         })
     }
+    /// Wait for a ready Task within a positive end-to-end budget. A zero
+    /// duration checks the current snapshot once with the ordinary RPC timeout.
     pub fn wait(&self, task: &str, timeout: Duration) -> ApiResult<Value> {
-        let start = std::time::Instant::now();
+        let deadline_reached = || -> Box<ApiError> {
+            ApiError::new("DeadlineExceeded", "wait deadline reached").into()
+        };
+        if timeout.is_zero() {
+            let snapshot = self.call("Task.Get", json!({"id": task}))?;
+            return if task_wait_ready(&snapshot) {
+                Ok(snapshot)
+            } else {
+                Err(deadline_reached())
+            };
+        }
+        let budget = WaitBudget {
+            started: Instant::now(),
+            timeout,
+        };
+        let call = |method, params| {
+            let reply = self.call_params_with_budget(method, params, Some(budget));
+            if budget.remaining().is_zero() {
+                return Err(deadline_reached());
+            }
+            reply
+        };
         let mut legacy = false;
         loop {
-            let left = timeout.saturating_sub(start.elapsed());
-            let mut polled = legacy || left.is_zero();
+            let left = budget.remaining();
+            if left.is_zero() {
+                return Err(deadline_reached());
+            }
+            let mut polled = legacy;
             let result = if polled {
-                self.call("Task.Get", json!({"id": task}))?
+                call("Task.Get", json!({"id": task}))?
             } else {
                 let timeout_ms = left.as_millis().clamp(1, 10_000) as u64;
-                match self.call("Task.Wait", json!({"id": task, "timeout_ms":timeout_ms})) {
+                match call("Task.Wait", json!({"id": task, "timeout_ms":timeout_ms})) {
                     Ok(result) => result,
                     Err(error)
                         if matches!(error.code.as_str(), "QueueFull" | "UnsupportedCapability") =>
                     {
                         legacy = error.code == "UnsupportedCapability";
                         polled = true;
-                        self.call("Task.Get", json!({"id": task}))?
+                        call("Task.Get", json!({"id": task}))?
                     }
                     Err(error) => return Err(error),
                 }
@@ -814,12 +918,8 @@ impl Client {
             if task_wait_ready(&result) {
                 return Ok(result);
             }
-            let left = timeout.saturating_sub(start.elapsed());
-            if left.is_zero() {
-                return Err(ApiError::new("DeadlineExceeded", "wait deadline reached").into());
-            }
             if polled {
-                std::thread::sleep(left.min(Duration::from_millis(125)));
+                std::thread::sleep(budget.remaining().min(Duration::from_millis(125)));
             }
         }
     }

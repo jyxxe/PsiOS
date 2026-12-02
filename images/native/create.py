@@ -1659,7 +1659,9 @@ def main():
     core_options.add_argument("--core-pids-max", type=int, help="hard task count limit for Core and its descendants")
     args = parser.parse_args()
     if args.preview_layout:
-        if args.upgrade_from or args.previous_receipt or args.source_size_bytes is not None:
+        if (args.upgrade_from or args.previous_receipt or args.source_size_bytes is not None
+                or args.expand_home_mib is not None or args.trial_boot
+                or args.max_copy_mib is not None):
             parser.error("--preview-layout describes a new disk and cannot be combined with upgrade options")
         layout = requested_layout(args)
         print(json.dumps(layout_preview(layout.state_mib, layout.home_mib), indent=2))

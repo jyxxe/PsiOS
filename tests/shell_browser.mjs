@@ -666,6 +666,41 @@ async function verifyFilePreview() {
   assert.ok(requests.every(url => new URL(url).origin === input.origin));
 }
 
+async function verifyLatestTaskSelection(receiptButton, id) {
+  // Hold the decoded response from the next receipt navigation. All HTTP requests
+  // still reach the real Shell and Core, including the subsequent list refresh.
+  await evaluate(`(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (new URL(this.url).pathname !== "/api/tasks") return json.call(this);
+      Response.prototype.json = json;
+      const page = await json.call(this);
+      await new Promise(resolve => { window.releaseReceiptList = resolve; });
+      return page;
+    };
+  })()`);
+  await keyboardActivate(receiptButton);
+  await waitFor("held receipt list", 'typeof window.releaseReceiptList === "function"');
+  await keyboardActivate('#window-tasks [data-action="refresh"]');
+  const otherRow = '#task-rows button:not([data-task-id="' + id + '"])';
+  await waitFor("another Task in the refreshed list", 'document.querySelector(' + JSON.stringify(otherRow) + ')');
+  const otherId = await evaluate('document.querySelector(' + JSON.stringify(otherRow) + ').dataset.taskId');
+  await keyboardActivate(otherRow);
+  const content = 'document.querySelector("#task-content").textContent';
+  const otherDetail = content + '.includes(' + JSON.stringify(otherId) + ')';
+  await waitFor("the newly selected Task", otherDetail);
+  await evaluate('document.getElementById("close-task").focus()');
+  const detailReads = () => requests.filter(url => new URL(url).pathname === "/api/task").length;
+  const beforeRelease = detailReads();
+  // The older list and its caller resume in microtasks before the next browser task.
+  await evaluate('window.releaseReceiptList(); setTimeout(() => { window.receiptListDrained = true; }, 0)');
+  await waitFor("released receipt navigation", 'window.receiptListDrained === true');
+  assert.equal(detailReads(), beforeRelease);
+  assert.ok(await evaluate(otherDetail));
+  assert.equal(await evaluate('document.querySelector("#task-rows button[aria-pressed=true]")?.dataset.taskId'), otherId);
+  assert.equal(await evaluate('document.activeElement.id'), "close-task");
+}
+
 async function verifyFileEdit() {
   const openFile = async name => {
     const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
@@ -721,6 +756,7 @@ async function verifyFileEdit() {
   const content = 'document.querySelector("#task-content").textContent';
   await waitFor("the original file edit Task", content + '.includes(' + JSON.stringify(id) +
     ') && ' + content + '.includes("等待审批")');
+  await verifyLatestTaskSelection("#files-edit-task", id);
   assert.equal(requests.filter(url => new URL(url).pathname === "/api/volume-edit").length, 1);
   await click("#logout");
   await waitFor("cleared file editor", 'document.getElementById("workspace").hidden && ' +
@@ -1151,9 +1187,20 @@ async function test() {
     await waitFor("first work item page", 'document.querySelectorAll("#project-content li").length === 12');
     await click("#work-items-next");
     await waitFor("second work item page", 'document.querySelectorAll("#project-content li").length === 1');
-    await click('#window-projects [data-action="refresh"]');
-    await waitFor("refreshed second work item page", 'document.querySelectorAll("#project-content li").length === 1 && ' +
-      '!document.querySelector("#work-items-previous").disabled');
+    const secondPageId = await evaluate('document.querySelector("#project-content li").dataset.workItemId');
+    const projectReads = () => requests.filter(url => new URL(url).pathname === "/api/projects").length;
+    const itemReads = () => requests.filter(url => new URL(url).pathname === "/api/project-work-items").length;
+    const beforeProjects = projectReads();
+    const beforeItems = itemReads();
+    await keyboardActivate('#window-projects [data-action="refresh"]');
+    await waitFor("refreshed second work item page",
+      'document.querySelectorAll("#project-content li").length === 1 && ' +
+      'document.querySelector("#project-content li").dataset.workItemId === ' + JSON.stringify(secondPageId));
+    assert.equal(projectReads(), beforeProjects + 1);
+    assert.equal(itemReads(), beforeItems + 1);
+    assert.equal(await evaluate('document.querySelector(' + JSON.stringify(project) + ').getAttribute("aria-pressed")'), "true");
+    assert.ok(await evaluate('!document.querySelector("#projects-previous").disabled && ' +
+      '!document.querySelector("#work-items-previous").disabled && document.querySelector("#work-items-next").disabled'));
     if (!await evaluate(present(item))) {
       await click("#work-items-previous");
       await waitFor("blocked item", present(item));
@@ -1190,16 +1237,38 @@ async function test() {
     return;
   }
   if (input.chatSend) {
+    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    async function refreshHistory() {
+      // Wait for a newly rendered history page, even when its contents are identical.
+      await evaluate('document.querySelector("#chat-content").firstElementChild.dataset.beforeRefresh = "true"');
+      await keyboardActivate('#window-chat [data-action="refresh"]');
+      await waitFor("reloaded chat history and composer",
+        'document.querySelector("#chat-content > :is(.empty, .chat-thread):not([data-before-refresh])") && ' +
+        '!document.querySelector("#chat-composer").hidden');
+    }
     await click("#nav-chat");
     await waitFor("writable conversation", 'document.querySelector("#chat-rows button") !== null');
     await click('#chat-rows button[data-conversation-id="' + input.conversation + '"]');
     await waitFor("enabled composer", '!document.querySelector("#chat-composer").hidden');
     if (input.chatThreadRoot) {
+      await evaluate('document.querySelector("#chat-draft").value = "仅属于主会话的草稿"');
       await click('button[data-thread-id="' + input.chatThreadRoot + '"]');
       await waitFor("thread composer", '!document.querySelector("#chat-thread-back").hidden && ' +
         '!document.querySelector("#chat-composer").hidden');
+      assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     }
-    await evaluate('document.querySelector("#chat-draft").value = "唯一一条交接消息"');
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.insertText", { text: "唯一一条交接" });
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").value === "唯一一条交接" && ' +
+      '!document.querySelector("#chat-draft").readOnly && !document.querySelector("#chat-send").disabled'));
+    assert.equal(count("/api/chat-prepare"), 0);
+    assert.equal(count("/api/chat-send"), 0);
+    await evaluate('document.querySelector("#chat-draft").focus()');
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await send("Input.insertText", { text: "消息" });
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "唯一一条交接消息");
     await click("#chat-send");
     await waitFor("lost send receipt", 'document.querySelector("#chat-send-status").textContent.includes("待核实")');
     assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
@@ -1208,7 +1277,12 @@ async function test() {
     const signal = Buffer.alloc(1);
     assert.equal(readSync(input.control_fd, signal), 1);
     assert.equal(signal.toString(), "K");
-    const count = path => requests.filter(url => new URL(url).pathname === path).length;
+    await refreshHistory();
+    assert.ok(await evaluate('document.querySelector("#chat-draft").readOnly && ' +
+      'document.querySelector("#chat-draft").value === "唯一一条交接消息" && ' +
+      'document.querySelector("#chat-send").textContent === "核对并重试" && !document.querySelector("#chat-send").disabled && ' +
+      'Array.from(document.querySelectorAll(".chat-entry p")).at(-1)?.textContent === "唯一一条交接消息"'));
+    assert.equal(count("/api/chat-prepare"), 1);
     assert.equal(count("/api/chat-send"), 1);
     await click("#chat-send");
     await waitFor("authoritative send after retry", 'document.querySelector("#chat-send-status").textContent === "已记录发送回执。" && ' +
@@ -1217,8 +1291,10 @@ async function test() {
     assert.equal(count("/api/chat-send"), 2);
     assert.ok(await evaluate('document.querySelectorAll(".chat-entry").length === ' + (input.chatThreadRoot ? 2 : 1) +
       ' && !document.querySelector("#chat-draft").value'));
+    await evaluate('document.querySelector("#chat-draft").value = "退出时清除"');
     await click("#logout");
     await waitFor("closed Chat session", 'document.querySelector("#workspace").hidden');
+    assert.equal(await evaluate('document.querySelector("#chat-draft").value'), "");
     assert.deepEqual(exceptions, []);
     return;
   }
@@ -1399,6 +1475,7 @@ async function test() {
     await waitFor("the original application task", '!document.querySelector("#task-detail").hidden && ' +
       content + '.includes(' + JSON.stringify(taskId) + ')');
     if (input.applicationAction === "Start") assert.ok(await evaluate(content + '.includes("等待审批")'));
+    await verifyLatestTaskSelection(".application-actions button", taskId);
     assert.equal(requests.filter(url => new URL(url).pathname === "/api/application-action").length, 1);
     await click("#logout");
     await waitFor("cleared application controls", 'document.querySelector("#workspace").hidden && document.querySelector(".application-actions") === null');

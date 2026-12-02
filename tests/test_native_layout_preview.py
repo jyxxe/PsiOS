@@ -83,11 +83,14 @@ class LayoutPreviewTest(unittest.TestCase):
     def test_preview_rejects_upgrade_only_options(self):
         for options in (("--upgrade-from", "previous.raw"),
                         ("--previous-receipt", "previous.json"),
-                        ("--source-size-bytes", "0"), ("--source-size-bytes", "1048576")):
+                        ("--source-size-bytes", "0"), ("--source-size-bytes", "1048576"),
+                        ("--expand-home-mib", "256"), ("--trial-boot",), ("--max-copy-mib", "8")):
             with self.subTest(options=options):
                 result, created, touched = self.preview(*options)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("--preview-layout", result.stderr)
+                self.assertEqual(result.returncode, 2, (options, result.stderr))
+                self.assertEqual(result.stdout, "", options)
+                self.assertIn("--preview-layout", result.stderr, options)
+                self.assertIn("upgrade", result.stderr, options)
                 self.assertEqual(created, [])
                 self.assertEqual(touched, set())
 

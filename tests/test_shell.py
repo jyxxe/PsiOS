@@ -1758,7 +1758,10 @@ class ShellTests(unittest.TestCase):
             methods = ["Principal.WhoAmI", "Conversation.List", "Message.List"]
             if thread:
                 methods.append("Message.List")
-            methods.extend(["Message.OpenSendWindow", "Message.Prepare", "Message.Send", "Message.Send", "Message.List"])
+            methods.extend(["Conversation.List", "Message.List",  # refresh the editable draft
+                            "Message.OpenSendWindow", "Message.Prepare", "Message.Send",
+                            "Conversation.List", "Message.List",  # refresh the unconfirmed send
+                            "Message.Send", "Message.List"])
             relaying = pool.submit(self.relay, listener, methods, drop="Message.Send")
             shell = Shell(self.node, identity, proxy, send_chat=True)
             self.addCleanup(shell.close)

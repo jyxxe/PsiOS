@@ -198,6 +198,8 @@ def main() -> None:
             else:
                 os.replace(temp, dest)
             print(f"Full ZIP available at {dest}")
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
     finally:
         temp.unlink(missing_ok=True)
 

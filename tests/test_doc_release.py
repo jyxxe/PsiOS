@@ -67,24 +67,39 @@ class DocumentationReleaseTests(unittest.TestCase):
     def test_original_archive_amended_tree_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            releases = root / "releases"
+            releases.mkdir()
+            script = releases / "restore_v1.py"
+            shutil.copyfile(RELEASES / script.name, script)
             for part in RELEASES.glob("*.part*"):
-                shutil.copyfile(part, root / part.name)
-            archive = release.rebuild(root, temp_dir=root)
+                shutil.copyfile(part, releases / part.name)
+            archive = release.rebuild(releases, temp_dir=releases).rename(root / release.ARCHIVE)
             with zipfile.ZipFile(archive) as original:
                 original.extractall(root)
-            tree = root / "PsiOS-v1"
+            tree = (root / "PsiOS-v1").rename(root / "v1")
             for name in release.RESTORED:
                 (tree / name).unlink()
             self.assertEqual(release.restore_from_zip(archive, tree, True, True), 2)
             chapter = tree / "CHANGELOG.md"
             old = release.digest(chapter.read_bytes())
-            chapter.write_bytes(chapter.read_bytes() + b"\nRevision in the current checkout\n")
+            amended = chapter.read_bytes() + b"\nRevision in the current checkout\n"
+            chapter.write_bytes(amended)
             new = release.digest(chapter.read_bytes())
             manifest = tree / "MANIFEST.sha256"
             manifest.write_text(manifest.read_text().replace(old + "  CHANGELOG.md", new + "  CHANGELOG.md"))
             self.assertEqual(release.restore_from_zip(archive, tree, False, True), 0)
             with self.assertRaisesRegex(RuntimeError, "modified: CHANGELOG.md"):
                 release.restore_from_zip(archive, tree, True)
+            command = [sys.executable, "-I", "-B", str(script)]
+            original_check = subprocess.run(command + ["--verify-all"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(original_check.returncode, 1, original_check.stderr)
+            self.assertEqual(len(original_check.stderr.splitlines()), 1, original_check.stderr)
+            self.assertIn("modified: CHANGELOG.md", original_check.stderr)
+            self.assertEqual(chapter.read_bytes(), amended)
+            self.assertFalse(list(releases.glob("psios-v1-*.zip")))
+            current_check = subprocess.run(command + ["--verify-current"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(current_check.returncode, 0, current_check.stderr)
+            self.assertIn("current working-tree entries", current_check.stdout)
             chapter.write_bytes(b"damaged")
             with self.assertRaisesRegex(RuntimeError, "modified: CHANGELOG.md"):
                 release.restore_from_zip(archive, tree, False, True)

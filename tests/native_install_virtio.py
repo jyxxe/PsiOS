@@ -226,7 +226,7 @@ def extract_tools(archive, work):
         assert sha(work / name) == sums[name], f"portable archive tool digest differs: {name}"
 
 
-def make_source(args, work):
+def make_source(args, work, *, separate_core_owner=False):
     for directory in BOOT_ASSET_DIRS:
         (work / directory).mkdir()
     extract_tools(args.archive, work)
@@ -234,7 +234,7 @@ def make_source(args, work):
     admin, admin_hash = password(work, "admin.hash")
     image = work / "factory.raw"
     receipt = work / "factory.json"
-    profile_args = ["--separate-core-owner"] if args.separate_core_owner else []
+    profile_args = ["--separate-core-owner"] if separate_core_owner else []
     with receipt.open("xb") as output:
         subprocess.run([sys.executable, "-B", work / "native/create.py", image,
                         "--kernel-iso", args.kernel_iso, "--core-archive", args.archive,
@@ -718,7 +718,7 @@ def exercise(args, work):
     assert manifest["package_sha256"] == sha(args.package)
     # Verify the initial NVRAM before QEMU writes its persistent boot variables.
     assert sha(instance / "uefi-vars.fd") == manifest["ovmf"]["initial_vars_sha256"]
-    image, receipt, operator, admin = make_source(args, work)
+    image, receipt, operator, admin = make_source(args, work, separate_core_owner=args.separate_core_owner)
     source_digest = sha(image)
     factory_receipt = json.loads(receipt.read_bytes())
     core_identity = PROFILE if args.separate_core_owner else None

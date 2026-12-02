@@ -119,6 +119,16 @@ class AuthorityCheckpoint(unittest.TestCase):
             data = extract.stdout
             self.assertEqual(digest(data), reference["digest"])
             self.assertEqual(json.loads(data), {"name": "payload", "content": content})
+            with open("/dev/full", "wb") as sink:
+                failed = subprocess.run([
+                    self.n.binaries / "psiosd", "checkpoint-artifact", "--directory", self.archive,
+                    "--manifest-digest", expected, "--scratch-dir", self.scratch,
+                ], input=json.dumps(reference).encode(), stdout=sink, stderr=subprocess.PIPE, timeout=20)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            stderr = failed.stderr.decode()
+            self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+            self.assertTrue(stderr.startswith("cannot write result to stdout: "), stderr)
+            self.assertNotIn("panicked", stderr)
         finally:
             for path, dest in moved:
                 dest.rename(path)

@@ -16,6 +16,26 @@ class ServerCapacityTests(unittest.TestCase):
         self.node = Node(os.getenv("PSIOS_TEST_BIN_DIR", "target/debug"))
         self.addCleanup(self.node.close)
 
+    @staticmethod
+    def stream_socket_targets(pid):
+        """Return fd link targets that are AF_UNIX SOCK_STREAM sockets.
+
+        Hosts and sandboxes may hand the daemon extra SOCK_SEQPACKET/SOCK_DGRAM
+        descriptors that survive exec. Only stream sockets can be the API
+        listener or an accepted connection, so count those.
+        """
+        targets = set()
+        try:
+            with open(f"/proc/{pid}/net/unix", encoding="ascii") as table:
+                next(table, None)
+                for line in table:
+                    fields = line.split()
+                    if len(fields) >= 7 and fields[4] == "0001":
+                        targets.add(f"socket:[{fields[6]}]")
+        except FileNotFoundError:
+            pass
+        return targets
+
     @contextmanager
     def free_descriptors(self, available):
         pid = self.node.process.pid
@@ -27,7 +47,11 @@ class ServerCapacityTests(unittest.TestCase):
                     entries[int(path.name)] = os.readlink(path)
                 except FileNotFoundError:
                     continue
-            if sum(target.startswith("socket:") for target in entries.values()) == 1:
+            stream_targets = self.stream_socket_targets(pid)
+            idle = (sum(target in stream_targets for target in entries.values())
+                    if stream_targets
+                    else sum(target.startswith("socket:") for target in entries.values()))
+            if idle == 1:
                 break
             self.assertLess(time.monotonic(), deadline, entries)
             time.sleep(0.01)

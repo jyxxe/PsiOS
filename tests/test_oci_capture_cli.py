@@ -48,9 +48,11 @@ class OciCaptureCli(unittest.TestCase):
                                   "--token-file", token_file, *base, "--key", "capture-too-large",
                                   "--max-archive-bytes", str(MAX_CAPTURE + 1)],
                                  capture_output=True, timeout=5)
-        self.assertNotEqual(invalid.returncode, 0)
+        self.assertEqual(invalid.returncode, 2, invalid)
         self.assertEqual(invalid.stdout, b"")
-        self.assertIn(b"InvalidArgument", invalid.stderr)
+        self.assertTrue(invalid.stderr.startswith(b"error:"), invalid.stderr)
+        self.assertIn(b"--max-archive-bytes", invalid.stderr)
+        self.assertIn(f"1..={MAX_CAPTURE}".encode(), invalid.stderr)
 
         ceiling = node.cli(token_file, *base, "--key", "capture-at-maximum",
                            "--max-archive-bytes", str(MAX_CAPTURE))

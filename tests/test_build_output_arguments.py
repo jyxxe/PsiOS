@@ -55,7 +55,8 @@ exit 1
 
     def test_help_flags_print_usage_without_starting_a_build(self):
         tools = ("build-portable-core", "build-local-inference",
-                 "build-host-package", "build-compatibility-core")
+                 "build-host-package", "build-compatibility-core",
+                 "ci-install-ubuntu-packages")
         for tool in tools:
             for flag in ("-h", "--help"):
                 with self.subTest(tool=tool, flag=flag):

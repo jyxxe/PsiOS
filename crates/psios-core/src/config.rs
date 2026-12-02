@@ -464,30 +464,77 @@ impl Config {
         )?;
         let mut units = std::collections::HashSet::new();
         require(
-            self.services.len() <= 64
-                && self.services.iter().all(|s| {
-                    s.unit.len() <= 120
-                        && s.unit.ends_with(".service")
-                        && s.unit
-                            .as_bytes()
-                            .first()
-                            .is_some_and(u8::is_ascii_alphanumeric)
-                        && s.unit
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
-                        && (!s.allow_control || s.definition_digest.is_some())
-                        && s.definition_digest.as_deref().is_none_or(|d| {
-                            d.strip_prefix("sha256:").is_some_and(|h| {
-                                h.len() == 64
-                                    && h.bytes()
-                                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                            })
-                        })
-                        && units.insert(&s.unit)
-                }),
+            self.services.len() <= 64,
             "InvalidArgument",
-            "invalid service allowlist or missing control definition digest",
+            &format!(
+                "at most 64 service allowlist entries are allowed (got {})",
+                self.services.len()
+            ),
         )?;
+        for s in &self.services {
+            require(
+                s.unit.len() <= 120,
+                "InvalidArgument",
+                &format!(
+                    "service unit {:?} must be at most 120 bytes (got {})",
+                    s.unit,
+                    s.unit.len()
+                ),
+            )?;
+            require(
+                s.unit.ends_with(".service"),
+                "InvalidArgument",
+                &format!("service unit {:?} must end with \".service\"", s.unit),
+            )?;
+            require(
+                s.unit
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric),
+                "InvalidArgument",
+                &format!(
+                    "service unit {:?} must start with an ASCII letter or digit",
+                    s.unit
+                ),
+            )?;
+            require(
+                s.unit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b)),
+                "InvalidArgument",
+                &format!(
+                    "service unit {:?} must use only ASCII letters, digits, \"_\", \".\", \"@\" and \"-\"",
+                    s.unit
+                ),
+            )?;
+            require(
+                !s.allow_control || s.definition_digest.is_some(),
+                "InvalidArgument",
+                &format!(
+                    "service unit {:?} allows control and requires definition_digest",
+                    s.unit
+                ),
+            )?;
+            require(
+                s.definition_digest.as_deref().is_none_or(|d| {
+                    d.strip_prefix("sha256:").is_some_and(|h| {
+                        h.len() == 64
+                            && h.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                }),
+                "InvalidArgument",
+                &format!(
+                    "service unit {:?} definition_digest must be \"sha256:\" followed by 64 lowercase hex characters",
+                    s.unit
+                ),
+            )?;
+            require(
+                units.insert(&s.unit),
+                "InvalidArgument",
+                &format!("service unit {:?} is duplicated in the allowlist", s.unit),
+            )?;
+        }
         node::network::probe::validate(&self.network_probes)?;
         if let Some(link) = &self.network_link {
             link.validate()?;

@@ -33,17 +33,49 @@ const MAX_EPHEMERAL_BYTES: u64 = 64 * 1024 * 1024;
 
 fn environment(env: &BTreeMap<String, String>) -> Result<()> {
     require(
-        env.len() <= 32
-            && env.iter().all(|(k, v)| {
-                !k.is_empty()
-                    && k.len() < 128
-                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && v.len() <= 1024
-                    && !v.contains('\0')
-            }),
+        env.len() <= 32,
         "InvalidArgument",
-        "invalid non-secret environment",
-    )
+        &format!(
+            "OCI environment has {} entries, over the 32-entry limit",
+            env.len()
+        ),
+    )?;
+    for (key, value) in env {
+        require(
+            !key.is_empty(),
+            "InvalidArgument",
+            "OCI environment key must not be empty",
+        )?;
+        require(
+            key.len() < 128,
+            "InvalidArgument",
+            &format!(
+                "OCI environment key {key:?} is {} bytes, must be under 128 bytes",
+                key.len()
+            ),
+        )?;
+        require(
+            key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "InvalidArgument",
+            &format!(
+                "OCI environment key {key:?} must contain only ASCII letters, digits and underscore"
+            ),
+        )?;
+        require(
+            value.len() <= 1024,
+            "InvalidArgument",
+            &format!(
+                "OCI environment value for {key:?} is {} bytes, over the 1024-byte limit",
+                value.len()
+            ),
+        )?;
+        require(
+            !value.contains('\0'),
+            "InvalidArgument",
+            &format!("OCI environment value for {key:?} contains a NUL byte"),
+        )?;
+    }
+    Ok(())
 }
 fn valid_image_id(image: &str) -> bool {
     image.len() == 71
@@ -63,13 +95,44 @@ pub fn validate(s: &Install) -> Result<()> {
         "expected immutable local OCI image configuration digest",
     )?;
     require(
-        !s.argv.is_empty()
-            && s.argv.len() <= 64
-            && s.argv[0].starts_with('/')
-            && s.argv.iter().all(|a| a.len() <= 4096 && !a.contains('\0')),
+        !s.argv.is_empty(),
         "InvalidArgument",
-        "invalid OCI argv",
+        "OCI argv must contain between 1 and 64 entries",
     )?;
+    require(
+        s.argv.len() <= 64,
+        "InvalidArgument",
+        &format!(
+            "OCI argv has {} entries, over the 64-entry limit",
+            s.argv.len()
+        ),
+    )?;
+    let program = &s.argv[0];
+    let shown = if program.len() <= 64 {
+        format!("{program:?}")
+    } else {
+        format!("a relative path of {} bytes", program.len())
+    };
+    require(
+        program.starts_with('/'),
+        "InvalidArgument",
+        &format!("OCI argv[0] must be an absolute path, got {shown}"),
+    )?;
+    for (index, argument) in s.argv.iter().enumerate() {
+        require(
+            argument.len() <= 4096,
+            "InvalidArgument",
+            &format!(
+                "OCI argv[{index}] is {} bytes, over the 4096-byte limit",
+                argument.len()
+            ),
+        )?;
+        require(
+            !argument.contains('\0'),
+            "InvalidArgument",
+            &format!("OCI argv[{index}] contains a NUL byte"),
+        )?;
+    }
     require(
         (10..=4000).contains(&s.cpu_millicores),
         "InvalidArgument",
@@ -1643,4 +1706,123 @@ fn select_deployment(
     )?;
     spec["deployment_ref"] = selected.reference();
     Ok(db.update(d, spec, d.body.clone())?.reference())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install() -> Install {
+        Install {
+            image_id: format!("sha256:{}", "a".repeat(64)),
+            argv: vec!["/probe".to_string()],
+            name: "install-diagnostics".to_string(),
+            release_version: "1.0.0".to_string(),
+            license_expression: "0BSD".to_string(),
+            environment: BTreeMap::new(),
+            cpu_millicores: 200,
+            memory_max_bytes: 32 * 1024 * 1024,
+            pids_max: 8,
+            ephemeral_max_bytes: 1024 * 1024,
+            run_max_bytes: None,
+            volume: None,
+            volume_access: None,
+            health_check: None,
+        }
+    }
+
+    fn refusal(change: impl FnOnce(&mut Install)) -> String {
+        let mut spec = install();
+        change(&mut spec);
+        let error = validate(&spec).expect_err("expected an install refusal");
+        assert_eq!(error.0.code, "InvalidArgument");
+        error.0.message
+    }
+
+    #[test]
+    fn argv_refusals_name_entry_and_limit() {
+        assert!(
+            refusal(|spec| spec.argv.clear())
+                .contains("OCI argv must contain between 1 and 64 entries")
+        );
+        assert!(
+            refusal(|spec| {
+                spec.argv = std::iter::once("/probe".to_string())
+                    .chain((0..64).map(|i| format!("arg{i}")))
+                    .collect()
+            })
+            .contains("OCI argv has 65 entries, over the 64-entry limit")
+        );
+        assert!(
+            refusal(|spec| spec.argv = vec!["relative-command".to_string()])
+                .contains("OCI argv[0] must be an absolute path, got \"relative-command\"")
+        );
+        assert!(
+            refusal(|spec| spec.argv = vec!["/probe".to_string(), "x".repeat(4097)])
+                .contains("OCI argv[1] is 4097 bytes, over the 4096-byte limit")
+        );
+        assert!(
+            refusal(|spec| spec.argv = vec!["/probe".to_string(), "x\0y".to_string()])
+                .contains("OCI argv[1] contains a NUL byte")
+        );
+        let oversized = "z".repeat(4097);
+        let message = refusal(|spec| spec.argv = vec!["/probe".to_string(), oversized.clone()]);
+        assert!(message.contains("OCI argv[1] is 4097 bytes, over the 4096-byte limit"));
+        assert!(!message.contains(&"z".repeat(65)));
+        let long = "x".repeat(4097);
+        let message = refusal(|spec| spec.argv = vec![long.clone()]);
+        assert!(message.contains("got a relative path of 4097 bytes"));
+        assert!(!message.contains(&long));
+        let edge = "q".repeat(65);
+        let message = refusal(|spec| spec.argv = vec![edge.clone()]);
+        assert!(message.contains("got a relative path of 65 bytes"));
+        assert!(!message.contains(&edge));
+    }
+
+    #[test]
+    fn environment_refusals_name_key_and_limit() {
+        assert!(
+            refusal(|spec| spec.environment = (0..33)
+                .map(|i| (format!("K{i}"), "v".to_string()))
+                .collect())
+            .contains("OCI environment has 33 entries, over the 32-entry limit")
+        );
+        assert!(
+            refusal(|spec| spec.environment = BTreeMap::from([(String::new(), "v".to_string())]))
+                .contains("OCI environment key must not be empty")
+        );
+        assert!(
+            refusal(|spec| spec.environment = BTreeMap::from([("K".repeat(128), "v".to_string())]))
+                .contains("is 128 bytes, must be under 128 bytes")
+        );
+        assert!(
+            refusal(
+                |spec| spec.environment = BTreeMap::from([("K=V".to_string(), "v".to_string())])
+            )
+            .contains("must contain only ASCII letters, digits and underscore")
+        );
+        assert!(refusal(|spec| spec.environment =
+            BTreeMap::from([("K".to_string(), "v".repeat(1025))]))
+        .contains("OCI environment value for \"K\" is 1025 bytes, over the 1024-byte limit"));
+        assert!(
+            refusal(
+                |spec| spec.environment = BTreeMap::from([("K".to_string(), "v\0".to_string())])
+            )
+            .contains("OCI environment value for \"K\" contains a NUL byte")
+        );
+    }
+
+    #[test]
+    fn boundary_values_are_accepted() {
+        let mut spec = install();
+        spec.argv = std::iter::once("/probe".to_string())
+            .chain((0..62).map(|i| format!("arg{i}")))
+            .chain(std::iter::once("x".repeat(4096)))
+            .collect();
+        spec.environment = (0..31)
+            .map(|i| (format!("K{i}"), "v".to_string()))
+            .collect();
+        spec.environment.insert("K".repeat(127), "v".repeat(1024));
+        validate(&spec).expect("boundary values are valid");
+    }
 }

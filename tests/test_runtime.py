@@ -567,6 +567,30 @@ class RuntimeTests(unittest.TestCase):
         n.call("Mailbox.Close", target(ack), self.token)
         self.denied("PermissionDenied", n.call, "Signal.Send", dict(event, key="later"), sender["token"])
 
+    def test_cancelled_turn_limit_session_cannot_be_extended(self):
+        n = self.n
+        sid = self.open(max_turns=1)
+        lease = self.claim(sid, "turn-1")
+        result = self.respond(sid, lease["lease_id"], dict(action="tool", tool="node.inventory", input={}))
+        self.assertEqual(n.wait(result["task_id"])["lifecycle"], "Succeeded")
+
+        paused = n.call("Session.Get", {"id": sid}, self.token)
+        self.assertEqual((paused["session"]["lifecycle"], paused["session"]["pause_reason"]),
+                         ("Paused", "ModelTurnLimit"))
+
+        cancelled = n.call("Session.Cancel", target(paused["reference"]), self.token)
+        self.assertEqual(cancelled["session"]["lifecycle"], "Cancelled")
+        self.assertEqual(cancelled["session"]["pause_reason"], "ModelTurnLimit")
+        self.assertEqual(cancelled["session"]["max_turns"], 1)
+
+        self.denied("PreconditionFailed", n.call, "Session.Extend",
+                    {**target(cancelled["reference"]), "max_turns": 2}, self.token)
+
+        after = n.call("Session.Get", {"id": sid}, self.token)
+        self.assertEqual(after["reference"], cancelled["reference"])
+        self.assertEqual(after["session"]["lifecycle"], "Cancelled")
+        self.assertEqual(after["session"]["max_turns"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

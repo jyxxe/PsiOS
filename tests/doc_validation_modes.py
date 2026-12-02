@@ -59,15 +59,7 @@ class DocumentationValidationModes(unittest.TestCase):
                              ["digest-vector:" + first["contract"]])
 
 
-class DocumentationToolStdout(unittest.TestCase):
-    TOOLS = (BUILDER, VALIDATOR, RESTORE)
-
-    def run_tool(self, tool, options, stdout=subprocess.PIPE):
-        return subprocess.run(
-            [sys.executable, "-B", str(tool), *options],
-            stdout=stdout, stderr=subprocess.PIPE, text=True,
-        )
-
+class StdoutFailureAssertions(unittest.TestCase):
     def assert_stdout_failure(self, result):
         self.assertEqual(result.returncode, 1, result.stderr)
         lines = result.stderr.splitlines()
@@ -75,6 +67,16 @@ class DocumentationToolStdout(unittest.TestCase):
         self.assertRegex(lines[0], r"^cannot write result to stdout: .+ \(os error \d+\)$")
         self.assertNotIn("Exception ignored", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+
+class DocumentationToolStdout(StdoutFailureAssertions):
+    TOOLS = (BUILDER, VALIDATOR, RESTORE)
+
+    def run_tool(self, tool, options, stdout=subprocess.PIPE):
+        return subprocess.run(
+            [sys.executable, "-B", str(tool), *options],
+            stdout=stdout, stderr=subprocess.PIPE, text=True,
+        )
 
     def test_help_succeeds_on_writable_stdout(self):
         for tool in self.TOOLS:
@@ -107,6 +109,35 @@ class DocumentationToolStdout(unittest.TestCase):
         with open("/dev/full", "w") as full:
             result = self.run_tool(VALIDATOR, ["--contracts-only"], stdout=full)
         self.assert_stdout_failure(result)
+
+
+class DocumentationGeneratorStdout(StdoutFailureAssertions):
+    """build_contracts rewrites fixtures, so run each case in a private copy."""
+
+    def run_generator(self, root, stdout=subprocess.PIPE):
+        return subprocess.run(
+            [sys.executable, "-B", str(root / "docs/v1/tools/build_contracts.py")],
+            stdout=stdout, stderr=subprocess.PIPE, text=True,
+        )
+
+    def copy_docs(self, directory):
+        root = Path(directory)
+        shutil.copytree(VALIDATOR.parents[1], root / "docs/v1")
+        return root
+
+    def test_generator_prints_summary_on_writable_stdout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_generator(self.copy_docs(directory))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        summary = json.loads(result.stdout)
+        self.assertEqual(sorted(summary), ["digest_vectors", "negative_examples",
+                                           "positive_examples", "schemas"])
+
+    @unittest.skipUnless(os.name == "posix" and Path("/dev/full").exists(), "requires /dev/full")
+    def test_generator_reports_full_device(self):
+        with tempfile.TemporaryDirectory() as directory, open("/dev/full", "w") as full:
+            self.assert_stdout_failure(self.run_generator(self.copy_docs(directory), stdout=full))
 
 
 if __name__ == "__main__":

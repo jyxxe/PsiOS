@@ -317,6 +317,8 @@ def main():
     if args.report:
         if args.report.is_dir():
             parser.error(f'--report must name a file, not a directory: {args.report}')
+        if args.report.exists() and not args.report.is_file():
+            parser.error(f'--report must name a regular file, not a FIFO or device: {args.report}')
         try:
             args.report.parent.mkdir(parents=True,exist_ok=True)
         except OSError as error:
@@ -530,8 +532,11 @@ def main():
                 'External side effects or protocol interoperability','Performance and supported release profiles',
                 'Full RFC8785 cross-language conformance (fixture subset only)']}
     if args.report:
-        args.report.parent.mkdir(parents=True,exist_ok=True)
-        args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+        try:
+            args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+        except OSError as error:
+            fail('report',f'cannot write {args.report}: {error.strerror or error}')
+            report['result']='Failed'
     print(json.dumps({k:report[k] for k in ['scope','result','counts','failures','product_test_status']},ensure_ascii=False,indent=2))
     return 0 if not failures else 1
 

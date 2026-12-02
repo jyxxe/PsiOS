@@ -136,7 +136,7 @@ command -p mktemp "$@"
         out.mkdir()
         result = self.run_tool(str(out))
         self.assertEqual(result.returncode, 2)
-        self.assertIn("output directory already exists", result.stderr)
+        self.assertIn(f"output directory already exists: {out}", result.stderr)
         self.assertFalse(self.started_build())
 
     def assert_dangling_output_refused(self, suffix):

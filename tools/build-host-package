@@ -28,7 +28,7 @@ while [[ $out == */ && $out != / ]]; do out=${out%/}; done
 if [[ $out != /* ]]; then out="$PWD/$out"; fi
 parent=${out%/*}
 parent=${parent:-/}
-if [[ -e $out || -L $out ]]; then echo "output directory already exists" >&2; exit 2; fi
+if [[ -e $out || -L $out ]]; then echo "output directory already exists: $out" >&2; exit 2; fi
 if [[ ! -d $parent ]]; then
     echo "output parent directory does not exist: $parent" >&2
     exit 2

@@ -547,8 +547,8 @@ enum Cmd {
         /// Current task_revision returned by Task.Get.
         #[arg(long)]
         revision: String,
-        /// Cap bytes read from SQLite (default 8 MiB, maximum 64 MiB).
-        #[arg(long)]
+        /// Cap bytes read from SQLite (1 to 67108864; default 8 MiB).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=64 * 1024 * 1024))]
         max_bytes: Option<u64>,
     },
     /// Release a settled read-only Task's verified unavailable results.

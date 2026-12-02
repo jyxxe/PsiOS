@@ -261,6 +261,10 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       if (version !== revision) return;
       parent.disabled = path === "";
       const changed = ["Conflict", "CursorExpired", "PreconditionFailed"].includes(error.code);
+      if (changed) {
+        pages = [null];
+        pending = null;
+      }
       message(status, changed ? "目录已变化。刷新后将从第一页读取。" : error.message, true);
       retry.hidden = !["QueueFull", "DeadlineExceeded", "DependencyUnavailable"].includes(error.code);
     }
@@ -295,7 +299,7 @@ export function filesView(request, byId, element, message, downloadFile, openTas
       editAllowed = enabled && previewEnabled && editEnabled;
     },
     show() { start(path, pages, false); },
-    refresh() { start(pending?.path ?? path); },
+    refresh() { start(pending?.path ?? path, pending?.pages ?? pages); },
     hide() { revision += 1; pending = null; clear(); },
     reset() { path = ""; pages = [null]; },
   };

@@ -567,8 +567,15 @@ async function verifyFiles() {
   await waitFor("restored directory second page", entries("item-35.txt"));
   assert.ok(await evaluate('document.getElementById("files-next").disabled && ' +
     '!document.getElementById("files-previous").disabled'));
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("refreshed directory keeps its page", entries("item-35.txt"));
+  assert.ok(await evaluate('document.getElementById("files-path").textContent === "/" && ' +
+    'document.getElementById("files-next").disabled && !document.getElementById("files-previous").disabled'));
   await keyboardActivate("#files-previous");
   await waitFor("directory return", 'document.querySelector("#files-rows button")?.textContent === "documents"');
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("refreshed first page", 'document.querySelector("#files-rows button")?.textContent === "documents" && ' +
+    'document.getElementById("files-previous").disabled');
   await keyboardActivate("#files-rows button");
   await waitFor("nested folder entries", entries("会议记录.txt"));
   assert.ok(await evaluate('document.getElementById("files-path").textContent === "/documents" && ' +
@@ -578,6 +585,21 @@ async function verifyFiles() {
   await waitFor("parent directory", entries("host-link"));
   await keyboardActivate("#files-rows button");
   await waitFor("nested folder restored", entries("会议记录.txt"));
+  await keyboardActivate("#files-parent");
+  await waitFor("root directory restored", entries("host-link"));
+  await keyboardActivate("#files-next");
+  await waitFor("second page before the change", entries("item-35.txt"));
+  writeSync(input.control_fd, Buffer.from("M"));
+  const changed = Buffer.alloc(1);
+  assert.equal(readSync(input.control_fd, changed), 1);
+  assert.equal(changed.toString(), "K");
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("changed directory conflict", 'document.getElementById("status-files").classList.contains("error")');
+  assert.ok(await evaluate('document.getElementById("files-rows").textContent === ""'));
+  await keyboardActivate('#window-files [data-action="refresh"]');
+  await waitFor("conflict refresh reads the first page", entries("added.txt"));
+  assert.ok(await evaluate('document.getElementById("files-path").textContent === "/" && ' +
+    'document.getElementById("files-previous").disabled && !document.getElementById("files-next").disabled'));
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-rows").textContent === "" && ' +
     'document.getElementById("files-path").textContent === ""'));

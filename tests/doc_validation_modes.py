@@ -1,4 +1,5 @@
 """Exercise the v1 validation CLI with the documentation dependencies installed."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -68,13 +69,27 @@ class DocumentationValidationModes(unittest.TestCase):
             validator = copy_contract_validator(root)
             path = root / "examples/digest-vectors.json"
             vectors = json.loads(path.read_text(encoding="utf-8"))
-            first = vectors["vectors"][0]
-            first["expected_digest"] = "sha256:" + "0" * 64
-            path.write_text(json.dumps(vectors), encoding="utf-8")
-
-            summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
-            self.assertEqual([failure["scope"] for failure in summary["failures"]],
-                             ["digest-vector:" + first["contract"]])
+            items = vectors["vectors"]
+            index = next(i for i, item in enumerate(items) if item["contract"] == "task-submit")
+            original = items[index]
+            other_prefix = "psios/chat-send/1\n"
+            other_digest = hashlib.sha256((other_prefix + original["canonical_utf8"]).encode()).hexdigest()
+            cases = [
+                ({"expected_digest": "sha256:" + "0" * 64}, "Canonical bytes/digest mismatch"),
+                ({"canonical_utf8": "{}"}, "Canonical bytes/digest mismatch"),
+                ({"digest_field": "content_digest"}, "digest_field"),
+                ({"domain_prefix": other_prefix, "expected_digest": "sha256:" + other_digest}, "domain_prefix"),
+                ({"contract": "unknown-contract"}, "Unknown digest contract"),
+            ]
+            for changes, diagnostic in cases:
+                with self.subTest(changes=changes):
+                    item = {**original, **changes}
+                    items[index] = item
+                    path.write_text(json.dumps(vectors), encoding="utf-8")
+                    summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
+                    failures = summary["failures"]
+                    self.assertEqual([error["scope"] for error in failures], ["digest-vector:" + item["contract"]])
+                    self.assertIn(diagnostic, failures[0]["message"])
 
     def test_unreadable_original_delivery_reports_one_failure(self):
         with tempfile.TemporaryDirectory() as directory:

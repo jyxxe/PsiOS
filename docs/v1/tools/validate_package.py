@@ -143,12 +143,16 @@ def fixture_jcs(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
 
 
+def digest_domain_prefix(contract):
+    return f'psios/{contract}/1\n'
+
+
 def digest_errors(contract,value):
     if contract not in DIGEST_FIELDS:return []
     field=DIGEST_FIELDS[contract]
     if field not in value:return ['missing digest field']
     payload={k:v for k,v in value.items() if k!=field}
-    try: computed='sha256:'+hashlib.sha256(('psios/'+contract+'/1\n').encode()+fixture_jcs(payload)).hexdigest()
+    try: computed='sha256:'+hashlib.sha256(digest_domain_prefix(contract).encode()+fixture_jcs(payload)).hexdigest()
     except ValueError as e:return [str(e)]
     return [] if computed==value[field] else [field+' does not match the complete business payload']
 
@@ -369,14 +373,26 @@ def main():
     for missing in sorted(declared_paths-actual_paths):
         fail('examples','Manifest references missing example fixture: '+display_path(missing))
     vectors=strict_load(ROOT/'examples/digest-vectors.json')
-    for vector in vectors['vectors']:
+    for index, vector in enumerate(vectors['vectors']):
+        scope = f'examples/digest-vectors.json[{index}]'
         try:
-            data=fixture_jcs(vector['payload'])
-            computed='sha256:'+hashlib.sha256(vector['domain_prefix'].encode()+data).hexdigest()
-            if data.decode()!=vector['canonical_utf8'] or computed!=vector['expected_digest']:
-                fail('digest-vector:'+vector['contract'],'Canonical bytes/digest mismatch')
-            checks['digest_vectors']+=1
-        except Exception as e:fail('digest-vector:'+vector['contract'],str(e))
+            contract = vector['contract']
+            scope = f'digest-vector:{contract}'
+            if contract not in DIGEST_FIELDS:
+                raise ValueError(f'Unknown digest contract {contract!r}')
+            field = DIGEST_FIELDS[contract]
+            prefix = digest_domain_prefix(contract)
+            if vector.get('digest_field') != field:
+                raise ValueError(f'Expected digest_field {field!r}')
+            if vector.get('domain_prefix') != prefix:
+                raise ValueError(f'Expected domain_prefix {prefix!r}')
+            data = fixture_jcs(vector['payload'])
+            computed = 'sha256:' + hashlib.sha256(prefix.encode() + data).hexdigest()
+            if data.decode() != vector['canonical_utf8'] or computed != vector['expected_digest']:
+                fail(scope, 'Canonical bytes/digest mismatch')
+            checks['digest_vectors'] += 1
+        except Exception as error:
+            fail(scope, str(error))
     if not args.contracts_only:
         # Historical archives are preserved verbatim and intentionally not linted
         # as current v1 prose. Their hashes are checked below.

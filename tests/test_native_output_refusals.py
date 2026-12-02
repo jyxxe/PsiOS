@@ -4,7 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 NATIVE = REPO / "images" / "native"
@@ -62,6 +64,24 @@ class NativeOutputRefusalTest(unittest.TestCase):
                                   "--kernel-iso", source, "--core-archive", source,
                                   "--core-sha256", DIGEST, "--console-hash", source)
             self.assertIn(f"output already exists: {target}", message)
+
+    def test_gpt_repair_names_an_existing_output(self):
+        sys.path.insert(0, str(NATIVE))
+        try:
+            import repair_gpt
+        finally:
+            sys.path.remove(str(NATIVE))
+        with tempfile.TemporaryDirectory(prefix="psios-native-") as directory:
+            target = Path(directory) / "repaired.raw"
+            target.touch()
+            args = SimpleNamespace(receipt=Path(directory) / "receipt", receipt_sha256=DIGEST,
+                                   image=Path(directory) / "input", output=target)
+            # The output check runs before any image work once the receipt is pinned.
+            with mock.patch.object(repair_gpt, "pinned_gpt_receipt",
+                                   lambda *_arguments: ({"boot_gpt": None}, None)):
+                with self.assertRaises(ValueError) as caught:
+                    repair_gpt.repair(args)
+            self.assertIn(f"GPT repair output already exists: {target}", str(caught.exception))
 
 
 if __name__ == "__main__":

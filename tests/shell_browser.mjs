@@ -898,10 +898,14 @@ async function verifyLayoutTransfer() {
   assert.ok(requests.every(url => allowedOrigins.has(new URL(url).origin)));
 }
 
-async function pair(origin, pairingCode) {
+async function openPairingPage(origin) {
   await send("Page.navigate", { url: origin }, 25_000);
   await waitFor("ready pairing page",
     'document.title === "PsiOS Shell" && document.readyState === "complete" && !document.getElementById("pairing").hidden');
+}
+
+async function pair(origin, pairingCode) {
+  await openPairingPage(origin);
   await evaluate('document.getElementById("code").focus()');
   await send("Input.insertText", { text: pairingCode });
   await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
@@ -913,6 +917,36 @@ async function pair(origin, pairingCode) {
   await waitFor("paired desktop", '!document.querySelector("#workspace").hidden && !document.querySelector("#empty-desktop").hidden');
 }
 
+async function verifyPastedPairing() {
+  await openPairingPage(input.origin);
+  await send("Browser.grantPermissions", { origin: input.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  async function paste(value) {
+    const written = await send("Runtime.evaluate", {
+      expression: "navigator.clipboard.writeText(" + JSON.stringify(value) + ")", awaitPromise: true, userGesture: true,
+    });
+    assert.ok(!written.exceptionDetails, "could not populate the test clipboard");
+    await evaluate('document.getElementById("code").value = ""; document.getElementById("code").focus()');
+    const shortcut = { key: "v", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 2 };
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...shortcut });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
+    await waitFor("clipboard input", 'document.getElementById("code").value.length > 0');
+  }
+
+  await paste(input.code + "x");
+  assert.equal(await evaluate('document.getElementById("code").value.length'), input.code.length + 1);
+  await click("#connect");
+  assert.ok(await evaluate('!document.getElementById("code").validity.valid && document.getElementById("workspace").hidden'));
+  const attempts = () => requests.filter(url => url === input.origin + "/api/session").length;
+  assert.equal(attempts(), 0);
+
+  await paste(" " + input.code + " ");
+  await click("#connect");
+  await waitFor("desktop after pasting padded code", '!document.getElementById("workspace").hidden');
+  assert.equal(attempts(), 1);
+  await pair(input.exactPair.origin, input.exactPair.code);
+  assert.deepEqual(exceptions, []);
+}
+
 async function test() {
   await send("Browser.getVersion", {}, 35_000);
   if (input.downloads) await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: input.downloads });
@@ -921,6 +955,7 @@ async function test() {
   await send("Page.enable");
   await send("Network.enable");
   await send("Runtime.enable");
+  if (input.exactPair) return verifyPastedPairing();
   await pair(input.origin, input.code);
   if (input.layoutTransfer) return verifyLayoutTransfer();
   if (input.fileBrowser) return verifyFiles();

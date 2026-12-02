@@ -1389,6 +1389,9 @@ async function test() {
     await waitFor("first application page", 'document.querySelectorAll("#application-rows button").length === 8');
     await click("#applications-next");
     await waitFor("the last application page", 'document.querySelector("#application-rows button")?.textContent === "catalog-8"');
+    await click('#window-applications [data-action="refresh"]');
+    await waitFor("refreshed application page", 'document.querySelector("#application-rows button")?.textContent === "catalog-8" && ' +
+      '!document.getElementById("applications-previous").disabled');
     await click("#applications-previous");
     await waitFor("return to the first application page", 'document.querySelectorAll("#application-rows button").length === 8');
     await click('#application-rows button[data-application-id="' + input.application + '"]');
@@ -1397,6 +1400,10 @@ async function test() {
     assert.ok(await evaluate('document.activeElement.id === "application-detail" && document.querySelector(".release-list").textContent.includes("已选用")'));
     await click("#releases-next");
     await waitFor("second release page", 'document.querySelectorAll(".release-list li").length === 1 && document.querySelector(".release-list li strong").textContent === "9.0.0"');
+    await click('#window-applications [data-action="refresh"]');
+    await waitFor("refreshed release page", 'document.querySelectorAll(".release-list li").length === 1 && ' +
+      'document.querySelector(".release-list li strong").textContent === "9.0.0" && ' +
+      '!document.getElementById("application-detail").hidden');
     await send("Emulation.setDeviceMetricsOverride", {
       width: 360, height: 800, screenWidth: 360, screenHeight: 800, deviceScaleFactor: 1, mobile: true,
     });

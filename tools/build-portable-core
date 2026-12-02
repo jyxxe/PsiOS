@@ -1,6 +1,10 @@
 #!/bin/bash
 # Export the standalone amd64 Linux binaries from the selected source commit.
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    echo "usage: $0 NEW_TAR_GZ [GIT_REVISION]"
+    exit 0
+fi
 if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "usage: $0 NEW_TAR_GZ [GIT_REVISION]" >&2
     exit 2

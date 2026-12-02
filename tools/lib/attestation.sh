@@ -1,3 +1,29 @@
+# Fail fast when an external prerequisite is absent instead of a bare
+# `command not found` from a later staging or attestation step.
+require_attestation_tools() {
+    command -v python3 >/dev/null 2>&1 || {
+        echo "python3 is required to stage attestation inputs" >&2
+        exit 2
+    }
+    command -v gh >/dev/null 2>&1 || {
+        echo "GitHub CLI (gh) is required to verify build attestations" >&2
+        exit 2
+    }
+}
+
+# Name the optional proof inputs before staging anything: the snapshot helper
+# would otherwise report them as a bare Python errno without their role.
+validate_attestation_arguments() {
+    if [[ $# -ge 1 && ! -f $1 ]]; then
+        echo "provenance bundle is missing or not a regular file: $1" >&2
+        exit 2
+    fi
+    if [[ $# -eq 2 && ! -f $2 ]]; then
+        echo "trusted root is missing or not a regular file: $2" >&2
+        exit 2
+    fi
+}
+
 # Copy the artifact once so all verification steps read the same private bytes.
 snapshot_attestation_file() {
     python3 -B "$(dirname "${BASH_SOURCE[0]}")/artifact_snapshot.py" "$1" "$2"

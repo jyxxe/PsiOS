@@ -35,7 +35,8 @@ class DocumentationValidationModes(unittest.TestCase):
         self.assertEqual(summary["product_test_status"], "NotRun")
         self.assertEqual(details["product_implementation_status"], "NotVerified")
         self.assertIn("positive_examples", summary["counts"])
-        self.assertEqual("normative_requirements" in summary["counts"], not options)
+        self.assertEqual("normative_requirements" in summary["counts"],
+                         "--contracts-only" not in options)
         return summary
 
     def test_report_names_the_selected_scope(self):
@@ -59,6 +60,31 @@ class DocumentationValidationModes(unittest.TestCase):
             summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
             self.assertEqual([failure["scope"] for failure in summary["failures"]],
                              ["digest-vector:" + first["contract"]])
+
+    def test_unreadable_original_delivery_reports_one_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "v1"
+            shutil.copytree(VALIDATOR.parents[1], root, ignore=shutil.ignore_patterns(
+                "MANIFEST.sha256", "__pycache__", "*.pyc"))
+            validator = root / "tools" / VALIDATOR.name
+            broken = Path(directory) / "broken.zip"
+            broken.write_bytes(b"not a zip")
+            cases = {
+                "missing": (Path(directory) / "absent.zip", "No such file or directory"),
+                "directory": (Path(directory), "Is a directory"),
+                "broken": (broken, "SHA-256 mismatch"),
+            }
+            for label, (delivery, reason) in cases.items():
+                with self.subTest(delivery=label):
+                    summary = self.check_cli(
+                        validator, ["--original-delivery", str(delivery)],
+                        "DocumentationPackageStaticValidationOnly", 1)
+                    self.assertEqual(len(summary["failures"]), 1, summary["failures"])
+                    failure = summary["failures"][0]
+                    self.assertEqual(failure["scope"], "original delivery")
+                    self.assertIn(str(delivery), failure["message"])
+                    self.assertIn(reason, failure["message"])
+                    self.assertNotIn("Original excerpt", failure["message"])
 
 
 class RequirementLocations(unittest.TestCase):

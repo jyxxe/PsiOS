@@ -399,8 +399,11 @@ def main():
         try:
             originals = historical_sources(paths, args.original_delivery)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-            fail('original delivery', str(error))
-            originals = {}
+            detail=str(error)
+            if args.original_delivery is not None and str(args.original_delivery) not in detail:
+                detail=f'{args.original_delivery}: {detail}'
+            fail('original delivery', detail)
+            originals = None
         for category in ['requirements','tests']:
             for row in legacy[category]:
                 if row['migration']['status']!='Mapped':fail(row['legacy_id'],'Unmapped legacy entry')
@@ -410,6 +413,7 @@ def main():
                         fail(row['legacy_id'],'Missing migrated requirement '+target['requirement_id'])
                     checks['legacy_mapping_targets']+=1
                 for definition in row['source_definitions']:
+                    if originals is None:continue
                     lines=originals.get(definition['source_file'], [])
                     actual='\n'.join(lines[definition['line_start']-1:definition['line_end']])
                     if actual!=definition['original_text']:fail(row['legacy_id'],'Original excerpt differs from preserved archive')

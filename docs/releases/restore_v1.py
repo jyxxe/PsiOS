@@ -139,6 +139,10 @@ def restore_from_zip(archive: Path, docs_root: Path, verify_all: bool, verify_cu
                 print("Working tree matches the original v1 manifest")
             if verify_current:
                 current = manifest_entries(tree_file(docs_root, "MANIFEST.sha256").read_text(encoding="utf-8"))
+                missing = sorted(RESTORED.keys() - current.keys())
+                if missing:
+                    raise RuntimeError(f"Current manifest is missing restored files: {', '.join(missing)}. "
+                                       "Re-seal the documentation package after restoring it.")
                 verify_tree(docs_root, current)
                 print(f"Verified {len(current)} current working-tree entries")
     return restored

@@ -24,7 +24,7 @@ macro_rules! emit {
 }
 
 #[derive(Parser)]
-#[command(version, about = "PsiOS single-node system authority")]
+#[command(name = "psiosd", version, about = "PsiOS single-node system authority")]
 struct Opts {
     /// Use an isolated state directory and its sibling witness.
     #[arg(long, global = true, conflicts_with = "config")]

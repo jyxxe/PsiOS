@@ -40,7 +40,7 @@ mod conversation;
 mod shell;
 
 #[derive(Parser)]
-#[command(version, about = "PsiOS local system client")]
+#[command(name = "psiosctl", version, about = "PsiOS local system client")]
 struct Opts {
     /// Use the daemon configuration for the socket and owner credential paths.
     #[arg(long, global = true, conflicts_with = "state")]

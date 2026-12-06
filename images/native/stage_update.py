@@ -110,7 +110,7 @@ def stage(args):
     require(output.name and ".." not in output.parts, "invalid output directory name")
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "update output already exists")
+        require(not os.path.lexists(parent / output.name), f"update output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-update-") as scratch:
             work = Path(scratch)
             inputs = work / "inputs"

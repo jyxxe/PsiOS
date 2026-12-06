@@ -59,7 +59,7 @@ def repair(args):
     output = args.output.absolute()
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "GPT repair output already exists")
+        require(not os.path.lexists(parent / output.name), f"GPT repair output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-gpt-repair-") as directory:
             work = Path(directory)
             candidate = work / "repaired.raw"

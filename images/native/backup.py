@@ -54,7 +54,7 @@ def capture(args):
     output = args.output.absolute()
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "backup output already exists")
+        require(not os.path.lexists(parent / output.name), f"backup output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-backup-") as directory:
             work = Path(directory)
             bundle = work / "backup"
@@ -183,7 +183,7 @@ def restore(args):
     output = args.output.absolute()
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "restore output already exists")
+        require(not os.path.lexists(parent / output.name), f"restore output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-restore-") as directory:
             work = Path(directory)
             disk = work / IMAGE

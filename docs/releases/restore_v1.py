@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import os
 import re
+import sys
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -148,6 +149,30 @@ def restore_from_zip(archive: Path, docs_root: Path, verify_all: bool, verify_cu
     return restored
 
 
+def discard_stdout() -> None:
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error: OSError) -> str:
+    return f"cannot write result to stdout: {error.strerror or error} (os error {error.errno})"
+
+
+def flush_stdout() -> None:
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-zip", action="store_true", help="Keep the rebuilt ZIP in docs/releases")
@@ -178,4 +203,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

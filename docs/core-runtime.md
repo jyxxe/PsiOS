@@ -1086,6 +1086,24 @@ API 的 `Model.ClaimNext` 接受 `model_ref` 和 `key`。`Model.WaitNext` 另接
 
 独立评审者可在 `WorkItem.Review` 中提供 `request_signal_ref`。Core 在同一事务提交当前工作项的条件审核和固定回执。双方可在现有授权下调用 `Signal.ReviewReceipt` 查询原回执。信箱确认有独立的读取水位，审核回执由 Project 权威生成。CLI 提供 `work-item request-review`、`work-item review --request-signal FILE` 和 `work-item review-receipt`。[权限、崩溃与原子回执验收](../tests/test_work_item_review_signals.py)
 
-常驻 Agent 可用 `psiosctl inbox MAILBOX --wait-ms 5000 --limit 16` 等待投递。省略 `--wait-ms` 即刻读取。API `Mailbox.Wait` 接受 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选的 `limit`（1 至 128）。返回值包含 `items`、`acked`、`lifecycle` 和 `mailbox_ref`。处理完一页再用该页的 `acked` 作 `previous`，最后一项的 `signal.seq` 作 `through` 确认。接收端在确认前退出，可在重启后重新投递同一页。空的 Open 页代表超时，Closed 信箱可以继续读取积压的信号，直到返回空页。阻塞期间的撤权会终止本次等待。等待名额已满时返回 `QueueFull`。
+常驻 Agent 可用 `psiosctl inbox MAILBOX --wait-ms 5000 --limit 16` 等待投递。省略 `--wait-ms` 即刻读取。API `Mailbox.Wait` 接受 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选的 `limit`（1 至 128）。返回值包含 `items`、`acked`、`lifecycle` 和 `mailbox_ref`。`psiosctl inbox-ack MAILBOX --previous N --through N` 显式确认已处理的连续信号。`--previous` 取本页返回的 `acked`，`--through` 取最后一条已处理信号的 `signal.seq`。接收端在确认前退出，可在重启后重新投递同一页。空的 Open 页代表超时，Closed 信箱可以继续读取积压的信号，直到返回空页。阻塞期间的撤权会终止本次等待。等待名额已满时返回 `QueueFull`。
+
+在终端逐条处理时，用接收方凭据运行 `ctl`，把 `Mailbox.Bind` 返回的 `resource_id` 赋给 `mailbox`。每条处理完成后输入 `yes`，按回车可停在当前条。空页或首条尚未处理时，原确认位置保持不变。
+
+```bash
+page=$(ctl inbox "$mailbox" --limit 16)
+previous=$(jq -r '.acked' <<< "$page")
+through=$previous
+mapfile -t items < <(jq -c '.items[]' <<< "$page")
+for item in "${items[@]}"; do
+  printf '%s\n' "$item"
+  read -r -p '处理完成后输入 yes 确认：' answer || break
+  [[ "$answer" == yes ]] || break
+  through=$(jq -r '.signal.seq' <<< "$item")
+done
+if [[ "$through" != "$previous" ]]; then
+  ctl inbox-ack "$mailbox" --previous "$previous" --through "$through"
+fi
+```
 
 CI 同时执行原有契约、故障与 API 测试，以及持久会话、授权链、真实 systemd、从旧二进制升级和两个 OCI 镜像间的切换回退。在线多卷应用一致性、异机备份、多节点 fencing、整机断电、跨主机 Provider 及云模型账单仍需对应驱动与环境。[平台测试](../tests/test_platform.py) · [Agent 测试](../tests/test_runtime.py) · [systemd 故障测试](../tests/services.py) · [升级测试](../tests/upgrade.py) · [OCI 测试](../tests/oci.py)

@@ -302,6 +302,17 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=10_000))]
         wait_ms: Option<u64>,
     },
+    /// Acknowledge processed signals and return the mailbox reference.
+    InboxAck {
+        /// Mailbox ID from the inbox request.
+        mailbox: String,
+        /// Use the acked value from the page you read.
+        #[arg(long, value_name = "N")]
+        previous: u32,
+        /// Confirm through the signal.seq of the last signal you processed, inclusive.
+        #[arg(long, value_name = "N")]
+        through: u32,
+    },
     Submit {
         /// Tool name to submit.
         tool: String,
@@ -2036,6 +2047,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?,
             None => c.call("Mailbox.Read", json!({"id":id,"limit":limit}))?,
         },
+        Cmd::InboxAck {
+            mailbox,
+            previous,
+            through,
+        } => c.call(
+            "Mailbox.Ack",
+            json!({"id": mailbox, "previous": previous, "through": through}),
+        )?,
         Cmd::Submit {
             tool,
             key,

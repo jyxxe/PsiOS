@@ -231,4 +231,5 @@ class AuthorityCheckpoint(unittest.TestCase):
         accepted = extract("1")
         self.assertEqual(accepted.returncode, 1, accepted)
         self.assertNotIn(b"invalid value", accepted.stderr, accepted.stderr)
-        self.assertIn(b"StorageUnavailable", accepted.stderr, accepted.stderr)
+        self.assertIn(b"InvalidArgument", accepted.stderr, accepted.stderr)
+        self.assertIn(str(missing).encode(), accepted.stderr, accepted.stderr)

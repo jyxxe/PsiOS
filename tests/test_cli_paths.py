@@ -130,6 +130,40 @@ class CliPaths(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, b"valid\n")
 
+    def test_checkpoint_and_backup_directory_errors_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            missing = base / "missing"
+            regular = base / "regular"
+            regular.write_text("x")
+            empty = base / "empty"
+            empty.mkdir(mode=0o700)
+            digest = "sha256:" + "a" * 64
+            directories = ((missing, missing), (regular, regular),
+                           (empty, empty / "manifest.json"))
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", str(state), "init"],
+                           capture_output=True, check=True, timeout=20)
+            invocations = [(command, [binaries / "psiosd", command], directory, named)
+                           for command in ("verify-checkpoint", "verify-backup")
+                           for directory, named in directories]
+            invocations += [("import-backup",
+                             [binaries / "psiosd", "--state", str(state), "import-backup"],
+                             directory, named) for directory, named in directories]
+            for command, prefix, directory, named in invocations:
+                with self.subTest(command=command, directory=directory.name):
+                    result = subprocess.run(
+                        [*prefix, "--directory", str(directory),
+                         "--manifest-digest", digest],
+                        capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn(b"InvalidArgument:", result.stderr)
+                    self.assertIn(str(named).encode(), result.stderr)
+                    self.assertNotIn(b"StorageUnavailable", result.stderr)
+
     def test_model_worker_retry_does_not_panic_when_stderr_is_unwritable(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

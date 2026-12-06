@@ -2018,6 +2018,15 @@ class ShellTests(unittest.TestCase):
             self.assertEqual((status, ended), (200, {"ended": True}))
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_pairing_preserves_pasted_code(self):
+        padded, exact = self.shell(), self.shell()
+        args = dict(origin=padded.origin, code=padded.code, exactPair={"origin": exact.origin, "code": exact.code},
+                    profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=60)
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_back_to_a_paired_page_requires_a_new_session(self):
         shell = self.shell()
         args = dict(origin=shell.origin, code=shell.code, navigateBack=True,

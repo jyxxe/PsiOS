@@ -57,6 +57,17 @@ class HelpOutput(unittest.TestCase):
         for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE"):
             self.assertNotIn(leak, result.stderr)
 
+    def test_local_model_help_identifies_the_configuration_file(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for command in ("model-worker", "model-step"):
+            with self.subTest(command=command):
+                result = subprocess.run([binaries / "psiosctl", command, "--help"],
+                                        capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertIn(
+                    "--local-model <CONFIG_FILE> Read the local inference JSON configuration file",
+                    " ".join(result.stdout.split()))
+
     def test_every_cli_option_advertises_a_description(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         for binary, minimum in (("psiosctl", 500), ("psiosd", 40), ("psios-mcp", 10)):

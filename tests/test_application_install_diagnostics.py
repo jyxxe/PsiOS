@@ -91,6 +91,25 @@ class ApplicationInstallDiagnostics(unittest.TestCase):
         message = self.refusal(environment={"K": "v\0"})
         self.assertIn('OCI environment value for "K" contains a NUL byte', message)
 
+    def test_label_refusals_name_field_and_rule(self):
+        for field in ("name", "release_version", "license_expression"):
+            message = self.refusal(**{field: ""})
+            self.assertIn(f"OCI {field} must not be empty", message)
+            message = self.refusal(**{field: "x" * 201})
+            self.assertIn(f"OCI {field} is 201 bytes, over the 200-byte limit", message)
+            message = self.refusal(**{field: "x\ny"})
+            self.assertIn(f"OCI {field} contains a control character", message)
+
+    def test_label_boundary_values_are_accepted(self):
+        planned = self.prepare(name="n" * 200, release_version="v" * 200,
+                              license_expression="L" * 200)
+        self.assertEqual(planned["deployment"]["desired_state"], "Stopped")
+
+    def test_label_length_counts_utf8_bytes(self):
+        self.prepare(name="名" * 66)
+        message = self.refusal(name="名" * 67)
+        self.assertIn("OCI name is 201 bytes, over the 200-byte limit", message)
+
     def test_boundary_values_are_accepted(self):
         planned = self.prepare(
             argv=["/probe"] + ["arg"] * 62 + ["x" * 4096],

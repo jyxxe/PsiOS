@@ -84,11 +84,31 @@ fn valid_image_id(image: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+fn install_label(field: &'static str, value: &str) -> Result<()> {
+    require(
+        !value.is_empty(),
+        "InvalidArgument",
+        &format!("OCI {field} must not be empty"),
+    )?;
+    require(
+        value.len() <= 200,
+        "InvalidArgument",
+        &format!(
+            "OCI {field} is {} bytes, over the 200-byte limit",
+            value.len()
+        ),
+    )?;
+    require(
+        !value.chars().any(char::is_control),
+        "InvalidArgument",
+        &format!("OCI {field} contains a control character"),
+    )
+}
 
 pub fn validate(s: &Install) -> Result<()> {
-    label(&s.name)?;
-    label(&s.release_version)?;
-    label(&s.license_expression)?;
+    install_label("name", &s.name)?;
+    install_label("release_version", &s.release_version)?;
+    install_label("license_expression", &s.license_expression)?;
     require(
         valid_image_id(&s.image_id),
         "InvalidArgument",
@@ -1824,5 +1844,46 @@ mod tests {
             .collect();
         spec.environment.insert("K".repeat(127), "v".repeat(1024));
         validate(&spec).expect("boundary values are valid");
+    }
+
+    fn label_mut<'a>(spec: &'a mut Install, field: &str) -> &'a mut String {
+        match field {
+            "name" => &mut spec.name,
+            "release_version" => &mut spec.release_version,
+            "license_expression" => &mut spec.license_expression,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn label_refusals_name_field_and_rule() {
+        for field in ["name", "release_version", "license_expression"] {
+            let message = refusal(|spec| *label_mut(spec, field) = String::new());
+            assert!(message.contains(&format!("OCI {field} must not be empty")));
+            let message = refusal(|spec| *label_mut(spec, field) = "x".repeat(201));
+            assert!(message.contains(&format!(
+                "OCI {field} is 201 bytes, over the 200-byte limit"
+            )));
+            let message = refusal(|spec| *label_mut(spec, field) = "x\ny".to_string());
+            assert!(message.contains(&format!("OCI {field} contains a control character")));
+        }
+    }
+
+    #[test]
+    fn label_boundary_values_are_accepted() {
+        let mut spec = install();
+        spec.name = "n".repeat(200);
+        spec.release_version = "v".repeat(200);
+        spec.license_expression = "L".repeat(200);
+        validate(&spec).expect("200-byte labels are valid");
+    }
+
+    #[test]
+    fn label_length_counts_utf8_bytes() {
+        let mut spec = install();
+        spec.name = "名".repeat(66);
+        validate(&spec).expect("a 198-byte name is valid");
+        let message = refusal(|spec| spec.name = "名".repeat(67));
+        assert!(message.contains("OCI name is 201 bytes, over the 200-byte limit"));
     }
 }

@@ -11,6 +11,13 @@ if [ "$#" -ne 2 ]; then
     echo "usage: $0 LLAMA_SOURCE_TAR_GZ NEW_OUTPUT_TAR_GZ" >&2
     exit 2
 fi
+if [ -z "$2" ]; then
+    echo "output archive path must not be empty" >&2
+    exit 2
+fi
+case "$2" in
+    */) printf "output archive path must not end with '/': %s\n" "$2" >&2; exit 2 ;;
+esac
 if [ -e "$2" ] || [ -L "$2" ]; then
     echo "output already exists" >&2
     exit 2

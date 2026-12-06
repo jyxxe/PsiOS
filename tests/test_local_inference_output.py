@@ -101,6 +101,39 @@ raise SystemExit(99)
                                   f"cannot create a directory in the output parent: {parent}",
                                   staging=True)
 
+    def test_empty_archive_path_is_rejected_before_staging(self):
+        self.assert_clean_failure(self.run_tool(""), "output archive path must not be empty")
+        self.assertEqual(list(self.work.glob(".psios-local-inference.*")), [])
+
+    def test_directory_spelling_is_rejected_before_staging(self):
+        for output in ("engine.tar.gz/", "engine.tar.gz///",
+                       str(self.work / "engine with spaces.tar.gz") + "/"):
+            with self.subTest(output=output):
+                result = self.run_tool(output)
+                self.assert_clean_failure(result, "output archive path must not end with '/': " + output)
+                self.assertFalse((self.work / output.rstrip("/")).exists())
+                self.assertEqual(list(self.work.glob(".psios-local-inference.*")), [])
+
+    def test_file_spelling_still_reaches_the_source_digest_gate(self):
+        parent = self.work / "output with spaces"
+        parent.mkdir()
+        output = parent / "-engine.tar.gz"
+        result = self.run_tool(output)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("source.tar.gz: FAILED", result.stdout)
+        self.assertNotIn("output archive path", result.stderr)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(parent.iterdir()), [])
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertTrue(calls[0].startswith("mktemp "), calls)
+
+    def test_existing_archive_is_preserved(self):
+        output = self.work / "engine.tar.gz"
+        output.write_bytes(b"previous verified archive\n")
+        self.assert_clean_failure(self.run_tool(output), "output already exists")
+        self.assertEqual(output.read_bytes(), b"previous verified archive\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,8 +68,18 @@ pub(super) fn lock_offline(cfg: &Config) -> Result<StateLock> {
 }
 
 pub(super) fn scratch_parent(scratch: &Path) -> Result<PathBuf> {
-    let parent = scratch.canonicalize()?;
-    let meta = parent.metadata()?;
+    let parent = scratch.canonicalize().map_err(|error| {
+        err(
+            "StorageUnavailable",
+            format!("cannot use verification scratch directory {scratch:?}: {error}"),
+        )
+    })?;
+    let meta = parent.metadata().map_err(|error| {
+        err(
+            "StorageUnavailable",
+            format!("cannot use verification scratch directory {scratch:?}: {error}"),
+        )
+    })?;
     require(
         meta.is_dir()
             && (meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw())

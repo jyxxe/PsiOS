@@ -37,7 +37,12 @@ pub(super) fn output_parent<'a>(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = fs::canonicalize(parent)?;
+    let parent = fs::canonicalize(parent).map_err(|error| {
+        err(
+            "StorageUnavailable",
+            format!("cannot use output parent directory {parent:?}: {error}"),
+        )
+    })?;
     if let Some(source) = source {
         let (source, target) = (source.metadata()?, parent.metadata()?);
         require(

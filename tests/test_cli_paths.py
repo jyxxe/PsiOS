@@ -270,6 +270,54 @@ class CliPaths(unittest.TestCase):
                 self.assertIn(os.fsencode(witness), result.stderr)
                 self.assertNotIn(b"panicked", result.stderr)
 
+    def test_directory_failures_name_the_argument_and_stay_on_one_line(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            references = base / "refs.json"
+            references.write_text("[]")
+            absent = base / "absent\ndir"
+            commands = (
+                ("verify", [binaries / "psiosd", "--state", state, "verify",
+                            "--scratch-dir", absent]),
+                ("rehearse", [binaries / "psiosd", "--state", state, "verify",
+                              "--rehearse-migration", "--scratch-dir", absent]),
+                ("inspect", [binaries / "psiosd", "--state", state,
+                             "inspect-retained-inputs",
+                             "--references-file", references,
+                             "--scratch-dir", absent]),
+            )
+            for label, command in commands:
+                with self.subTest(case=label):
+                    result = subprocess.run(command, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, b"", result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    self.assertIn(b"cannot use verification scratch directory", result.stderr)
+                    self.assertIn(b"absent\\ndir", result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+            token = base / "token"
+            token.write_text("tok\n")
+            os.chmod(token, 0o600)
+            reference = base / "ref.json"
+            reference.write_text(json.dumps({
+                "resource_id": "b", "version": "r1",
+                "digest": "sha256:" + "0" * 64}) + "\n")
+            result = subprocess.run(
+                [binaries / "psiosctl", "--socket", base / "absent.sock",
+                 "--token-file", token, "backup-export",
+                 "--output", absent / "export", reference],
+                capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"", result)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result)
+            self.assertIn(b"cannot use output parent directory", result.stderr)
+            self.assertIn(b"absent\\ndir", result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
+
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:

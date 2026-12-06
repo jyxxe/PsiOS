@@ -1258,7 +1258,7 @@ impl From<PriorityInput> for WorkItemPriority {
 
 fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
     if path == "-" {
-        read_json(std::io::stdin())
+        read_json(std::io::stdin(), "JSON input from stdin")
     } else {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -1271,19 +1271,24 @@ fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
         if !metadata.is_file() {
             return Err(format!("JSON input must be a regular file: {path:?}").into());
         }
-        read_json(file)
+        read_json(file, &format!("JSON input {path:?}"))
     }
 }
 
-fn read_json(reader: impl Read) -> Result<Value, Box<dyn std::error::Error>> {
+fn read_json(reader: impl Read, source: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     reader
         .take(psios_api::MAX_FRAME as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > psios_api::MAX_FRAME {
-        return Err("input exceeds frame limit".into());
+        return Err(format!(
+            "InvalidArgument: input exceeds frame limit: {source} has at least {} bytes (limit {})",
+            bytes.len(),
+            psios_api::MAX_FRAME
+        )
+        .into());
     }
-    Ok(parse(&bytes)?)
+    parse(&bytes).map_err(|e| format!("{e} in {source}").into())
 }
 
 fn secret_input(path: &Path) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
@@ -1373,8 +1378,11 @@ fn detached_signature(path: &Path) -> Result<OciPublisherSignature, Box<dyn std:
     if !metadata.is_file() {
         return Err(format!("expected a regular publisher signature file: {path:?}").into());
     }
-    serde_json::from_value(read_json(file)?)
-        .map_err(|_| "expected publisher signature fields key_ref and signature_base64".into())
+    serde_json::from_value(read_json(
+        file,
+        &format!("publisher signature file {path:?}"),
+    )?)
+    .map_err(|_| "expected publisher signature fields key_ref and signature_base64".into())
 }
 
 fn model_provider(

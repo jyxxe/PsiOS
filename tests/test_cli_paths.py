@@ -1097,3 +1097,31 @@ class CliPaths(unittest.TestCase):
                                      capture_output=True, timeout=10)
         self.assertIn(b"1 to 67108864", help_result.stdout, help_result.stdout)
 
+    def test_json_input_errors_name_the_source_and_frame_size(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        client = [binaries / "psiosctl", "validate", "task-submit"]
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp) / "bad.json"
+            bad.write_text("not json\n")
+            over = Path(temp) / "big.json"
+            over.write_bytes(b"x" * (512 * 1024 + 1))
+            cases = (
+                ("malformed file", [str(bad)], None,
+                 f'InvalidArgument: malformed or ambiguous JSON in JSON input "{bad}"'),
+                ("malformed stdin", ["-"], b"not json\n",
+                 "InvalidArgument: malformed or ambiguous JSON in JSON input from stdin"),
+                ("oversized file", [str(over)], None,
+                 f'InvalidArgument: input exceeds frame limit: JSON input "{over}" '
+                 "has at least 524289 bytes (limit 524288)"),
+                ("oversized stdin", ["-"], b"x" * (512 * 1024 + 1),
+                 "InvalidArgument: input exceeds frame limit: JSON input from stdin "
+                 "has at least 524289 bytes (limit 524288)"),
+            )
+            for label, arguments, payload, expected in cases:
+                with self.subTest(case=label):
+                    result = subprocess.run(client + arguments, input=payload,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertEqual(result.stderr.decode().strip(), expected)
+

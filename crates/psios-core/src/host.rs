@@ -270,11 +270,17 @@ impl Action {
     }
 
     pub fn parse(tool: &str, input: &Value) -> Result<Self> {
-        require(
-            policy::TOOLS.contains(&tool),
-            "UnsupportedCapability",
-            "tool is not registered",
-        )?;
+        if !policy::TOOLS.contains(&tool) {
+            // Tool names come from untrusted request input. `{:?}` escapes control
+            // characters onto one line; cap the echoed length so a huge frame cannot be
+            // copied wholesale into the diagnostic.
+            let message = if tool.len() <= 200 {
+                format!("tool {tool:?} is not registered")
+            } else {
+                "tool is not registered".to_string()
+            };
+            return Err(err("UnsupportedCapability", message));
+        }
         let a: Self = decode(&json!({"tool": tool, "input": input}))?;
         match &a {
             Self::RestartApp(request) => request.validate()?,
@@ -1455,5 +1461,24 @@ pub fn apply(db: &Db<'_>, w: &Work, receipt: &Value) -> Result<Value> {
         | Action::Logs(_)
         | Action::Uninstall(_) => apps::apply(db, w, receipt),
         _ => storage::apply(db, w, receipt),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregistered_tool_names_the_tool() {
+        let error = Action::parse("system.tpyo", &json!({})).unwrap_err();
+        assert_eq!(error.0.code, "UnsupportedCapability");
+        assert_eq!(error.0.message, r#"tool "system.tpyo" is not registered"#);
+    }
+
+    #[test]
+    fn unregistered_tool_diagnostic_stays_single_line() {
+        let error = Action::parse("bad\nname", &json!({})).unwrap_err();
+        assert_eq!(error.0.code, "UnsupportedCapability");
+        assert_eq!(error.0.message, r#"tool "bad\nname" is not registered"#);
     }
 }

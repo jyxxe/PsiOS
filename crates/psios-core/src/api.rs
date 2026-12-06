@@ -345,7 +345,10 @@ fn invoke(db: &Db<'_>, actor: &str, method: &str, p: &Value) -> Result<Value> {
                     "request_id":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!(out))
         }
-        _ => Err(err("UnsupportedCapability", "method is not registered")),
+        _ => Err(err(
+            "UnsupportedCapability",
+            format!("method {method:?} is not registered"),
+        )),
     }
 }
 impl Store {
@@ -655,5 +658,33 @@ impl Store {
             })?;
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregistered_method_names_the_method() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::local(&temp.path().join("core"));
+        Store::init(&config).unwrap();
+        let mut store = Store::open(config.clone()).unwrap();
+        let request = Request {
+            schema_version: VERSION.into(),
+            request_id: "unknown-method-test".into(),
+            token: std::fs::read_to_string(config.witness_dir.join("owner.token")).unwrap(),
+            method: "No.Such.Method".into(),
+            params: json!({}),
+        };
+        let error = store
+            .request(rustix::process::geteuid().as_raw(), request)
+            .unwrap_err();
+        assert_eq!(error.0.code, "UnsupportedCapability");
+        assert_eq!(
+            error.0.message,
+            r#"method "No.Such.Method" is not registered"#
+        );
     }
 }

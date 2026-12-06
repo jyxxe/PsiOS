@@ -15,7 +15,7 @@
 - `node.kernel_modules` 需要独立授权，可分页查看当前 Linux 已加载模块的名称、内存大小、使用计数及关联模块。工件包含本次启动 ID 和内核版本。页游标绑定 Node、启动世代、当前授权及已观测列表。内核省略的使用信息返回 `null`，模块地址不进入结果。验收在原生 NVMe 来宾对照内核实际记录。[模块盘点验收](../tests/native_module_inventory.py)
 - 配置中的 `workers` 取 1 至 16，默认 4。工作线程共享事务权威，在数据库锁外等待宿主调用。调度器在有积压的主体之间轮转。同一卷、应用或服务上的冲突写入继续受持久占用保护。所有者用 `Node.Configure` 提交 Node 的 `expected_resource_version` 和 `scheduling`，取值为 `Cordoned` 或 `Enabled`。暂停领取期间可接受任务，在途工作可结算，超时及撤权仍会释放预留。
 - 状态和见证均提交后，守护进程会唤醒一个空闲 Task worker。领取成功也触发同一通知，让其他 worker 继续领取。`tick_ms` 保留为没有提交通知时处理时限的后备间隔。关闭时唤醒全部空闲线程。[派发与重启验收](../tests/test_task_wait.py)
-- `Task.History` 使用 `id` 和可选 `limit`。下一页带回 `through_version` 和服务器返回的 `next_after_version`（请求字段为 `after_version`），读取同一历史区间。每个修订包含当时的 `result_availability`。`Task.Archive` 使用任务 ID 和修订，将已结算的终态移出调度表，保留幂等回执、历史、Run 和结果。当前仍需为结果及审计历史预留磁盘空间。
+- `Task.Archive` 使用任务 ID 和修订，将已结算的终态移出调度表，保留幂等回执、历史、Run 和结果。当前仍需为结果及审计历史预留磁盘空间。
 - `Event.Wait` 复用 Event.Poll 的授权游标，支持 1 至 10000 毫秒的 `timeout_ms` 和可选 `limit`。`psiosctl watch CURSOR --wait-ms 5000` 可直接使用。提交后通知订阅者，等待时释放数据库锁，撤权和超时重新检查。事件、任务、信箱和模型领取共用每个守护进程的 8 个挂起名额。本机所有者可使用全部名额，其他主体各有 2 个名额。Core 先执行授权查询，已有结果或可立即领取的模型租约直接返回。确需挂起且额度不足时返回 `QueueFull`，连接关闭后释放名额。[主体隔离与就绪回执验收](../tests/test_task_wait.py)
 - `Resource.List` 可同时按 `kind` 和精确 `id` 取得固定快照。CLI 使用 `psiosctl list Node --id NODE_ID`，SDK 使用 `Client::resource_snapshot`。将返回的 `watch_start_cursor` 传给 `Resource.Watch`、`Client::watch_resources` 或 `psiosctl watch`，只接收该筛选范围内可读的事件。可选 `timeout_ms` 启用等待。`Event.Ack` 为同一消费者保留筛选范围，`CursorExpired` 时重新取得快照。格式 44 按资源、类型及所有者索引修订序列，按源序合并主体与系统的可见事件。原有有效游标可跨升级继续投递。[确切资源与撤权验收](../tests/test_resource_watch.py) · [已确认游标升级](../tests/indexed_events_upgrade.py)
 - 格式 73 为超过游标长度限制的精确筛选保存短期作用域。每个主体最多同时保留 64 个、每个权威最多 2048 个，重复筛选复用作用域。游标失效后，可用同一筛选的新快照更新该消费者的确认位置。`Event.Ack` 仍核对筛选范围及位置。[长筛选与确认恢复验收](../tests/test_bounded_watch_scopes.py)
@@ -27,6 +27,23 @@
 - 格式 52 开始，新建的多资源快照按资源首次提交顺序分页，每项解析为快照边界时的修订。高频状态更新不会改变既有资源在列表中的位置。升级前签发的有效分页游标继续使用原有顺序，事件订阅继续按修订提交顺序投递。[固定快照和事件续读](../tests/resource_snapshot_upgrade.py)
 - `Task.Wait` 接受 Task 的 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选 `after_version`。传入此前读到的 `task_revision` 可等待新修订。省略时等待 `Succeeded`、`Failed`、`Cancelled`、`Paused`、`WaitingApproval` 或 `WaitingInput`。服务端单次等待到期会返回最新快照。每次唤醒均复核 `Task.Get` 的同一读取权限，连接关闭会释放名额。CLI 和 Rust SDK 的完成等待使用此接口，等待名额用完时按退避间隔读取任务。 `psiosctl wait ID --seconds N` 与 Rust SDK 的 `Client::wait` 使用正数时限时，把连接、读写、后备查询与退避都计入总预算，到期返回 `DeadlineExceeded`。传入零时使用普通 RPC 超时查询一次快照，任务处于上述就绪状态时返回该快照。
 - 回执丢失后，`Task.Cancel` 可用当前 Task 修订关闭 `Paused / Unknown` 任务的执行流程。`Task.CancelOrigin` 也可用原始提交的来源、键、摘要和取消范围记录此请求。此时 Task 为 `Cancelled / Unknown`，保留原 Run、Operation、效果证据及资源占用。原 Operation 完成对账时，Task 保持 `Cancelled`，同时更新结果知识并保存已核实的效果。待核实时仍无法重试、归档或回收结果。[真实写入故障后的取消验收](../tests/test_volume_write_reconciliation.py)
+
+### 按修订读取任务历史
+
+`psiosctl task-history ID [--limit N] [--after-version REV] [--through-version REV]` 调用 `Task.History`，从早到晚列出各修订的状态和当时的 `result_availability`。每页默认 32 项，`--limit` 可取 1 至 128。
+
+沿用[本机 Core 启动指南](core-local.md)中的 `ctl` 函数和任务 ID `$task`。以下每页读取两项。首响应的 `through_version` 固定本次读取的上界，包含该修订。将每页返回的 `next_after_version` 传给 `--after-version`，下一页从该修订之后开始。返回 `null` 时结束。任务随后产生的新修订可从新的首页读取。
+
+```bash
+page=$(ctl task-history "$task" --limit 2)
+through=$(jq -r '.through_version' <<< "$page")
+while true; do
+  jq '.items[] | {version: .reference.version, lifecycle, result_availability}' <<< "$page"
+  after=$(jq -r '.next_after_version // empty' <<< "$page")
+  [[ -n "$after" ]] || break
+  page=$(ctl task-history "$task" --limit 2 --after-version "$after" --through-version "$through")
+done
+```
 
 ### PCI 设备与驱动观测
 

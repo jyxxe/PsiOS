@@ -7,6 +7,7 @@ import os
 import select
 import socket
 import struct
+import subprocess
 import time
 import unittest
 
@@ -64,6 +65,54 @@ class TaskWaitTests(unittest.TestCase):
         self.assertEqual(observed, node.call("Task.Get", {"id": task}))
         reference, = observed["result"]["artifact_refs"]
         self.assertTrue(node.call("Artifact.Read", {"reference": reference})["authority_id"])
+
+    def test_cli_history_pins_pages_while_a_queued_task_completes(self):
+        node = self.node
+        self.schedule("Enabled")
+        volume = node.perform("volume.create", {"name": "task-history"})
+        self.schedule("Cordoned")
+        task = node.submit("volume.write", {**target(volume), "name": "record", "content": "history"})
+        node.approve(task)
+        queued = node.call("Task.History", {"id": task})
+        self.assertEqual(queued["items"][-1]["lifecycle"], "Queued")
+
+        def history(*args):
+            return node.cli(node.witness / "owner.token", "task-history", task, *args)
+
+        page = history("--limit", "1")
+        self.assertEqual(page, node.call("Task.History", {"id": task, "limit": 1}))
+        self.assertIsNotNone(page["next_after_version"])
+        through = page["through_version"]
+        self.schedule("Enabled")
+        self.assertEqual(node.wait(task)["lifecycle"], "Succeeded")
+
+        for expected in queued["items"][1:]:
+            cursor = page["next_after_version"]
+            self.assertEqual(cursor, page["items"][-1]["reference"]["version"])
+            page = history("--after-version", cursor, "--through-version", through, "--limit", "1")
+            self.assertEqual(page["through_version"], through)
+            self.assertEqual(page["items"], [expected])
+        self.assertIsNone(page["next_after_version"])
+
+        latest = node.call("Task.History", {"id": task})
+        self.assertEqual(latest["items"][-1]["lifecycle"], "Succeeded")
+        self.assertEqual(history(), latest)
+        self.assertEqual(history("--limit", "128"), latest)
+
+    def test_cli_history_help_and_page_size_errors_before_connecting(self):
+        node = self.node
+        command = [node.binaries / "psiosctl", "--socket", node.base / "absent.sock",
+                   "--token-file", node.base / "absent.token"]
+        help_text = subprocess.check_output([*command, "task-history", "--help"], text=True, timeout=5)
+        for flag in ("--after-version", "--through-version", "--limit"):
+            self.assertIn(flag, help_text)
+        for limit in ("0", "129"):
+            with self.subTest(limit=limit):
+                result = subprocess.run([*command, "task-history", "example", "--limit", limit],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("--limit", result.stderr)
 
     def test_wait_revisions_and_timeout_return_persisted_state(self):
         node = self.node

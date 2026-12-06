@@ -1477,6 +1477,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::VolumeRead { max_bytes, .. } => validate_max_bytes(*max_bytes)?,
         _ => {}
     }
+    // An explicit --state names a directory, not a config file. Without this check a regular
+    // file (or a file used as a parent) surfaces as a missing witness credential or as
+    // api.sock "Not a directory", neither of which names the option the operator set.
+    if let Some(state) = o.state.as_deref() {
+        let invalid = || {
+            psios_core::err(
+                "InvalidArgument",
+                format!("--state must be a directory: {state:?}"),
+            )
+        };
+        match fs::metadata(state) {
+            Ok(metadata) if !metadata.is_dir() => return Err(invalid().into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(invalid().into());
+            }
+            Err(error) => {
+                return Err(psios_core::err(
+                    "StorageUnavailable",
+                    format!("cannot inspect state directory {state:?}: {error}"),
+                )
+                .into());
+            }
+        }
+    }
     // A caller that supplies a standalone socket is independent of the installed site.
     let cfg = if o.socket.is_some() && o.config.is_none() && o.state.is_none() {
         Config::default()

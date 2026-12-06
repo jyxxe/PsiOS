@@ -138,8 +138,22 @@ def pinned_bundle(path):
         os.close(fd)
 
 
+@contextmanager
+def located_bundle(path):
+    """Report pinned bundle files by the caller's path, not this process's fd."""
+    with pinned_bundle(path) as bundle:
+        try:
+            yield bundle
+        except (OSError, ValueError) as error:
+            message = str(error)
+            located = message.replace(str(bundle), str(path))
+            if located == message:
+                raise
+            raise ValueError(located) from error
+
+
 def verify_backup(args, work, restored=None):
-    with pinned_bundle(args.backup) as bundle:
+    with located_bundle(args.backup) as bundle:
         manifest = backup_manifest(bundle / MANIFEST, args.backup_sha256)
         receipt = work / RECEIPT
         create.boot_media.pinned_copy(bundle / RECEIPT, receipt, manifest["build_receipt_sha256"], RECEIPT_LIMIT)

@@ -19,7 +19,23 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.ssh_port <= 65535:
         parser.error("SSH port must be between 1 and 65535")
-    serial = "file:" + str(args.serial_log.resolve()) if args.serial_log else "stdio"
+    serial = "stdio"
+    if args.serial_log:
+        try:
+            log = args.serial_log.resolve()
+            for name in ("manifest.json", "system.qcow2", "seed.iso", "uefi-code.fd", "uefi-vars.fd"):
+                source = args.instance.absolute() / name
+                collision = log == source.resolve()
+                if not collision:
+                    try:
+                        collision = log.samefile(source)
+                    except FileNotFoundError:
+                        pass
+                if collision:
+                    parser.error(f"--serial-log {log} conflicts with instance input {source}")
+        except (OSError, RuntimeError) as error:
+            parser.error(f"cannot validate --serial-log {args.serial_log}: {error}")
+        serial = "file:" + str(log)
     manifest_path = args.instance.absolute() / "manifest.json"
     try:
         os.chdir(args.instance)

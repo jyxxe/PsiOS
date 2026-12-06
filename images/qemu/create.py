@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -153,7 +154,32 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
             raise OSError(f"cannot publish {output}: {published.stderr.strip()}")
 
 
-if __name__ == "__main__":
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
@@ -168,3 +194,12 @@ if __name__ == "__main__":
         create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
     except (PackageInputError, AuthorizedKeyError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

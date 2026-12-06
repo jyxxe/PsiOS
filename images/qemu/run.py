@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 
 def main():
@@ -91,5 +92,36 @@ def main():
         parser.error(f"cannot execute {command[0]}: {error.strerror}")
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        status = main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()
+    sys.exit(status)

@@ -19,9 +19,9 @@ export function sessionsView(request, byId, element, message, fields) {
   let selected = null;
   let canManage = false;
 
-  function clearDetail() {
+  function clearDetail(hidden = true) {
     detailRevision += 1;
-    detail.hidden = true;
+    detail.hidden = hidden;
     body.replaceChildren();
     rows.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
   }
@@ -64,6 +64,7 @@ export function sessionsView(request, byId, element, message, fields) {
     button.type = "button";
     button.dataset.sessionAction = action;
     button.addEventListener("click", async () => {
+      if (document.activeElement === button) detail.focus({ preventScroll: true });
       button.disabled = true;
       const revision = detailRevision;
       let notice = { text: action === "pause" ? "已提交暂停。" : "已提交恢复。", error: false };
@@ -72,18 +73,17 @@ export function sessionsView(request, byId, element, message, fields) {
       } catch (error) {
         notice = { text: error.message + "。已重新读取会话。", error: true };
       }
-      if (revision === detailRevision) await inspect(reference.resource_id, opener, true, notice);
+      if (revision === detailRevision) await inspect(reference.resource_id, opener, false, notice);
     });
     body.append(button);
   }
 
   async function inspect(id, opener, focus = true, notice = null) {
-    clearDetail();
+    clearDetail(false);
     message(status, "");
     const revision = detailRevision;
     selected = id;
     opener.setAttribute("aria-pressed", "true");
-    detail.hidden = false;
     body.append(element("p", "正在读取会话…"));
     if (focus) detail.focus();
     try {

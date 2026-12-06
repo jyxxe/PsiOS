@@ -40,6 +40,16 @@ class HelpOutput(unittest.TestCase):
                     self.assertTrue(result.stdout, result)
                     self.assertEqual(result.stderr, b"")
 
+    def test_version_names_the_invoked_binary(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for binary in BINARIES:
+            with self.subTest(binary=binary):
+                result = subprocess.run(
+                    [binaries / binary, "--version"], capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertTrue(result.stdout.splitlines()[0].startswith(f"{binary} "),
+                                result.stdout)
+
     def assert_stdout_failure_contract(self, result):
         self.assertEqual(result.returncode, 1, result)
         self.assertIn(b"cannot write result to stdout", result.stderr)

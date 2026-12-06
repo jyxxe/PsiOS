@@ -40,6 +40,7 @@ enum Protocol {
 
 #[derive(Parser)]
 #[command(
+    name = "psios-mcp",
     version,
     about = "Serve explicitly delegated local PsiOS tools on MCP STDIO"
 )]

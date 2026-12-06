@@ -138,6 +138,30 @@ class ArtifactStorageTests(unittest.TestCase):
         check = subprocess.run(n.daemon + ["verify"], capture_output=True, text=True, timeout=20)
         self.assertEqual(check.returncode, 0, check.stderr)
 
+    def test_artifact_repair_limit_names_the_artifact_size_and_limit(self):
+        n = self.n
+        reference, = n.wait(n.submit("volume.read", self.params))["result"]["artifact_refs"]
+        source = n.base / "repair-source.json"
+        source.write_bytes(subprocess.check_output(
+            [n.binaries / "psiosctl", "--config", n.config, "artifact"],
+            input=json.dumps(reference).encode(), timeout=20))
+        size = len(source.read_bytes())
+        repair = [n.binaries / "psiosctl", "--config", n.config, "artifact-repair", source]
+        pinned = json.dumps(reference).encode()
+        refused = subprocess.run(repair + ["--max-bytes", "1"], input=pinned,
+                                 capture_output=True, timeout=20)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertEqual(refused.stdout, b"")
+        self.assertIn(f"artifact {reference['resource_id']} is {size} bytes, "
+                      f"over the 1-byte repair limit".encode(), refused.stderr)
+        corrupted = source.read_bytes()
+        source.write_bytes(corrupted[:-1] + bytes([corrupted[-1] ^ 1]))
+        boundary = subprocess.run(repair + ["--max-bytes", str(size)], input=pinned,
+                                  capture_output=True, timeout=20)
+        self.assertEqual(boundary.returncode, 1, boundary.stderr)
+        self.assertNotIn(b"repair limit", boundary.stderr)
+        self.assertIn(b"PreconditionFailed", boundary.stderr)
+
     def test_result_verification_preserves_the_execution_and_tracks_partial_repair(self):
         n = self.n
         task = n.wait(n.submit("volume.read", self.params))

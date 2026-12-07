@@ -45,8 +45,6 @@ WAIVED = {
     "native_flatpak_runtime.py":
         "needs a SHA-256 verified ext4 Flatpak fixture on a native OVMF guest; see "
         "images/native/README.txt",
-    "native_footprint.py":
-        "measures boot time and Core RSS on real OVMF hardware; see docs/native-disk.md",
     "native_local_inference.py":
         "needs a native amd64 OVMF guest with the offline CPU inference engine; see "
         "docs/local-inference.md",

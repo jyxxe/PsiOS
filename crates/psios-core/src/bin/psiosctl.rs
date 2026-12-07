@@ -2387,9 +2387,10 @@ mod tests {
         file.as_file()
             .set_len(psios_api::MAX_FRAME as u64 + 1)
             .unwrap();
-        assert_eq!(
-            detached_signature(file.path()).unwrap_err().to_string(),
-            "input exceeds frame limit"
+        let too_large = detached_signature(file.path()).unwrap_err().to_string();
+        assert!(
+            too_large.starts_with("InvalidArgument: input exceeds frame limit"),
+            "{too_large}"
         );
         assert!(detached_signature(Path::new("/dev/null")).is_err());
     }

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 
 def main():
@@ -18,7 +19,23 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.ssh_port <= 65535:
         parser.error("SSH port must be between 1 and 65535")
-    serial = "file:" + str(args.serial_log.resolve()) if args.serial_log else "stdio"
+    serial = "stdio"
+    if args.serial_log:
+        try:
+            log = args.serial_log.resolve()
+            for name in ("manifest.json", "system.qcow2", "seed.iso", "uefi-code.fd", "uefi-vars.fd"):
+                source = args.instance.absolute() / name
+                collision = log == source.resolve()
+                if not collision:
+                    try:
+                        collision = log.samefile(source)
+                    except FileNotFoundError:
+                        pass
+                if collision:
+                    parser.error(f"--serial-log {log} conflicts with instance input {source}")
+        except (OSError, RuntimeError) as error:
+            parser.error(f"cannot validate --serial-log {args.serial_log}: {error}")
+        serial = "file:" + str(log)
     manifest_path = args.instance.absolute() / "manifest.json"
     try:
         os.chdir(args.instance)
@@ -91,5 +108,36 @@ def main():
         parser.error(f"cannot execute {command[0]}: {error.strerror}")
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        status = main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()
+    sys.exit(status)

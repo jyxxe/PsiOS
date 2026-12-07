@@ -134,7 +134,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
 
-    def file_volume(self, *, preview=False, edit=False):
+    def file_volume(self, *, preview=False, edit=False, item_count=36):
         node = self.node
         volume = node.perform("volume.create", {"name": "shell-files"})
         volume_id = volume["resource_id"]
@@ -143,7 +143,7 @@ class ShellTests(unittest.TestCase):
         documents.mkdir()
         (documents / "会议记录.txt").write_text("private file contents")
         (root / "host-link").symlink_to("/etc/passwd")
-        for index in range(36):
+        for index in range(item_count):
             (root / f"item-{index:02d}.txt").write_bytes(b"x" * index)
         owner = node.call("Principal.WhoAmI", {})["principal_id"]
         actions = ["task.submit", "task.read", "volume.files"]
@@ -394,8 +394,8 @@ class ShellTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_submits_a_text_edit_and_opens_the_exact_task(self):
-        root, _, binding = self.file_volume(preview=True, edit=True)
-        name = "a-note.txt"
+        root, _, binding = self.file_volume(preview=True, edit=True, item_count=0)
+        name = "下载"
         original = "原始内容\n"
         replacement = "新内容\n第二行\t正文\n"
         (root / name).write_text(original)
@@ -404,7 +404,7 @@ class ShellTests(unittest.TestCase):
         (root / "a-bom.txt").write_bytes(b"\xef\xbb\xbfBOM")
         (root / "a-crlf.txt").write_bytes(b"one\r\ntwo\r\n")
         (root / "a-big.txt").write_bytes(b"x" * 7000)
-        shell = self.shell(files=binding, files_preview=True, files_edit=True)
+        shell = self.shell(files=binding, files_preview=True, files_edit=True, files_download=True)
         args = dict(origin=shell.origin, code=shell.code, fileEdit=True, filename=name,
                     original=original, replacement=replacement, profile=str(self.node.base / "browser"))
         task = subprocess.check_output(["node", str(Path(__file__).with_name("shell_browser.mjs")),
@@ -1067,6 +1067,18 @@ class ShellTests(unittest.TestCase):
         state = node.call("Session.Get", {"id": session}, actor["token"])
         self.assertEqual(state["session"]["lifecycle"], "AwaitingModel")
         self.assertNotIn("operator_pause", state["session"])
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_agent_session_controls_preserve_focus_in_the_tasks_window(self):
+        identity, _, actor, sessions, _, _ = self.agent_sessions(1)
+        shell = self.shell(identity, manage_agent_sessions=True)
+        args = dict(origin=shell.origin, code=shell.code, agentControl=True, switchAfterControl=True,
+                    session=sessions[0], profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=35)
+        state = self.node.call("Session.Get", {"id": sessions[0]}, actor["token"])
+        self.assertEqual(state["session"]["lifecycle"], "AwaitingModel")
 
     def test_agent_runtime_paginates_owned_sessions_and_projects_model_usage(self):
         identity, read, actor, visible, hidden, provider = self.agent_sessions(9)
@@ -2016,6 +2028,15 @@ class ShellTests(unittest.TestCase):
             self.assertEqual(shell.http("/api/logout", {}, token)[0], 200)
             status, _, ended = pending.pop().result(timeout=5)
             self.assertEqual((status, ended), (200, {"ended": True}))
+
+    @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
+    def test_browser_pairing_preserves_pasted_code(self):
+        padded, exact = self.shell(), self.shell()
+        args = dict(origin=padded.origin, code=padded.code, exactPair={"origin": exact.origin, "code": exact.code},
+                    profile=str(self.node.base / "browser"))
+        subprocess.run(["node", str(Path(__file__).with_name("shell_browser.mjs")),
+                        os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
+                       input=json.dumps(args), text=True, check=True, timeout=60)
 
     @unittest.skipUnless(os.getenv("PSIOS_TEST_SHELL_BROWSER"), "requires headless Chrome and Node.js")
     def test_browser_back_to_a_paired_page_requires_a_new_session(self):

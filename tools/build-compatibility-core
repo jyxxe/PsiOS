@@ -1,6 +1,12 @@
 #!/bin/sh
 # Rebuild the archived workspace while sharing its dependency artifacts.
 set -eu
+case ${1:-} in
+    -h|--help)
+        echo "usage: $0 ARCHIVED_WORKSPACE COMPATIBILITY_TARGET_DIR"
+        exit 0
+        ;;
+esac
 if [ "$#" -ne 2 ]; then
     echo "usage: $0 ARCHIVED_WORKSPACE COMPATIBILITY_TARGET_DIR" >&2
     exit 2
@@ -8,6 +14,10 @@ fi
 workspace=$1
 manifest=$workspace/Cargo.toml
 target=$2
+if [ -z "$target" ]; then
+    echo "compatibility target path must not be empty" >&2
+    exit 2
+fi
 if [ ! -d "$workspace" ]; then
     echo "archived workspace is missing or not a directory: $workspace" >&2
     exit 2

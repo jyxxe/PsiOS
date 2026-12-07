@@ -37,6 +37,9 @@ case "$#:${1:-show}" in
         known_zone "$2" || fail "unknown IANA time zone"
         [ -d /etc ] && [ ! -L /etc ] && [ "$(stat -c '%u:%g:%a' /etc)" = 0:0:755 ] ||
             fail "expected a root-owned configuration directory"
+        [ -d /var/lib/etc ] && [ ! -L /var/lib/etc ] &&
+            [ "$(stat -c '%d:%i' /etc)" = "$(stat -c '%d:%i' /var/lib/etc)" ] ||
+            fail "native persistent configuration is not mounted"
         pending=$(mktemp -d /etc/.psios-timezone.XXXXXX)
         trap 'rm -f -- "$pending/localtime"; rmdir -- "$pending"' EXIT
         ln -s "..$zoneinfo/$2" "$pending/localtime"

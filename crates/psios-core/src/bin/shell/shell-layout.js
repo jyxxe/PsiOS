@@ -10,7 +10,7 @@ function fields(value, keys) {
 
 export function workspaceName(input) {
   const name = input.normalize("NFKC").trim();
-  return name.length > 0 && name.length <= 32 && !/[\x00-\x1f\x7f]/u.test(name) ? name : null;
+  return /^[^\x00-\x1f\x7f]{1,32}$/u.test(name) ? name : null;
 }
 
 function geometry(value) {

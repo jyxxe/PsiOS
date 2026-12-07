@@ -1588,6 +1588,8 @@ bindDialogTextInput(launcher, launcherQuery, () => {
 
 byId("open-workspaces").addEventListener("click", () => {
   if (!bearer || workspaceDialog.open) return;
+  // A pending file read belongs to the dialog opening that started it.
+  layoutRead += 1;
   message(workspaceMessage, "");
   renderWorkspaces();
   workspaceDialog.showModal();
@@ -1602,7 +1604,7 @@ layoutFile.addEventListener("change", importLayout);
 bindDialogTextInput(workspaceDialog, workspaceName, () => {
   const name = normalizeWorkspaceName(workspaceName.value);
   if (!name || Array.from(workspaces.values()).some(scope => scope.name === name)) {
-    message(workspaceMessage, "请输入 1–32 个字符且未使用的名称。", true);
+    message(workspaceMessage, "名称须包含 1–32 个 Unicode 码位，不能含 ASCII 控制字符或与已有名称重复。", true);
     workspaceName.focus();
     return;
   }

@@ -34,13 +34,22 @@ macro_rules! emit {
     }};
 }
 
+/// Binary results share the `emit!` contract: without an explicit flush, `Stdout`'s
+/// line buffering would silently drop small results on a full device or closed pipe.
+fn emit_result_bytes(bytes: &[u8]) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("cannot write result to stdout: {e}"))
+}
+
 #[path = "psiosctl/conversation.rs"]
 mod conversation;
 #[path = "shell/mod.rs"]
 mod shell;
 
 #[derive(Parser)]
-#[command(version, about = "PsiOS local system client")]
+#[command(name = "psiosctl", version, about = "PsiOS local system client")]
 struct Opts {
     /// Use the daemon configuration for the socket and owner credential paths.
     #[arg(long, global = true, conflicts_with = "state")]
@@ -293,6 +302,17 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=10_000))]
         wait_ms: Option<u64>,
     },
+    /// Acknowledge processed signals and return the mailbox reference.
+    InboxAck {
+        /// Mailbox ID from the inbox request.
+        mailbox: String,
+        /// Use the acked value from the page you read.
+        #[arg(long, value_name = "N")]
+        previous: u32,
+        /// Confirm through the signal.seq of the last signal you processed, inclusive.
+        #[arg(long, value_name = "N")]
+        through: u32,
+    },
     Submit {
         /// Tool name to submit.
         tool: String,
@@ -327,6 +347,20 @@ enum Cmd {
         /// Prepared request JSON from a file or stdin.
         #[arg(default_value = "-")]
         file: String,
+    },
+    /// Read one page of a Task's execution history in revision order.
+    TaskHistory {
+        /// Task ID to inspect.
+        id: String,
+        /// Maximum revisions per page, from 1 to 128 (default 32).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=128))]
+        limit: Option<u32>,
+        /// Start after this revision. Use the previous page's next_after_version.
+        #[arg(long, value_name = "REV")]
+        after_version: Option<String>,
+        /// Last revision to include. Reuse the first page's through_version to keep the upper bound fixed.
+        #[arg(long, value_name = "REV")]
+        through_version: Option<String>,
     },
     /// Read a Task's available result references and status.
     TaskResults {
@@ -648,8 +682,8 @@ enum Cmd {
         /// Existing private directory for a pending decision or failure report.
         #[arg(long)]
         decision_dir: Option<PathBuf>,
-        /// Use the configured local chat-completions server for an inventory Skill.
-        #[arg(long)]
+        /// Read the local inference JSON configuration file (use - for stdin).
+        #[arg(long, value_name = "CONFIG_FILE")]
         local_model: Option<String>,
     },
     /// Serve opted-in sessions for a pinned model using a private journal.
@@ -659,8 +693,8 @@ enum Cmd {
         /// Existing private directory for pending worker decisions.
         #[arg(long)]
         decision_dir: PathBuf,
-        /// Optional local model identifier to record.
-        #[arg(long)]
+        /// Read the local inference JSON configuration file (use - for stdin).
+        #[arg(long, value_name = "CONFIG_FILE")]
         local_model: Option<String>,
         /// Wait up to this many milliseconds for a pending decision.
         #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..=10_000))]
@@ -1249,7 +1283,7 @@ impl From<PriorityInput> for WorkItemPriority {
 
 fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
     if path == "-" {
-        read_json(std::io::stdin())
+        read_json(std::io::stdin(), "JSON input from stdin")
     } else {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -1262,19 +1296,24 @@ fn input(path: &str) -> Result<Value, Box<dyn std::error::Error>> {
         if !metadata.is_file() {
             return Err(format!("JSON input must be a regular file: {path:?}").into());
         }
-        read_json(file)
+        read_json(file, &format!("JSON input {path:?}"))
     }
 }
 
-fn read_json(reader: impl Read) -> Result<Value, Box<dyn std::error::Error>> {
+fn read_json(reader: impl Read, source: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     reader
         .take(psios_api::MAX_FRAME as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > psios_api::MAX_FRAME {
-        return Err("input exceeds frame limit".into());
+        return Err(format!(
+            "InvalidArgument: input exceeds frame limit: {source} has at least {} bytes (limit {})",
+            bytes.len(),
+            psios_api::MAX_FRAME
+        )
+        .into());
     }
-    Ok(parse(&bytes)?)
+    parse(&bytes).map_err(|e| format!("{e} in {source}").into())
 }
 
 fn secret_input(path: &Path) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
@@ -1364,8 +1403,11 @@ fn detached_signature(path: &Path) -> Result<OciPublisherSignature, Box<dyn std:
     if !metadata.is_file() {
         return Err(format!("expected a regular publisher signature file: {path:?}").into());
     }
-    serde_json::from_value(read_json(file)?)
-        .map_err(|_| "expected publisher signature fields key_ref and signature_base64".into())
+    serde_json::from_value(read_json(
+        file,
+        &format!("publisher signature file {path:?}"),
+    )?)
+    .map_err(|_| "expected publisher signature fields key_ref and signature_base64".into())
 }
 
 fn model_provider(
@@ -1405,7 +1447,7 @@ fn model_worker(
             break;
         }
         match result {
-            Ok(Some(receipt)) => writeln!(std::io::stdout(), "{receipt}")?,
+            Ok(Some(receipt)) => emit!("{receipt}")?,
             Ok(None) => {}
             Err(e)
                 if e.retryable
@@ -1459,6 +1501,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // argument error is never masked by a missing or invalid token file.
         Cmd::VolumeRead { max_bytes, .. } => validate_max_bytes(*max_bytes)?,
         _ => {}
+    }
+    // An explicit --state names a directory, not a config file. Without this check a regular
+    // file (or a file used as a parent) surfaces as a missing witness credential or as
+    // api.sock "Not a directory", neither of which names the option the operator set.
+    if let Some(state) = o.state.as_deref() {
+        let invalid = || {
+            psios_core::err(
+                "InvalidArgument",
+                format!("--state must be a directory: {state:?}"),
+            )
+        };
+        match fs::metadata(state) {
+            Ok(metadata) if !metadata.is_dir() => return Err(invalid().into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(invalid().into());
+            }
+            Err(error) => {
+                return Err(psios_core::err(
+                    "StorageUnavailable",
+                    format!("cannot inspect state directory {state:?}: {error}"),
+                )
+                .into());
+            }
+        }
     }
     // A caller that supplies a standalone socket is independent of the installed site.
     let cfg = if o.socket.is_some() && o.config.is_none() && o.state.is_none() {
@@ -1993,6 +2061,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?,
             None => c.call("Mailbox.Read", json!({"id":id,"limit":limit}))?,
         },
+        Cmd::InboxAck {
+            mailbox,
+            previous,
+            through,
+        } => c.call(
+            "Mailbox.Ack",
+            json!({"id": mailbox, "previous": previous, "through": through}),
+        )?,
         Cmd::Submit {
             tool,
             key,
@@ -2035,6 +2111,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             after_version,
             wait_ms,
         } => c.wait_session(&id, after_version.as_deref(), wait_ms)?,
+        Cmd::TaskHistory {
+            id,
+            limit,
+            after_version,
+            through_version,
+        } => c.call(
+            "Task.History",
+            json!({
+                "id": id,
+                "limit": limit,
+                "after_version": after_version,
+                "through_version": through_version,
+            }),
+        )?,
         Cmd::TaskResults { id } => c.task_results(&id)?,
         Cmd::TaskResultEvictionPlan { file } => serde_json::to_value(
             c.prepare_result_eviction_batch(&serde_json::from_value(input(&file)?)?)?,
@@ -2064,7 +2154,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Artifact { file, max_bytes } => {
             let reference = serde_json::from_value(input(&file)?)?;
-            std::io::stdout().write_all(&c.artifact_bytes(&reference, max_bytes)?)?;
+            emit_result_bytes(&c.artifact_bytes(&reference, max_bytes)?)?;
             return Ok(());
         }
         Cmd::VolumeRead {
@@ -2075,7 +2165,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             max_bytes,
         } => {
             let bytes = c.volume_file_bytes(&volume, &revision, &path, &delegation, max_bytes)?;
-            std::io::stdout().write_all(&bytes)?;
+            emit_result_bytes(&bytes)?;
             return Ok(());
         }
         Cmd::ArtifactUpload {
@@ -2297,9 +2387,10 @@ mod tests {
         file.as_file()
             .set_len(psios_api::MAX_FRAME as u64 + 1)
             .unwrap();
-        assert_eq!(
-            detached_signature(file.path()).unwrap_err().to_string(),
-            "input exceeds frame limit"
+        let too_large = detached_signature(file.path()).unwrap_err().to_string();
+        assert!(
+            too_large.starts_with("InvalidArgument: input exceeds frame limit"),
+            "{too_large}"
         );
         assert!(detached_signature(Path::new("/dev/null")).is_err());
     }

@@ -93,6 +93,33 @@ class CliPaths(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result)
                     self.assertFalse(result.stdout, result)
 
+    def test_state_file_is_rejected_as_a_directory_before_credentials(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "state-file"
+            state.write_text("not a directory\n")
+            for label, option in (("file", state), ("file parent", state / "child")):
+                with self.subTest(state=label):
+                    result = subprocess.run(
+                        [binaries / "psiosctl", "--state", str(option),
+                         "--token-file", str(base / "absent.token"), "list"],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    self.assertIn(b"InvalidArgument: --state must be a directory: ", result.stderr)
+                    self.assertIn(str(option).encode(), result.stderr)
+                    self.assertNotIn(b"credential", result.stderr)
+            directory = base / "state"
+            directory.mkdir()
+            accepted = subprocess.run(
+                [binaries / "psiosctl", "--state", str(directory),
+                 "--token-file", str(base / "absent.token"), "list"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+            self.assertEqual(accepted.returncode, 1, accepted)
+            self.assertIn(b"cannot read credential file", accepted.stderr)
+
     def test_successful_command_is_unaffected_by_an_unwritable_stderr(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp, open("/dev/full", "wb") as sink:
@@ -102,6 +129,40 @@ class CliPaths(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=sink, timeout=2)
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, b"valid\n")
+
+    def test_checkpoint_and_backup_directory_errors_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            missing = base / "missing"
+            regular = base / "regular"
+            regular.write_text("x")
+            empty = base / "empty"
+            empty.mkdir(mode=0o700)
+            digest = "sha256:" + "a" * 64
+            directories = ((missing, missing), (regular, regular),
+                           (empty, empty / "manifest.json"))
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", str(state), "init"],
+                           capture_output=True, check=True, timeout=20)
+            invocations = [(command, [binaries / "psiosd", command], directory, named)
+                           for command in ("verify-checkpoint", "verify-backup")
+                           for directory, named in directories]
+            invocations += [("import-backup",
+                             [binaries / "psiosd", "--state", str(state), "import-backup"],
+                             directory, named) for directory, named in directories]
+            for command, prefix, directory, named in invocations:
+                with self.subTest(command=command, directory=directory.name):
+                    result = subprocess.run(
+                        [*prefix, "--directory", str(directory),
+                         "--manifest-digest", digest],
+                        capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertFalse(result.stdout, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn(b"InvalidArgument:", result.stderr)
+                    self.assertIn(str(named).encode(), result.stderr)
+                    self.assertNotIn(b"StorageUnavailable", result.stderr)
 
     def test_model_worker_retry_does_not_panic_when_stderr_is_unwritable(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
@@ -269,6 +330,54 @@ class CliPaths(unittest.TestCase):
                 self.assertEqual(len(result.stderr.splitlines()), 1, result)
                 self.assertIn(os.fsencode(witness), result.stderr)
                 self.assertNotIn(b"panicked", result.stderr)
+
+    def test_directory_failures_name_the_argument_and_stay_on_one_line(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / "state"
+            subprocess.run([binaries / "psiosd", "--state", state, "init"],
+                           check=True, capture_output=True, timeout=10)
+            references = base / "refs.json"
+            references.write_text("[]")
+            absent = base / "absent\ndir"
+            commands = (
+                ("verify", [binaries / "psiosd", "--state", state, "verify",
+                            "--scratch-dir", absent]),
+                ("rehearse", [binaries / "psiosd", "--state", state, "verify",
+                              "--rehearse-migration", "--scratch-dir", absent]),
+                ("inspect", [binaries / "psiosd", "--state", state,
+                             "inspect-retained-inputs",
+                             "--references-file", references,
+                             "--scratch-dir", absent]),
+            )
+            for label, command in commands:
+                with self.subTest(case=label):
+                    result = subprocess.run(command, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(result.stdout, b"", result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result)
+                    self.assertIn(b"cannot use verification scratch directory", result.stderr)
+                    self.assertIn(b"absent\\ndir", result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+            token = base / "token"
+            token.write_text("tok\n")
+            os.chmod(token, 0o600)
+            reference = base / "ref.json"
+            reference.write_text(json.dumps({
+                "resource_id": "b", "version": "r1",
+                "digest": "sha256:" + "0" * 64}) + "\n")
+            result = subprocess.run(
+                [binaries / "psiosctl", "--socket", base / "absent.sock",
+                 "--token-file", token, "backup-export",
+                 "--output", absent / "export", reference],
+                capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertEqual(result.stdout, b"", result)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result)
+            self.assertIn(b"cannot use output parent directory", result.stderr)
+            self.assertIn(b"absent\\ndir", result.stderr)
+            self.assertNotIn(b"panicked", result.stderr)
 
     def test_named_json_refuses_a_fifo_without_waiting_for_a_writer(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
@@ -766,6 +875,56 @@ class CliPaths(unittest.TestCase):
                     for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE"):
                         self.assertNotIn(leak, result.stderr)
 
+    def test_model_decision_directory_errors_name_the_path(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            token = base / "token"
+            token.write_bytes(b"tok\n")
+            token.chmod(0o600)
+            model = base / "model.json"
+            model.write_bytes(
+                b'{"resource_id":"m","version":"v1","digest":"sha256:'
+                + b"a" * 64 + b'"}\n')
+            absent = base / "absent"
+            plain = base / "plain"
+            plain.write_bytes(b"")
+            public = base / "public"
+            public.mkdir()
+            public.chmod(0o755)
+            worker = [str(binaries / "psiosctl"), "--socket", str(base / "absent.sock"),
+                      "--token-file", str(token), "model-worker", str(model),
+                      "--decision-dir"]
+            step = [str(binaries / "psiosctl"), "--socket", str(base / "absent.sock"),
+                    "--token-file", str(token), "model-step", "session", "--key", "key",
+                    "--decision-dir"]
+            for label, command in (("worker", worker), ("step", step)):
+                for directory, code, reason in (
+                    (absent, b"StorageUnavailable", b"No such file or directory"),
+                    (plain, b"StorageUnavailable", b"Not a directory"),
+                    (public, b"PermissionDenied", b"private"),
+                ):
+                    with self.subTest(entry=label, case=directory.name):
+                        result = subprocess.run(
+                            [*command, str(directory)], capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, 1, result)
+                        self.assertFalse(result.stdout, result)
+                        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                        self.assertIn(os.fsencode(directory), result.stderr)
+                        self.assertIn(code, result.stderr)
+                        self.assertIn(reason, result.stderr)
+                        self.assertNotIn(b"panicked", result.stderr)
+            # A private directory still opens the journal, so the error comes from
+            # the absent daemon rather than the decision directory.
+            private = base / "private"
+            private.mkdir()
+            private.chmod(0o700)
+            result = subprocess.run(
+                [*step, str(private)], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn(b"DependencyUnavailable", result.stderr)
+            self.assertNotIn(b"provider decision directory", result.stderr)
+
     def test_named_input_path_with_newlines_stays_on_one_line(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         with tempfile.TemporaryDirectory() as temp:
@@ -1048,4 +1207,32 @@ class CliPaths(unittest.TestCase):
         help_result = subprocess.run([binaries / "psiosctl", "task-verify-results", "--help"],
                                      capture_output=True, timeout=10)
         self.assertIn(b"1 to 67108864", help_result.stdout, help_result.stdout)
+
+    def test_json_input_errors_name_the_source_and_frame_size(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        client = [binaries / "psiosctl", "validate", "task-submit"]
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp) / "bad.json"
+            bad.write_text("not json\n")
+            over = Path(temp) / "big.json"
+            over.write_bytes(b"x" * (512 * 1024 + 1))
+            cases = (
+                ("malformed file", [str(bad)], None,
+                 f'InvalidArgument: malformed or ambiguous JSON in JSON input "{bad}"'),
+                ("malformed stdin", ["-"], b"not json\n",
+                 "InvalidArgument: malformed or ambiguous JSON in JSON input from stdin"),
+                ("oversized file", [str(over)], None,
+                 f'InvalidArgument: input exceeds frame limit: JSON input "{over}" '
+                 "has at least 524289 bytes (limit 524288)"),
+                ("oversized stdin", ["-"], b"x" * (512 * 1024 + 1),
+                 "InvalidArgument: input exceeds frame limit: JSON input from stdin "
+                 "has at least 524289 bytes (limit 524288)"),
+            )
+            for label, arguments, payload, expected in cases:
+                with self.subTest(case=label):
+                    result = subprocess.run(client + arguments, input=payload,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertEqual(result.stderr.decode().strip(), expected)
 

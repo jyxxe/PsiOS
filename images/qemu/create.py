@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -82,9 +83,12 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
         seed_builder = [xorriso, "-as", "mkisofs"]
     else:
         raise ValueError("NoCloud seed assembly requires genisoimage or xorriso")
-    output.mkdir(mode=0o700)
-    try:
-        disk = output / "system.qcow2"
+    if os.path.lexists(output):
+        raise FileExistsError(f"output already exists: {output}")
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-qemu-") as stage:
+        instance = Path(stage) / "instance"
+        instance.mkdir(mode=0o700)
+        disk = instance / "system.qcow2"
         shutil.copyfile(base_path, disk)
         if digest(disk) != base["sha256"]:
             raise ValueError("base image differs from the pinned release")
@@ -92,8 +96,8 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
         if info.get("backing-filename"):
             raise ValueError("base image must be standalone")
         subprocess.run(["qemu-img", "resize", "-f", "qcow2", disk, "8G"], check=True)
-        with tempfile.TemporaryDirectory(dir=output) as stage:
-            seed = Path(stage)
+        with tempfile.TemporaryDirectory(dir=instance) as seed_dir:
+            seed = Path(seed_dir)
             deb = seed / "psios-core.deb"
             shutil.copyfile(package, deb)
             fields = subprocess.check_output(["dpkg-deb", "-W", "--showformat",
@@ -120,11 +124,11 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
             (seed / "user-data").write_text("#cloud-config\n" + json.dumps(config) + "\n")
             (seed / "meta-data").write_text(json.dumps({"instance-id": instance_id, "local-hostname": "psios"}) + "\n")
             subprocess.run([*seed_builder, "-quiet", "-volid", "cidata", "-joliet", "-rock",
-                            "-output", (output / "seed.iso").absolute(), "."], cwd=seed, check=True)
+                            "-output", (instance / "seed.iso").absolute(), "."], cwd=seed, check=True)
         firmware_inputs = {}
         if firmware == "uefi":
-            code = output / "uefi-code.fd"
-            variables = output / "uefi-vars.fd"
+            code = instance / "uefi-code.fd"
+            variables = instance / "uefi-vars.fd"
             shutil.copyfile(ovmf_dir / "OVMF_CODE_4M.fd", code)
             shutil.copyfile(ovmf_dir / "OVMF_VARS_4M.fd", variables)
             if code.stat().st_size + variables.stat().st_size != 4 * 1024 * 1024:
@@ -136,16 +140,46 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
         # and its digest naturally change after the operator starts the guest.
         manifest = {"architecture": "amd64", "firmware": "OVMF" if firmware == "uefi" else "SeaBIOS", "base": base,
                     "instance_id": instance_id, "package_version": fields[2], "package_sha256": checksum,
-                    "disk_sha256": digest(disk), "seed_sha256": digest(output / "seed.iso")}
+                    "disk_sha256": digest(disk), "seed_sha256": digest(instance / "seed.iso")}
         if firmware_inputs:
             manifest["ovmf"] = firmware_inputs
-        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    except BaseException:
-        shutil.rmtree(output)
-        raise
+        (instance / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        # Publish the complete directory on the same filesystem without replacing another instance.
+        published = subprocess.run(["mv", "--no-clobber", "--no-target-directory", "--", instance, output],
+                                   stderr=subprocess.PIPE, text=True)
+        # Versions of mv differ in the exit status for an occupied destination.
+        if instance.exists() and (published.returncode == 0 or os.path.lexists(output)):
+            raise FileExistsError(f"output already exists: {output}")
+        if published.returncode:
+            raise OSError(f"cannot publish {output}: {published.stderr.strip()}")
 
 
-if __name__ == "__main__":
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
@@ -160,3 +194,12 @@ if __name__ == "__main__":
         create(args.base, args.package, args.authorized_key, args.output, args.firmware, args.ovmf_dir)
     except (PackageInputError, AuthorizedKeyError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

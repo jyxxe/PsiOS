@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import os
 import re
+import sys
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -139,9 +140,37 @@ def restore_from_zip(archive: Path, docs_root: Path, verify_all: bool, verify_cu
                 print("Working tree matches the original v1 manifest")
             if verify_current:
                 current = manifest_entries(tree_file(docs_root, "MANIFEST.sha256").read_text(encoding="utf-8"))
+                missing = sorted(RESTORED.keys() - current.keys())
+                if missing:
+                    raise RuntimeError(f"Current manifest is missing restored files: {', '.join(missing)}. "
+                                       "Re-seal the documentation package after restoring it.")
                 verify_tree(docs_root, current)
                 print(f"Verified {len(current)} current working-tree entries")
     return restored
+
+
+def discard_stdout() -> None:
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error: OSError) -> str:
+    return f"cannot write result to stdout: {error.strerror or error} (os error {error.errno})"
+
+
+def flush_stdout() -> None:
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
 
 
 def main() -> None:
@@ -174,4 +203,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

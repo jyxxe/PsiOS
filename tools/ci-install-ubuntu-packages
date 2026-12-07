@@ -1,6 +1,10 @@
 #!/bin/bash
 # Install CI prerequisites from the runner's signed Ubuntu archive.
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    echo "usage: $0 PACKAGE..."
+    exit 0
+fi
 if (( $# == 0 )); then
     echo "usage: $0 PACKAGE..." >&2
     exit 2

@@ -26,27 +26,49 @@ tar -xzf ./psios-core-linux-amd64.tar.gz -C ./portable-core
 python3 tools/lib/portable_build_inputs.py . "$(git rev-parse HEAD)" ./portable-core/build-inputs.json
 ```
 
-下方本机启动示例中的 `target/debug/` 可替换为 `./portable-core/`，并跳过 Cargo 编译。CI 在只读、断网的 Alpine 用户空间以非特权用户运行同一份二进制，覆盖身份授权、任务幂等和进程崩溃后的恢复。CI 还将同一归档作为只读根文件系统，直接启动两个程序，强制终止服务后以只读方式核验状态卷，再重放原任务。该验收覆盖单节点 Core，系统引导和各发行版安装另行验收。[空根文件系统恢复验收](../tests/portable_recovery.py)
+CI 在只读、断网的 Alpine 用户空间以非特权用户运行同一份二进制，覆盖身份授权、任务幂等和进程崩溃后的恢复。CI 还将同一归档作为只读根文件系统，直接启动两个程序，强制终止服务后以只读方式核验状态卷，再重放原任务。该验收覆盖单节点 Core，系统引导和各发行版安装另行验收。[空根文件系统恢复验收](../tests/portable_recovery.py)
 
 ## 本机启动
 
-在仓库根目录执行。第一次初始化要求状态目录及其同级见证目录为空。示例使用新建临时目录，数据随该目录保留。
+在仓库根目录的 Bash 中执行，先准备好 `jq`。源码构建使用以下命令。使用已核验的 Portable 包时跳过编译，将下一段中的 `core_bin` 设为 `./portable-core`。
 
 ```bash
 cargo build --locked --workspace
-workdir=$(mktemp -d)
-target/debug/psiosd --state "$workdir/core" init
-target/debug/psiosd --state "$workdir/core" serve &
-daemon_pid=$!
-for attempt in $(seq 1 100); do [ -S "$workdir/core/api.sock" ] && break; sleep 0.05; done
+```
+
+第一次初始化要求状态目录及其同级见证目录为空。以下示例新建临时目录，并在所有者凭据能成功查询状态后提交第一个任务。请在同一个 Bash 会话中继续运行后续示例。
+
+```bash
+core_bin=target/debug
 ctl() {
-  target/debug/psiosctl --socket "$workdir/core/api.sock" \
+  "$core_bin/psiosctl" --socket "$workdir/core/api.sock" \
     --token-file "$workdir/core.witness/owner.token" "$@"
 }
-ctl status
-task=$(printf '{}' | ctl submit system.status --key first-status | jq -r .task_id)
-ctl wait "$task" > "$workdir/task.json"
-jq '{reference: .result.artifact_refs[0]}' "$workdir/task.json" | ctl call Artifact.Read
+start_core() {
+  local deadline
+  command -v jq >/dev/null || { echo '请先安装 jq。' >&2; return 1; }
+  workdir=$(mktemp -d) || return 1
+  "$core_bin/psiosd" --state "$workdir/core" init || return 1
+  "$core_bin/psiosd" --state "$workdir/core" serve &
+  daemon_pid=$!
+  deadline=$((SECONDS + 5))
+  while kill -0 "$daemon_pid" 2>/dev/null && (( SECONDS < deadline )); do
+    if [ -S "$workdir/core/api.sock" ] && ctl status 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  printf 'Core 启动失败或未就绪，状态目录保留在 %s/core\n' "$workdir" >&2
+  kill -TERM "$daemon_pid" 2>/dev/null || :
+  wait "$daemon_pid" || :
+  return 1
+}
+
+start_core && {
+  task=$(printf '{}' | ctl submit system.status --key first-status | jq -er '.task_id // empty') &&
+    ctl wait "$task" > "$workdir/task.json" &&
+    jq -e '{reference: .result.artifact_refs[0]}' "$workdir/task.json" | ctl call Artifact.Read
+}
 ```
 
 结果也可导出为持久存储的原始 JSON 字节。`ctl artifact` 接受任务回执中的固定版本引用，在输出前核对完整 SHA-256。命令默认最多读取 8 MiB，可用 `--max-bytes` 按调用方需要调整。
@@ -79,7 +101,7 @@ jq -e '.result.artifact_refs[0]' "$workdir/task.json" | ctl artifact-repair "$wo
 ctl task-verify-results TASK_ID --revision TASK_REVISION
 ```
 
-`kill -TERM "$daemon_pid"` 请求关闭。再次使用同一目录启动会恢复队列、保留原任务身份和已接受回执。系统服务的打包、首次初始化及升级见[宿主安装指南](host-package.md)。打包单元使用 `/usr/bin/psiosd`。使用过手工单元的主机，迁移前须检查本机单元覆盖和旧二进制路径。服务单元与配置示例使用 `psios` 用户、`/run/psios/api.sock`、`/var/lib/psios` 和独立的 `/var/lib/psios.witness`。[systemd 单元](../contrib/systemd/psiosd.service) · [配置示例](../contrib/systemd/core.json)
+完成需要在线服务的示例后，在启动它的 Bash 会话中执行 `kill -TERM "$daemon_pid" && wait "$daemon_pid"` 并等到命令成功返回。下次用 `"$core_bin/psiosd" --state "$workdir/core" serve` 从原目录启动，可恢复队列并保留原任务身份和已接受回执。系统服务的打包、首次初始化及升级见[宿主安装指南](host-package.md)。打包单元使用 `/usr/bin/psiosd`。使用过手工单元的主机，迁移前须检查本机单元覆盖和旧二进制路径。服务单元与配置示例使用 `psios` 用户、`/run/psios/api.sock`、`/var/lib/psios` 和独立的 `/var/lib/psios.witness`。[systemd 单元](../contrib/systemd/psiosd.service) · [配置示例](../contrib/systemd/core.json)
 
 `psiosd` 与 `psiosctl` 的命名输入必须是常规文件：`--config`、`--token-file` 以及各类 JSON 与文档输入都以非阻塞方式打开，FIFO、设备节点或目录会被立即拒绝，不会等待写入方（提示如 `JSON input must be a regular file`）。令牌文件还须是常规文件、权限位不对组或其他用户开放、且不超过 128 字节，否则报 `expected a private credential file`。
 
@@ -99,7 +121,7 @@ ctl task-verify-results TASK_ID --revision TASK_REVISION
 
 输入法组合期间，Enter 和 Esc 交由输入法处理。完成组合后可用 Enter 打开搜索结果或提交工作区名称，也可用 Esc 关闭弹窗。
 
-顶部“工作区”可创建和切换命名工作区，查看所有已经打开或最小化的窗口，把窗口移动到指定工作区，或删除空工作区。一次配对最多容纳八个工作区。通过 Dock、启动器或窗口列表打开已有应用时会前往该窗口所在的工作区。切换保留各工作区的贴靠、最大化和焦点状态，清除隐藏窗口的数据，并按当前 Core 授权重读重新显示的窗口。此布局随配对会话结束清除。[实际浏览器验收](../tests/test_shell.py)
+顶部“工作区”可创建和切换命名工作区，查看所有已经打开或最小化的窗口，把窗口移动到指定工作区，或删除空工作区。一次配对最多容纳八个工作区。名称经 NFKC 规范化并去除首尾空白后可含 1–32 个 Unicode 码位。通过 Dock、启动器或窗口列表打开已有应用时会前往该窗口所在的工作区。切换保留各工作区的贴靠、最大化和焦点状态，清除隐藏窗口的数据，并按当前 Core 授权重读重新显示的窗口。此布局随配对会话结束清除。[实际浏览器验收](../tests/test_shell.py)
 
 以 `ctl shell --resolver-delegation "$DELEGATION_ID"` 启动，可在“节点管理”中按需读取当前 DNS 解析器。此委托为配对主体在本机 Node 上授予 `node.resolver`、`task.submit` 和 `task.read`。窗口展示地址、IPv6 接口作用域、观测时间和启动 ID。Shell 用 Core 任务的固定制品核对结果，返回浏览器前复查委托。最小化、遮挡和断开会话都会清除观测内容。
 
@@ -165,7 +187,7 @@ printf '{"name":"node-observer"}' | ctl call Agent.Register > "$workdir/agent.js
 jq -r .token "$workdir/agent.json" > "$workdir/agent.token"
 delegation=$(jq '{principal_id, actions:["task.submit","task.read","system.status"], units:3, ttl_seconds:600}' \
   "$workdir/agent.json" | ctl call Grant.Issue | jq -r .delegation_ref.resource_id)
-target/debug/psiosctl --socket "$workdir/core/api.sock" --token-file "$workdir/agent.token" \
+"$core_bin/psiosctl" --socket "$workdir/core/api.sock" --token-file "$workdir/agent.token" \
   agent --key observe-1 --delegation "$delegation"
 ```
 

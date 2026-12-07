@@ -8,7 +8,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / 'schemas'
@@ -843,5 +845,27 @@ for name, schema in schemas.items(): write(SCHEMA/(name+'.schema.json'),schema)
 write(SCHEMA/'catalog.json',{'schema_version':'1.0.0','namespace':BASE,
     'binding':'Logical JSON contracts; HTTP/RPC transport and backend implementation are not supplied.',
     'contracts':[{'name':n,'path':n+'.schema.json','title':s['title']} for n,s in schemas.items()]})
-print(json.dumps({'schemas':len(schemas),'positive_examples':sum(x['expected']=='Valid' for x in manifest),
-                  'negative_examples':sum(x['expected']=='Invalid' for x in manifest),'digest_vectors':len(vectors)}))
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null=os.open(os.devnull,os.O_WRONLY)
+        try:
+            os.dup2(null,sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError,ValueError):
+        pass
+
+
+def stdout_error(error):
+    return f'cannot write result to stdout: {error.strerror or error} (os error {error.errno})'
+
+
+if __name__=='__main__':
+    try:
+        print(json.dumps({'schemas':len(schemas),'positive_examples':sum(x['expected']=='Valid' for x in manifest),
+                          'negative_examples':sum(x['expected']=='Invalid' for x in manifest),'digest_vectors':len(vectors)}))
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))

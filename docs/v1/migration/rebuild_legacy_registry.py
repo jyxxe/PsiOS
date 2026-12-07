@@ -6,6 +6,7 @@ The explicit migration map is reviewed documentation, not an inferred code test.
 """
 from __future__ import annotations
 
+import argparse
 import collections
 import hashlib
 import json
@@ -13,7 +14,6 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-INVENTORY = json.loads((ROOT / "sources/source-inventory.json").read_text())
 REQ_FAMILIES = "BASE FND API SEC UPD NET DEV APP PKG CU GUI STO DAT TFS CLU AGT WFL CHAT PRJ WF OPS OBS REL UX EXT GOV EVT".split()
 TEST_FAMILIES = "XAT WF-AT ACC-CHAT ACC-CLU ACC-DAT ACC-EVT ACC-OBS ACC-STO ACC-TFS ACC-WFL AT-DEV AT-FND AT-NET AT-REL AT-UPD".split()
 ALL_FAMILIES = sorted(REQ_FAMILIES + TEST_FAMILIES + ["ADR", "P0", "P1", "P2", "R"], key=len, reverse=True)
@@ -90,7 +90,8 @@ def clean(s):
 
 def extract():
     records = {}
-    for source in INVENTORY["sources"]:
+    inventory = json.loads((ROOT / "sources/source-inventory.json").read_text())
+    for source in inventory["sources"]:
         if source["kind"] not in ("ProjectUpload", "SpaceExport"):
             continue
         p = ROOT / source["archive_path"]
@@ -136,15 +137,19 @@ def extract():
 
 DOCS = {}
 NEW_REQ = {}
-for p in sorted((ROOT / "docs").glob("*.md")):
-    DOCS[p.name[:2]] = "docs/" + p.name
-    heading = ""
-    for line in p.read_text().splitlines():
-        if re.match(r"^#{1,6}\s", line):
-            heading = clean(line)
-        if re.match(r"^(?:\*\*|#{1,6}\s+)V1-[A-Z]+-\d{3}", line):
-            m = re.search(r"V1-[A-Z]+-\d{3}", line)
-            NEW_REQ[m.group()] = {"document": "docs/" + p.name, "requirement_id": m.group(), "section": heading, "label": clean(line)[:180]}
+
+
+def index_documents():
+    for p in sorted((ROOT / "docs").glob("*.md")):
+        DOCS[p.name[:2]] = "docs/" + p.name
+        heading = ""
+        for line in p.read_text().splitlines():
+            if re.match(r"^#{1,6}\s", line):
+                heading = clean(line)
+            if re.match(r"^(?:\*\*|#{1,6}\s+)V1-[A-Z]+-\d{3}", line):
+                m = re.search(r"V1-[A-Z]+-\d{3}", line)
+                NEW_REQ[m.group()] = {"document": "docs/" + p.name, "requirement_id": m.group(), "section": heading, "label": clean(line)[:180]}
+
 
 M = {}
 
@@ -300,6 +305,13 @@ def markdown_register(items, title, intro):
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Rebuild the legacy requirement and test registers from the archived sources.",
+        epilog="Writes registries/legacy-requirements.json, migration/legacy-requirements.md "
+               "and migration/legacy-tests.md.",
+    )
+    parser.parse_args()
+    index_documents()
     records=extract();maps();testmaps()
     requirements=[];tests=[];risks=[];decisions=[];work_items=[]
     for legacy_id in sorted(records,key=sort_id):

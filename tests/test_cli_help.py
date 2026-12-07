@@ -40,12 +40,33 @@ class HelpOutput(unittest.TestCase):
                     self.assertTrue(result.stdout, result)
                     self.assertEqual(result.stderr, b"")
 
+    def test_version_names_the_invoked_binary(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for binary in BINARIES:
+            with self.subTest(binary=binary):
+                result = subprocess.run(
+                    [binaries / binary, "--version"], capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertTrue(result.stdout.splitlines()[0].startswith(f"{binary} "),
+                                result.stdout)
+
     def assert_stdout_failure_contract(self, result):
         self.assertEqual(result.returncode, 1, result)
         self.assertIn(b"cannot write result to stdout", result.stderr)
         self.assertEqual(len(result.stderr.splitlines()), 1, result)
         for leak in (b"panicked", b"rustc", b"RUST_BACKTRACE"):
             self.assertNotIn(leak, result.stderr)
+
+    def test_local_model_help_identifies_the_configuration_file(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for command in ("model-worker", "model-step"):
+            with self.subTest(command=command):
+                result = subprocess.run([binaries / "psiosctl", command, "--help"],
+                                        capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertIn(
+                    "--local-model <CONFIG_FILE> Read the local inference JSON configuration file",
+                    " ".join(result.stdout.split()))
 
     def test_every_cli_option_advertises_a_description(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()

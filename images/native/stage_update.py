@@ -110,7 +110,7 @@ def stage(args):
     require(output.name and ".." not in output.parts, "invalid output directory name")
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "update output already exists")
+        require(not os.path.lexists(parent / output.name), f"update output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-update-") as scratch:
             work = Path(scratch)
             inputs = work / "inputs"
@@ -213,5 +213,36 @@ def main():
         parser.exit(1, f"update staging refused: {error}\n")
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        status = main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()
+    sys.exit(status)

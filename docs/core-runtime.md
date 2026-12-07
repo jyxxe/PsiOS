@@ -15,7 +15,7 @@
 - `node.kernel_modules` 需要独立授权，可分页查看当前 Linux 已加载模块的名称、内存大小、使用计数及关联模块。工件包含本次启动 ID 和内核版本。页游标绑定 Node、启动世代、当前授权及已观测列表。内核省略的使用信息返回 `null`，模块地址不进入结果。验收在原生 NVMe 来宾对照内核实际记录。[模块盘点验收](../tests/native_module_inventory.py)
 - 配置中的 `workers` 取 1 至 16，默认 4。工作线程共享事务权威，在数据库锁外等待宿主调用。调度器在有积压的主体之间轮转。同一卷、应用或服务上的冲突写入继续受持久占用保护。所有者用 `Node.Configure` 提交 Node 的 `expected_resource_version` 和 `scheduling`，取值为 `Cordoned` 或 `Enabled`。暂停领取期间可接受任务，在途工作可结算，超时及撤权仍会释放预留。
 - 状态和见证均提交后，守护进程会唤醒一个空闲 Task worker。领取成功也触发同一通知，让其他 worker 继续领取。`tick_ms` 保留为没有提交通知时处理时限的后备间隔。关闭时唤醒全部空闲线程。[派发与重启验收](../tests/test_task_wait.py)
-- `Task.History` 使用 `id` 和可选 `limit`。下一页带回 `through_version` 和服务器返回的 `next_after_version`（请求字段为 `after_version`），读取同一历史区间。每个修订包含当时的 `result_availability`。`Task.Archive` 使用任务 ID 和修订，将已结算的终态移出调度表，保留幂等回执、历史、Run 和结果。当前仍需为结果及审计历史预留磁盘空间。
+- `Task.Archive` 使用任务 ID 和修订，将已结算的终态移出调度表，保留幂等回执、历史、Run 和结果。当前仍需为结果及审计历史预留磁盘空间。
 - `Event.Wait` 复用 Event.Poll 的授权游标，支持 1 至 10000 毫秒的 `timeout_ms` 和可选 `limit`。`psiosctl watch CURSOR --wait-ms 5000` 可直接使用。提交后通知订阅者，等待时释放数据库锁，撤权和超时重新检查。事件、任务、信箱和模型领取共用每个守护进程的 8 个挂起名额。本机所有者可使用全部名额，其他主体各有 2 个名额。Core 先执行授权查询，已有结果或可立即领取的模型租约直接返回。确需挂起且额度不足时返回 `QueueFull`，连接关闭后释放名额。[主体隔离与就绪回执验收](../tests/test_task_wait.py)
 - `Resource.List` 可同时按 `kind` 和精确 `id` 取得固定快照。CLI 使用 `psiosctl list Node --id NODE_ID`，SDK 使用 `Client::resource_snapshot`。将返回的 `watch_start_cursor` 传给 `Resource.Watch`、`Client::watch_resources` 或 `psiosctl watch`，只接收该筛选范围内可读的事件。可选 `timeout_ms` 启用等待。`Event.Ack` 为同一消费者保留筛选范围，`CursorExpired` 时重新取得快照。格式 44 按资源、类型及所有者索引修订序列，按源序合并主体与系统的可见事件。原有有效游标可跨升级继续投递。[确切资源与撤权验收](../tests/test_resource_watch.py) · [已确认游标升级](../tests/indexed_events_upgrade.py)
 - 格式 73 为超过游标长度限制的精确筛选保存短期作用域。每个主体最多同时保留 64 个、每个权威最多 2048 个，重复筛选复用作用域。游标失效后，可用同一筛选的新快照更新该消费者的确认位置。`Event.Ack` 仍核对筛选范围及位置。[长筛选与确认恢复验收](../tests/test_bounded_watch_scopes.py)
@@ -25,8 +25,25 @@
 - CLI 使用 `psiosctl event-offset CONSUMER` 或 `psiosctl event-offsets` 取得修订，再以 `psiosctl event-offset-delete CONSUMER --expected-revision REVISION` 精确删除。消费者 ID 必须非空、不超过 200 字节且不含控制字符；`Event.Offset` 对非法 ID 与 `Event.Ack`、`Event.OffsetList`、`Event.OffsetDelete` 一样返回 `InvalidArgument`，合法但未登记的消费者返回空 `cursor`（`include_revision: true` 时 `revision` 也为空）。Rust SDK 提供 `Client::event_offset`、`Client::event_offsets` 和 `Client::delete_event_offset`。
 - 消费者处理事件后，可用 `psiosctl event-ack CONSUMER CURSOR --previous PREVIOUS_CURSOR` 或 `Client::acknowledge_events` 确认位置。初次确认省略前一游标。回执丢失时，同一主体在原授权代次及恢复世代内可重送已确认的相同游标。即使短期作用域已回收，回执仍可核验，不产生新修订或重复提交审计。游标失效后，继续订阅仍需要重新列举。[作用域清理与回执恢复验收](../tests/test_bounded_watch_scopes.py)
 - 格式 52 开始，新建的多资源快照按资源首次提交顺序分页，每项解析为快照边界时的修订。高频状态更新不会改变既有资源在列表中的位置。升级前签发的有效分页游标继续使用原有顺序，事件订阅继续按修订提交顺序投递。[固定快照和事件续读](../tests/resource_snapshot_upgrade.py)
-- `Task.Wait` 接受 Task 的 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选 `after_version`。传入此前读到的 `task_revision` 可等待新修订。省略时等待 `Succeeded`、`Failed`、`Cancelled`、`Paused`、`WaitingApproval` 或 `WaitingInput`。到期返回最新快照。每次唤醒均复核 `Task.Get` 的同一读取权限，连接关闭会释放名额。CLI 和 Rust SDK 的完成等待使用此接口，等待名额用完时按退避间隔读取任务。
+- `Task.Wait` 接受 Task 的 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选 `after_version`。传入此前读到的 `task_revision` 可等待新修订。省略时等待 `Succeeded`、`Failed`、`Cancelled`、`Paused`、`WaitingApproval` 或 `WaitingInput`。服务端单次等待到期会返回最新快照。每次唤醒均复核 `Task.Get` 的同一读取权限，连接关闭会释放名额。CLI 和 Rust SDK 的完成等待使用此接口，等待名额用完时按退避间隔读取任务。 `psiosctl wait ID --seconds N` 与 Rust SDK 的 `Client::wait` 使用正数时限时，把连接、读写、后备查询与退避都计入总预算，到期返回 `DeadlineExceeded`。传入零时使用普通 RPC 超时查询一次快照，任务处于上述就绪状态时返回该快照。
 - 回执丢失后，`Task.Cancel` 可用当前 Task 修订关闭 `Paused / Unknown` 任务的执行流程。`Task.CancelOrigin` 也可用原始提交的来源、键、摘要和取消范围记录此请求。此时 Task 为 `Cancelled / Unknown`，保留原 Run、Operation、效果证据及资源占用。原 Operation 完成对账时，Task 保持 `Cancelled`，同时更新结果知识并保存已核实的效果。待核实时仍无法重试、归档或回收结果。[真实写入故障后的取消验收](../tests/test_volume_write_reconciliation.py)
+
+### 按修订读取任务历史
+
+`psiosctl task-history ID [--limit N] [--after-version REV] [--through-version REV]` 调用 `Task.History`，从早到晚列出各修订的状态和当时的 `result_availability`。每页默认 32 项，`--limit` 可取 1 至 128。
+
+沿用[本机 Core 启动指南](core-local.md)中的 `ctl` 函数和任务 ID `$task`。以下每页读取两项。首响应的 `through_version` 固定本次读取的上界，包含该修订。将每页返回的 `next_after_version` 传给 `--after-version`，下一页从该修订之后开始。返回 `null` 时结束。任务随后产生的新修订可从新的首页读取。
+
+```bash
+page=$(ctl task-history "$task" --limit 2)
+through=$(jq -r '.through_version' <<< "$page")
+while true; do
+  jq '.items[] | {version: .reference.version, lifecycle, result_availability}' <<< "$page"
+  after=$(jq -r '.next_after_version // empty' <<< "$page")
+  [[ -n "$after" ]] || break
+  page=$(ctl task-history "$task" --limit 2 --after-version "$after" --through-version "$through")
+done
+```
 
 ### PCI 设备与驱动观测
 
@@ -598,7 +615,28 @@ Rust SDK 的 `Client::download_backup_member` 可随核验进度继续等待并�
 
 `Artifact.UploadCapacity` 和 `psiosctl artifact-upload-capacity` 显示调用主体的暂存字节、发布保留字节、开放的暂存、历史回执和剩余回执数。本机所有者还可查看节点总量。历史回执默认每主体最多 4096 条、每节点最多 65536 条，可在 Core 配置的 `artifact_upload_history` 中以 `per_principal` 和 `node` 设置更低的上限。上限作用于新建暂存，已受理的阶段可继续结算或按原键重放。使用普通提交键的上传在丢弃、过期和撤回后保留历史回执。 [Unix API 与并发验收](../tests/test_artifact_upload_capacity.py)
 
-格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键，其中 `ttl_seconds` 取 5 至 3600 秒。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内把返回的 `key` 和原始字段提交给 `Artifact.Stage`，或传给既有 `psiosctl artifact-upload --key KEY` 并使用相同的声明参数。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
+格式 135 提供 `Artifact.Stage.Prepare`。用 `size_bytes`、`digest`、`declared_media_type`、`ttl_seconds` 和可选 `delegation_ref` 申请一个键，其中 `ttl_seconds` 取 5 至 3600 秒。CLI 使用 `psiosctl artifact-prepare-upload metadata.json`，Rust SDK 使用 `Client::prepare_artifact_stage`。在准备窗口内，把返回的 `key` 和原始字段提交给 `Artifact.Stage`。使用 CLI 时，`artifact-upload` 会从源文件重新计算字节数和摘要。准备本身不占用上传或回执名额。键绑定发起主体、内容与原委托，并在同一次 Linux 启动及权威恢复世代内按单调时钟判断能否新建。已打开的暂存继续遵循自己的到期时间。准备窗口结束后，后台回收已丢弃或过期的未发布暂存回执，并保留审计事件。使用原键无法重建已回收的暂存。[准备键与回收验证](../tests/test_artifact_stage_windows.py)
+
+例如，用已获本机 Node 的 `artifact.upload` 授权的主体发布一个小文本文件。将 `SOCKET` 设为 Core 的 Unix socket 路径，`UPLOAD_TOKEN_FILE` 设为该主体的私有令牌文件路径。示例使用 Bash 和 `jq`。请确保常规文件 `./note.txt` 在准备与发布之间保持不变。
+
+```bash
+(
+  set -euo pipefail
+  upload_ctl() { psiosctl --socket "$SOCKET" --token-file "$UPLOAD_TOKEN_FILE" "$@"; }
+  source_file=./note.txt
+  media=text/plain
+  ttl=300
+  size=$(wc -c < "$source_file")
+  hash=$(sha256sum < "$source_file")
+  key=$(jq -n --argjson size "$size" --arg digest "sha256:${hash%% *}" \
+          --arg media "$media" --argjson ttl "$ttl" \
+          '{size_bytes: $size, digest: $digest, declared_media_type: $media, ttl_seconds: $ttl}' |
+        upload_ctl artifact-prepare-upload | jq -er '.key')
+  upload_ctl artifact-upload "$source_file" --key "$key" --declared-media-type "$media" --ttl-seconds "$ttl"
+)
+```
+
+发布成功的 JSON 回执包含 `stage_id`、制品 `reference` 和 `size_bytes`。若准备时传了 `delegation_ref`，上传时还需用 `--delegation-ref` 指向保存同一资源引用的 JSON 文件。
 
 格式 143 在发布时保留准备窗口。制品经明确授权撤回或放弃后，Core 等准备窗口结束，再原子释放原暂存回执名额。已发布且仍保留的内容继续可读。制品的不可变元数据、撤回或损坏放弃回执与审计记录仍可按原权限核对。相同的撤回或放弃请求继续返回原回执。缺少原准备窗口的早期发布回执和普通提交键仍按原方式保存。[撤回、回收与故障验收](../tests/test_artifact_stage_windows.py)
 
@@ -1086,6 +1124,24 @@ API 的 `Model.ClaimNext` 接受 `model_ref` 和 `key`。`Model.WaitNext` 另接
 
 独立评审者可在 `WorkItem.Review` 中提供 `request_signal_ref`。Core 在同一事务提交当前工作项的条件审核和固定回执。双方可在现有授权下调用 `Signal.ReviewReceipt` 查询原回执。信箱确认有独立的读取水位，审核回执由 Project 权威生成。CLI 提供 `work-item request-review`、`work-item review --request-signal FILE` 和 `work-item review-receipt`。[权限、崩溃与原子回执验收](../tests/test_work_item_review_signals.py)
 
-常驻 Agent 可用 `psiosctl inbox MAILBOX --wait-ms 5000 --limit 16` 等待投递。省略 `--wait-ms` 即刻读取。API `Mailbox.Wait` 接受 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选的 `limit`（1 至 128）。返回值包含 `items`、`acked`、`lifecycle` 和 `mailbox_ref`。处理完一页再用该页的 `acked` 作 `previous`，最后一项的 `signal.seq` 作 `through` 确认。接收端在确认前退出，可在重启后重新投递同一页。空的 Open 页代表超时，Closed 信箱可以继续读取积压的信号，直到返回空页。阻塞期间的撤权会终止本次等待。等待名额已满时返回 `QueueFull`。
+常驻 Agent 可用 `psiosctl inbox MAILBOX --wait-ms 5000 --limit 16` 等待投递。省略 `--wait-ms` 即刻读取。API `Mailbox.Wait` 接受 `id`、1 至 10000 毫秒的 `timeout_ms` 和可选的 `limit`（1 至 128）。返回值包含 `items`、`acked`、`lifecycle` 和 `mailbox_ref`。`psiosctl inbox-ack MAILBOX --previous N --through N` 显式确认已处理的连续信号。`--previous` 取本页返回的 `acked`，`--through` 取最后一条已处理信号的 `signal.seq`。接收端在确认前退出，可在重启后重新投递同一页。空的 Open 页代表超时，Closed 信箱可以继续读取积压的信号，直到返回空页。阻塞期间的撤权会终止本次等待。等待名额已满时返回 `QueueFull`。
+
+在终端逐条处理时，用接收方凭据运行 `ctl`，把 `Mailbox.Bind` 返回的 `resource_id` 赋给 `mailbox`。每条处理完成后输入 `yes`，按回车可停在当前条。空页或首条尚未处理时，原确认位置保持不变。
+
+```bash
+page=$(ctl inbox "$mailbox" --limit 16)
+previous=$(jq -r '.acked' <<< "$page")
+through=$previous
+mapfile -t items < <(jq -c '.items[]' <<< "$page")
+for item in "${items[@]}"; do
+  printf '%s\n' "$item"
+  read -r -p '处理完成后输入 yes 确认：' answer || break
+  [[ "$answer" == yes ]] || break
+  through=$(jq -r '.signal.seq' <<< "$item")
+done
+if [[ "$through" != "$previous" ]]; then
+  ctl inbox-ack "$mailbox" --previous "$previous" --through "$through"
+fi
+```
 
 CI 同时执行原有契约、故障与 API 测试，以及持久会话、授权链、真实 systemd、从旧二进制升级和两个 OCI 镜像间的切换回退。在线多卷应用一致性、异机备份、多节点 fencing、整机断电、跨主机 Provider 及云模型账单仍需对应驱动与环境。[平台测试](../tests/test_platform.py) · [Agent 测试](../tests/test_runtime.py) · [systemd 故障测试](../tests/services.py) · [升级测试](../tests/upgrade.py) · [OCI 测试](../tests/oci.py)

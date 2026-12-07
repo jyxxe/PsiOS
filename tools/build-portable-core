@@ -1,12 +1,21 @@
 #!/bin/bash
 # Export the standalone amd64 Linux binaries from the selected source commit.
 set -euo pipefail
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    echo "usage: $0 NEW_TAR_GZ [GIT_REVISION]"
+    exit 0
+fi
 if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "usage: $0 NEW_TAR_GZ [GIT_REVISION]" >&2
     exit 2
 fi
 if [[ -z $1 ]]; then
     echo "output archive path must not be empty" >&2
+    exit 2
+fi
+revision=${2-HEAD}
+if [[ -z $revision ]]; then
+    echo "GIT_REVISION must not be empty" >&2
     exit 2
 fi
 if [[ -e $1 || -L $1 ]]; then
@@ -20,7 +29,7 @@ if ! output_parent=$(realpath -e -- "$parent" 2>/dev/null) || [[ ! -d $output_pa
 fi
 output="$output_parent/$(basename -- "$1")"
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-sha=$(git -C "$repo" rev-parse --verify --end-of-options "${2:-HEAD}^{commit}")
+sha=$(git -C "$repo" rev-parse --verify --end-of-options "${revision}^{commit}")
 epoch=$(git -C "$repo" show -s --format=%ct "$sha")
 work=$(mktemp -d -- "$output_parent/.psios-portable.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT

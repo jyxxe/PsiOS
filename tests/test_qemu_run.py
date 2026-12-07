@@ -40,7 +40,10 @@ class QemuRunTests(unittest.TestCase):
         self.bin.mkdir()
         qemu = self.bin / "qemu-system-x86_64"
         qemu.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
-                        "pathlib.Path('launched.json').write_text(json.dumps(sys.argv[1:]))\n")
+                        "pathlib.Path('launched.json').write_text(json.dumps(sys.argv[1:]))\n"
+                        "serial = sys.argv[sys.argv.index('-serial') + 1]\n"
+                        "if serial.startswith('file:'):\n"
+                        "    pathlib.Path(serial[5:]).write_bytes(b'serial output\\n')\n")
         qemu.chmod(0o755)
         self.environment = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")}
 
@@ -107,6 +110,52 @@ class QemuRunTests(unittest.TestCase):
                 self.assertIn(f"file=seed.iso,format=raw,{attachment},readonly=on", arguments)
                 self.assertIn("file:" + str(self.work / "serial.log"), arguments)
                 self.assertIn("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:2345-:22", arguments)
+
+    def test_serial_log_rejects_instance_inputs_and_aliases_before_qemu(self):
+        names = ("manifest.json", "system.qcow2", "seed.iso", "uefi-code.fd", "uefi-vars.fd")
+        for firmware in ("SeaBIOS", "OVMF"):
+            self.manifest["firmware"] = firmware
+            (self.instance / "manifest.json").write_text(json.dumps(self.manifest))
+            originals = {name: (self.instance / name).read_bytes() for name in names}
+            for name in names:
+                source = self.instance / name
+                for kind in ("absolute", "relative", "symlink", "hardlink"):
+                    with self.subTest(firmware=firmware, source=name, alias=kind):
+                        alias = self.work / "serial-alias.log"
+                        alias.unlink(missing_ok=True)
+                        if kind == "absolute":
+                            log = source
+                        elif kind == "relative":
+                            log = Path("instance") / ".." / "instance" / name
+                        elif kind == "symlink":
+                            alias.symlink_to(source)
+                            log = alias
+                        else:
+                            os.link(source, alias)
+                            log = alias
+                        try:
+                            result = self.run_instance("--serial-log", str(log))
+                            self.assert_rejected(result, "--serial-log")
+                            self.assertIn(str(source), result.stderr)
+                            for item, content in originals.items():
+                                self.assertEqual((self.instance / item).read_bytes(), content)
+                            if kind == "symlink":
+                                self.assertTrue(alias.is_symlink())
+                            elif kind == "hardlink":
+                                self.assertTrue(alias.samefile(source))
+                        finally:
+                            alias.unlink(missing_ok=True)
+                            for item, content in originals.items():
+                                (self.instance / item).write_bytes(content)
+
+    def test_independent_existing_serial_log_remains_usable(self):
+        log = self.instance / "serial.log"
+        log.write_bytes(b"previous log")
+        result = self.launch("OVMF", "--serial-log", str(log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.read_bytes(), b"serial output\n")
+        arguments = json.loads(self.launched.read_text())
+        self.assertIn("file:" + str(log), arguments)
 
     def test_unavailable_qemu_executable_reports_name_and_reason(self):
         executable = self.bin / "qemu-system-x86_64"

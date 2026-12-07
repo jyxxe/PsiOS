@@ -227,20 +227,24 @@ instead. Do not force-push, discard newly arrived commits or merge a stale base.
 
 ## Verify the result
 
+Fetch both tips again and verify that the candidate contains each one.
+
 ```bash
-git fetch <source-remote> +refs/heads/<source-branch>:refs/remotes/sync/source
-git fetch <forgejo-remote> +refs/heads/dev:refs/remotes/sync/forgejo-dev
-git merge-base --is-ancestor refs/remotes/sync/source HEAD
-git log --graph --oneline --decorate -10
-git diff --stat refs/remotes/sync/source...HEAD
+git fetch <source-remote> +refs/heads/<source-branch>:refs/remotes/sync/source &&
+git fetch <forgejo-remote> +refs/heads/dev:refs/remotes/sync/forgejo-dev &&
+git merge-base --is-ancestor refs/remotes/sync/source HEAD &&
+git merge-base --is-ancestor refs/remotes/sync/forgejo-dev HEAD &&
+git log --graph --oneline --decorate -10 &&
+git diff --stat refs/remotes/sync/source...HEAD &&
 git diff --check
 ```
 
-The ancestor command must exit successfully when the candidate claims to contain
-upstream, and the diff should show only intended line-specific work. Rerun the
-tests applicable to the changed paths, check every relative link, and record the
-exact candidate head, downstream base and upstream source tip in the PR. Rerun
-CI and review whenever any of those SHAs changes.
+If either fetch or ancestry check fails, the chain stops with a nonzero status.
+If the candidate is missing either tip, merge the updated tip into the candidate
+and repeat the checks. The diff should show only intended line-specific work.
+Rerun the tests applicable to the changed paths, check every relative link, and
+record the exact candidate head, downstream base and upstream source tip in the
+PR. Rerun CI and review whenever any of those SHAs changes.
 
 Limitations: the repository does not ship an automatic bidirectional
 synchronization service. This procedure is manual and its quality depends on the

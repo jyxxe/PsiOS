@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import uuid
 
@@ -54,7 +55,7 @@ def capture(args):
     output = args.output.absolute()
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "backup output already exists")
+        require(not os.path.lexists(parent / output.name), f"backup output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-backup-") as directory:
             work = Path(directory)
             bundle = work / "backup"
@@ -138,8 +139,22 @@ def pinned_bundle(path):
         os.close(fd)
 
 
+@contextmanager
+def located_bundle(path):
+    """Report pinned bundle files by the caller's path, not this process's fd."""
+    with pinned_bundle(path) as bundle:
+        try:
+            yield bundle
+        except (OSError, ValueError) as error:
+            message = str(error)
+            located = message.replace(str(bundle), str(path))
+            if located == message:
+                raise
+            raise ValueError(located) from error
+
+
 def verify_backup(args, work, restored=None):
-    with pinned_bundle(args.backup) as bundle:
+    with located_bundle(args.backup) as bundle:
         manifest = backup_manifest(bundle / MANIFEST, args.backup_sha256)
         receipt = work / RECEIPT
         create.boot_media.pinned_copy(bundle / RECEIPT, receipt, manifest["build_receipt_sha256"], RECEIPT_LIMIT)
@@ -169,7 +184,7 @@ def restore(args):
     output = args.output.absolute()
     with publication_parent(output.parent) as parent_fd:
         parent = Path(f"/proc/{os.getpid()}/fd/{parent_fd}")
-        require(not os.path.lexists(parent / output.name), "restore output already exists")
+        require(not os.path.lexists(parent / output.name), f"restore output already exists: {output}")
         with TemporaryDirectory(dir=parent, prefix=".psios-restore-") as directory:
             work = Path(directory)
             disk = work / IMAGE
@@ -214,5 +229,36 @@ def main():
     print(json.dumps(result))
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        status = main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()
+    sys.exit(status)

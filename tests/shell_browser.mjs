@@ -93,7 +93,7 @@ function click(selector) {
 }
 
 async function keyboardActivate(selector, useSpace = false) {
-  await evaluate("document.querySelector(" + JSON.stringify(selector) + ").focus()");
+  if (selector) await evaluate("document.querySelector(" + JSON.stringify(selector) + ").focus()");
   const key = useSpace ? { key: " ", code: "Space", windowsVirtualKeyCode: 32 }
     : { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
   const text = useSpace ? " " : "\r";
@@ -706,9 +706,11 @@ async function verifyFileEdit() {
     const position = await evaluate('Array.from(document.querySelectorAll("#files-rows tr")).findIndex(' +
       'row => row.querySelector("button")?.textContent === ' + JSON.stringify(name) + ')');
     assert.ok(position >= 0, name);
-    await keyboardActivate('#files-rows tr:nth-child(' + (position + 1) + ') button');
+    const opener = '#files-rows tr:nth-child(' + (position + 1) + ') button';
+    await keyboardActivate(opener);
     await waitFor("preview of " + name, 'document.activeElement.id === "files-preview-title" && ' +
       'document.activeElement.textContent === ' + JSON.stringify(name));
+    return opener;
   };
   await keyboardActivate("#nav-files");
   await waitFor("editable directory", 'document.querySelector("#files-rows button") !== null');
@@ -728,7 +730,9 @@ async function verifyFileEdit() {
     assert.equal(await evaluate('!document.querySelector("#files-edit").hidden'), canEdit, name);
   }
 
-  await openFile(input.filename);
+  const downloads = await evaluate('Array.from(document.querySelectorAll("#files-rows .file-download"), button => button.getAttribute("aria-label"))');
+  assert.ok(downloads.indexOf("下载 " + input.filename) > 0, "another downloadable file must precede the edit target");
+  const opener = await openFile(input.filename);
   await keyboardActivate("#files-edit");
   assert.equal(await evaluate('document.activeElement.id'), "files-edit-text");
   assert.equal(await evaluate('document.getElementById("files-edit-text").value'), input.original);
@@ -737,6 +741,16 @@ async function verifyFileEdit() {
   await waitFor("draft survives refresh", '!document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value.endsWith("discard this private draft")');
   await waitFor("draft focus after refresh", 'document.activeElement.id === "files-edit-text"');
+  await keyboardActivate("#files-edit-cancel");
+  await keyboardActivate("#files-preview-close");
+  assert.ok(await evaluate('document.activeElement === document.querySelector(' + JSON.stringify(opener) + ')'));
+  await keyboardActivate();
+  await waitFor("reopened original file", 'document.activeElement.id === "files-preview-title" && ' +
+    'document.activeElement.textContent === ' + JSON.stringify(input.filename) + ' && ' +
+    'document.getElementById("files-preview-text").textContent === ' + JSON.stringify(input.original));
+  assert.ok(!requests.some(url => new URL(url).pathname === "/api/volume-download"));
+  await keyboardActivate("#files-edit");
+  await send("Input.insertText", { text: "draft discarded on minimize" });
   await keyboardActivate('#window-files [data-action="minimize"]');
   assert.ok(await evaluate('document.getElementById("files-edit-form").hidden && ' +
     'document.getElementById("files-edit-text").value === ""'));
@@ -903,7 +917,18 @@ async function verifyLayoutTransfer() {
   const width = 'document.getElementById("window-node").style.getPropertyValue("--window-width")';
   const savedWidth = await evaluate(width);
   assert.ok(savedWidth.endsWith("px"));
-  await createWorkspace("作业");
+  const workspaceName = "𠮷".repeat(32);
+  const overlongName = workspaceName + "𠮷";
+  await createWorkspace(overlongName);
+  assert.ok(await evaluate('document.getElementById("workspaces").open && document.getElementById("workspace-message").classList.contains("error")'));
+  assert.equal(await evaluate('document.getElementById("workspace-name").value'), overlongName);
+  assert.equal(await evaluate('document.querySelectorAll("#workspace-list [data-workspace-id]").length'), 1);
+  await evaluate('document.getElementById("workspace-name").select()');
+  await send("Input.insertText", { text: workspaceName });
+  await keyboardActivate("#workspace-name");
+  const currentWorkspaceLabel = 'document.getElementById("open-workspaces").textContent';
+  const expectedLabel = "工作区 · " + workspaceName;
+  assert.equal(await evaluate(currentWorkspaceLabel), expectedLabel);
   await keyboardActivate("#nav-tasks");
   await waitFor("original Task before layout export", 'document.querySelector("#task-rows button") !== null');
   await keyboardActivate('#window-tasks [data-action="minimize"]');
@@ -917,7 +942,7 @@ async function verifyLayoutTransfer() {
   assert.deepEqual(Object.keys(layout).sort(), ["current", "scope", "version", "windows", "workspaces"]);
   assert.equal(layout.version, 1);
   assert.match(layout.scope, /^[0-9a-f]{64}$/);
-  assert.deepEqual(layout.workspaces.map(workspace => workspace.name), ["桌面", "作业"]);
+  assert.deepEqual(layout.workspaces.map(workspace => workspace.name), ["桌面", workspaceName]);
   assert.equal(layout.current, 1);
   assert.equal(layout.windows.find(window => window.id === "tasks").state, "minimized");
   assert.ok(layout.windows.some(window => window.id === "files"));
@@ -950,6 +975,34 @@ async function verifyLayoutTransfer() {
 
   await pair(input.reader.origin, input.reader.code);
   await keyboardActivate("#open-workspaces");
+  for (const lateText of [JSON.stringify(layout), null]) {
+    // Hold only the selected file's read. Later imports use the browser's native File.text.
+    await evaluate(`document.getElementById("layout-file").addEventListener("change", ({ target }) => {
+      const file = target.files[0];
+      file.text = () => new Promise((resolve, reject) => {
+        target.finishTestRead = text => {
+          delete target.finishTestRead;
+          delete file.text;
+          if (text === null) reject(new Error("late layout read failed"));
+          else resolve(text);
+        };
+      });
+    }, { capture: true, once: true })`);
+    await importFile(filename);
+    await waitFor("pending layout file read", 'typeof document.getElementById("layout-file").finishTestRead === "function"');
+    if (lateText === null) await escape();
+    else await keyboardActivate("#close-workspaces");
+    await keyboardActivate("#open-workspaces");
+    const settled = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      document.getElementById("layout-file").finishTestRead(${JSON.stringify(lateText)});
+      await Promise.resolve();
+      return [document.getElementById("workspaces").open,
+        Array.from(document.querySelectorAll("#workspace-list [data-workspace-id]"), button => button.textContent),
+        document.getElementById("workspace-message").textContent];
+    })()` });
+    assert.ok(!settled.exceptionDetails);
+    assert.deepEqual(settled.result.value, [true, ["桌面"], ""]);
+  }
   const tampered = join(input.downloads, "duplicate-window.json");
   writeFileSync(tampered, JSON.stringify({ ...layout, windows: [...layout.windows, layout.windows[0]] }));
   await importFile(tampered);
@@ -961,7 +1014,7 @@ async function verifyLayoutTransfer() {
   await waitFor("oversized layout refused", 'document.getElementById("workspace-message").textContent.includes("超过 8 KiB")');
   await importFile(filename);
   await waitFor("saved workspace and minimized Task window restored",
-    'document.getElementById("open-workspaces").textContent.includes("作业") && ' +
+    currentWorkspaceLabel + " === " + JSON.stringify(expectedLabel) + " && " +
     'document.getElementById("nav-tasks").dataset.state === "minimized" && ' +
     'document.getElementById("node-view").textContent === "" && ' +
     'document.getElementById("task-rows").childElementCount === 0 && ' +
@@ -982,10 +1035,14 @@ async function verifyLayoutTransfer() {
   assert.ok(requests.every(url => allowedOrigins.has(new URL(url).origin)));
 }
 
-async function pair(origin, pairingCode) {
+async function openPairingPage(origin) {
   await send("Page.navigate", { url: origin }, 25_000);
   await waitFor("ready pairing page",
     'document.title === "PsiOS Shell" && document.readyState === "complete" && !document.getElementById("pairing").hidden');
+}
+
+async function pair(origin, pairingCode) {
+  await openPairingPage(origin);
   await evaluate('document.getElementById("code").focus()');
   await send("Input.insertText", { text: pairingCode });
   await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
@@ -997,6 +1054,36 @@ async function pair(origin, pairingCode) {
   await waitFor("paired desktop", '!document.querySelector("#workspace").hidden && !document.querySelector("#empty-desktop").hidden');
 }
 
+async function verifyPastedPairing() {
+  await openPairingPage(input.origin);
+  await send("Browser.grantPermissions", { origin: input.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  async function paste(value) {
+    const written = await send("Runtime.evaluate", {
+      expression: "navigator.clipboard.writeText(" + JSON.stringify(value) + ")", awaitPromise: true, userGesture: true,
+    });
+    assert.ok(!written.exceptionDetails, "could not populate the test clipboard");
+    await evaluate('document.getElementById("code").value = ""; document.getElementById("code").focus()');
+    const shortcut = { key: "v", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 2 };
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...shortcut });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
+    await waitFor("clipboard input", 'document.getElementById("code").value.length > 0');
+  }
+
+  await paste(input.code + "x");
+  assert.equal(await evaluate('document.getElementById("code").value.length'), input.code.length + 1);
+  await click("#connect");
+  assert.ok(await evaluate('!document.getElementById("code").validity.valid && document.getElementById("workspace").hidden'));
+  const attempts = () => requests.filter(url => url === input.origin + "/api/session").length;
+  assert.equal(attempts(), 0);
+
+  await paste(" " + input.code + " ");
+  await click("#connect");
+  await waitFor("desktop after pasting padded code", '!document.getElementById("workspace").hidden');
+  assert.equal(attempts(), 1);
+  await pair(input.exactPair.origin, input.exactPair.code);
+  assert.deepEqual(exceptions, []);
+}
+
 async function test() {
   await send("Browser.getVersion", {}, 35_000);
   if (input.downloads) await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: input.downloads });
@@ -1005,6 +1092,7 @@ async function test() {
   await send("Page.enable");
   await send("Network.enable");
   await send("Runtime.enable");
+  if (input.exactPair) return verifyPastedPairing();
   await pair(input.origin, input.code);
   if (input.layoutTransfer) return verifyLayoutTransfer();
   if (input.fileBrowser) return verifyFiles();
@@ -1098,17 +1186,39 @@ async function test() {
     const resume = '[data-session-action="resume"]';
     const exists = selector => 'document.querySelector(' + JSON.stringify(selector) + ') !== null';
     const content = 'document.querySelector("#agent-session-content").textContent';
+    const focus = '[document.activeElement.id, document.querySelector(".app-window.focused")?.id]';
+    const tasks = ["title-tasks", "window-tasks"];
+    const session = ["agent-session-detail", "window-agent-runtime"];
+    async function activateControl(selector) {
+      if (!input.switchAfterControl) return keyboardActivate(selector);
+      await keyboardActivate("#nav-agent-runtime");
+      // Run both clicks in one browser task so even a fast real receipt arrives after the switch.
+      const switched = await evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        button.focus();
+        button.click();
+        document.getElementById("nav-tasks").click();
+        return ${focus};
+      })()`);
+      assert.deepEqual(switched, tasks);
+    }
+    if (input.switchAfterControl) await keyboardActivate("#nav-tasks");
     await keyboardActivate("#nav-agent-runtime");
     await waitFor("controlled session", exists(opener));
     await keyboardActivate(opener);
     await waitFor("pause control", exists(pause));
-    await keyboardActivate(pause);
-    await waitFor("original pause after the missing acknowledgement", exists(resume) + ' && ' +
-      content + '.includes("已暂停") && document.querySelector("#status-agent-runtime").textContent.includes("已重新读取会话")');
-    await keyboardActivate(resume);
+    await activateControl(pause);
+    const pauseNotice = input.switchAfterControl ? "已提交暂停" : "已重新读取会话";
+    await waitFor("completed pause and session reread", exists(resume) + ' && ' +
+      content + '.includes("已暂停") && document.querySelector("#status-agent-runtime").textContent.includes(' +
+      JSON.stringify(pauseNotice) + ')');
+    const pausedFocus = await evaluate(focus);
+    await activateControl(resume);
     await waitFor("confirmed resume", exists(pause) + ' && ' + content + '.includes("等待模型") && ' +
       'document.querySelector("#status-agent-runtime").textContent.includes("已提交恢复")');
     assert.equal(requests.filter(url => new URL(url).pathname === "/api/control-agent-session").length, 2);
+    const expected = input.switchAfterControl ? tasks : session;
+    assert.deepEqual([pausedFocus, await evaluate(focus)], [expected, expected]);
     await click("#logout");
     await waitFor("clear paused session controls", 'document.querySelector("#workspace").hidden && ' + content + ' === ""');
     assert.deepEqual(exceptions, []);

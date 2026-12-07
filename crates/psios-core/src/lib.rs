@@ -100,6 +100,14 @@ fn expired(at: &str) -> Result<bool> {
 fn require(cond: bool, code: &str, msg: &str) -> Result<()> {
     if cond { Ok(()) } else { Err(err(code, msg)) }
 }
+/// Classify an I/O failure on an operator-supplied path: a missing path or a
+/// non-directory is a usage error, while other failures remain storage conditions.
+pub(crate) fn input_io_code(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => "InvalidArgument",
+        _ => "StorageUnavailable",
+    }
+}
 fn label(s: &str) -> Result<()> {
     require(
         !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control),

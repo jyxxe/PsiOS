@@ -19,6 +19,8 @@ if [[ ${#packages[@]} != 1 ]]; then
     echo "expected exactly one amd64 Core package" >&2
     exit 1
 fi
+validate_attestation_arguments "$@"
+require_attestation_tools
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

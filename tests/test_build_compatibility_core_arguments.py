@@ -70,6 +70,14 @@ printf 'cargo %s\\n' "$*" >> "$PSIOS_BUILD_TEST_LOG"
             self.run_tool(workspace, target),
             f"compatibility target path is not a directory: {target}")
 
+    def test_empty_target_is_rejected_before_cargo_runs(self):
+        workspace = self.work / "workspace"
+        workspace.mkdir()
+        (workspace / "Cargo.toml").write_text("[workspace]\n")
+        self.assert_argument_error(
+            self.run_tool(workspace, ""),
+            "compatibility target path must not be empty")
+
     def test_valid_inputs_still_run_clean_and_build(self):
         workspace = self.work / "workspace"
         workspace.mkdir()

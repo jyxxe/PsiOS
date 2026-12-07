@@ -1,4 +1,4 @@
-"""Build launchers must reject an empty output argument before starting any work."""
+"""Build launchers reject explicitly empty arguments before staging or building."""
 import os
 from pathlib import Path
 import subprocess
@@ -23,7 +23,7 @@ class BuildOutputArgumentsTest(unittest.TestCase):
             "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
             "PSIOS_BUILD_TEST_LOG": str(self.log),
         }
-        for command in ("docker", "dpkg-buildpackage"):
+        for command in ("mktemp", "docker", "dpkg-buildpackage"):
             shim = bindir / command
             shim.write_text("""#!/bin/sh
 printf '%s\\n' "$0 $*" >> "$PSIOS_BUILD_TEST_LOG"
@@ -31,9 +31,9 @@ exit 1
 """)
             shim.chmod(0o700)
 
-    def run_tool(self, tool, argument):
+    def run_tool(self, tool, *arguments):
         return subprocess.run(
-            ["bash", str(TOOLS / tool), argument],
+            ["bash", str(TOOLS / tool), *arguments],
             cwd=self.work, env=self.environment, capture_output=True, text=True, timeout=20)
 
     def assert_rejected(self, result, needle):
@@ -41,7 +41,13 @@ exit 1
         self.assertEqual(result.stdout, "", result.stdout)
         self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
         self.assertIn(needle, result.stderr)
-        self.assertFalse(self.log.exists(), "no build command may run for an empty output path")
+        self.assertFalse(self.log.exists(), "no staging or build command may run")
+
+    def test_builders_reject_an_explicitly_empty_revision(self):
+        for tool in ("build-host-package", "build-portable-core"):
+            with self.subTest(tool=tool):
+                self.assert_rejected(
+                    self.run_tool(tool, "output", ""), "GIT_REVISION must not be empty")
 
     def test_host_package_rejects_an_empty_output_directory(self):
         self.assert_rejected(
@@ -52,6 +58,23 @@ exit 1
         self.assert_rejected(
             self.run_tool("build-portable-core", ""),
             "output archive path must not be empty")
+
+    def test_help_flags_print_usage_without_starting_a_build(self):
+        tools = ("build-portable-core", "build-local-inference",
+                 "build-host-package", "build-compatibility-core",
+                 "ci-install-ubuntu-packages")
+        for tool in tools:
+            for flag in ("-h", "--help"):
+                with self.subTest(tool=tool, flag=flag):
+                    result = subprocess.run(
+                        ["bash", str(TOOLS / tool), flag], cwd=self.work,
+                        env=self.environment, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("usage:", result.stdout)
+                    self.assertEqual(result.stderr, "")
+                    self.assertFalse(self.log.exists(), "no build command may run for help")
+                    self.assertEqual(sorted(path.name for path in self.work.iterdir()), ["bin"],
+                                     "help must not create output or staging entries")
 
 
 if __name__ == "__main__":

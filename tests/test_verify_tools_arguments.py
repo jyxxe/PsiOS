@@ -26,6 +26,9 @@ class VerifyToolArgumentsTest(unittest.TestCase):
             (TOOLS / "lib" / "attestation.sh").read_bytes())
         (self.tools / "lib" / "artifact_snapshot.py").write_bytes(
             (TOOLS / "lib" / "artifact_snapshot.py").read_bytes())
+        rescue = self.work / "images" / "rescue"
+        rescue.mkdir(parents=True)
+        (rescue / "boot_media.py").write_bytes((TOOLS.parent / "images" / "rescue" / "boot_media.py").read_bytes())
 
         bin_dir = self.work / "bin"
         bin_dir.mkdir()
@@ -52,9 +55,19 @@ raise SystemExit(99)
         gh.chmod(0o700)
 
     def run_tool(self, name, argument):
-        return subprocess.run(["bash", self.tools / name, argument, EXPECTED],
+        return self.run_arguments(name, argument, EXPECTED)
+
+    def run_arguments(self, name, *arguments):
+        return subprocess.run(["bash", self.tools / name, *arguments],
                               cwd=self.work, env=self.environment,
                               capture_output=True, text=True, timeout=10)
+
+    def assert_environment_error(self, result, needle):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "", result.stdout)
+        self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+        self.assertIn(needle, result.stderr)
+        self.assertFalse(self.log.exists(), "no staging or attestation should run")
 
     def assert_argument_error(self, result, needle):
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -92,6 +105,64 @@ raise SystemExit(99)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stderr, "expected exactly one amd64 Core package\n")
         self.assertFalse(self.log.exists(), "no staging or attestation should run")
+
+    def test_missing_python3_is_an_environment_error(self):
+        archive = self.work / "portable.tar.gz"
+        archive.write_bytes(b"fixture\n")
+        limited = self.work / "limited"
+        limited.mkdir()
+        for name in ("dirname", "realpath"):
+            (limited / name).symlink_to(shutil.which(name))
+        environment = {**os.environ, "PATH": str(limited)}
+        result = subprocess.run(
+            [shutil.which("bash"), self.tools / "verify-portable-core", archive, EXPECTED],
+            cwd=self.work, env=environment, capture_output=True, text=True, timeout=10)
+        self.assert_environment_error(result, "python3 is required to stage attestation inputs")
+
+    def test_missing_gh_is_an_environment_error(self):
+        archive = self.work / "portable.tar.gz"
+        archive.write_bytes(b"fixture\n")
+        # The harness removes the fake ``gh``, but the ambient PATH may still
+        # carry a real one (GitHub-hosted runners ship it). Build a PATH that
+        # only exposes the commands needed before the gh check, exactly as the
+        # python3 scenario above does, so "missing" is genuine.
+        limited = self.work / "limited-gh-bin"
+        limited.mkdir()
+        for name in ("dirname", "realpath", "python3"):
+            (limited / name).symlink_to(shutil.which(name))
+        environment = {**os.environ, "PATH": str(limited)}
+        result = subprocess.run(
+            [shutil.which("bash"), self.tools / "verify-portable-core", archive, EXPECTED],
+            cwd=self.work, env=environment, capture_output=True, text=True, timeout=10)
+        self.assert_environment_error(
+            result, "GitHub CLI (gh) is required to verify build attestations")
+
+    def test_missing_provenance_bundle_is_an_environment_error(self):
+        archive = self.work / "portable.tar.gz"
+        archive.write_bytes(b"fixture\n")
+        missing = self.work / "provenance.jsonl"
+        self.assert_environment_error(
+            self.run_arguments("verify-portable-core", archive, EXPECTED, missing),
+            f"provenance bundle is missing or not a regular file: {missing}")
+
+    def test_missing_trusted_root_is_an_environment_error(self):
+        archive = self.work / "portable.tar.gz"
+        archive.write_bytes(b"fixture\n")
+        provenance = self.work / "provenance.jsonl"
+        provenance.write_bytes(b"")
+        missing = self.work / "trusted-root.jsonl"
+        self.assert_environment_error(
+            self.run_arguments("verify-portable-core", archive, EXPECTED, provenance, missing),
+            f"trusted root is missing or not a regular file: {missing}")
+
+    def test_host_package_missing_provenance_is_an_environment_error(self):
+        package = self.work / "package"
+        package.mkdir()
+        (package / "psios-core_1.0_amd64.deb").write_bytes(b"fixture\n")
+        missing = self.work / "provenance.jsonl"
+        self.assert_environment_error(
+            self.run_arguments("verify-host-package", package, EXPECTED, missing),
+            f"provenance bundle is missing or not a regular file: {missing}")
 
 
 if __name__ == "__main__":

@@ -1505,7 +1505,7 @@ def build_update_pair(work: Path, args, source_fd: int) -> PreparedUpdate:
 def build(args):
     output = args.output.absolute()
     if os.path.lexists(output):
-        raise ValueError("output already exists")
+        raise ValueError(f"output already exists: {output}")
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".psios-disk-") as tmp:
         work = Path(tmp)
         disk = work / "installed.raw"
@@ -1758,8 +1758,37 @@ def main():
     build(args)
 
 
+def discard_stdout():
+    """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (OSError, ValueError):
+        pass
+
+
+def stdout_error(error):
+    reason = error.strerror or str(error)
+    return f"cannot write result to stdout: {reason} (os error {error.errno})"
+
+
+def flush_stdout():
+    try:
+        sys.stdout.flush()
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 if __name__ == "__main__":
     try:
         main()
+    except SystemExit:
+        flush_stdout()
+        raise
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         sys.exit(str(error))
+    flush_stdout()

@@ -26,6 +26,9 @@ class VerifyToolArgumentsTest(unittest.TestCase):
             (TOOLS / "lib" / "attestation.sh").read_bytes())
         (self.tools / "lib" / "artifact_snapshot.py").write_bytes(
             (TOOLS / "lib" / "artifact_snapshot.py").read_bytes())
+        rescue = self.work / "images" / "rescue"
+        rescue.mkdir(parents=True)
+        (rescue / "boot_media.py").write_bytes((TOOLS.parent / "images" / "rescue" / "boot_media.py").read_bytes())
 
         bin_dir = self.work / "bin"
         bin_dir.mkdir()

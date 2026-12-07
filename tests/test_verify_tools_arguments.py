@@ -122,10 +122,20 @@ raise SystemExit(99)
     def test_missing_gh_is_an_environment_error(self):
         archive = self.work / "portable.tar.gz"
         archive.write_bytes(b"fixture\n")
-        (self.work / "bin" / "gh").unlink()
+        # The harness removes the fake ``gh``, but the ambient PATH may still
+        # carry a real one (GitHub-hosted runners ship it). Build a PATH that
+        # only exposes the commands needed before the gh check, exactly as the
+        # python3 scenario above does, so "missing" is genuine.
+        limited = self.work / "limited-gh-bin"
+        limited.mkdir()
+        for name in ("dirname", "realpath", "python3"):
+            (limited / name).symlink_to(shutil.which(name))
+        environment = {**os.environ, "PATH": str(limited)}
+        result = subprocess.run(
+            [shutil.which("bash"), self.tools / "verify-portable-core", archive, EXPECTED],
+            cwd=self.work, env=environment, capture_output=True, text=True, timeout=10)
         self.assert_environment_error(
-            self.run_tool("verify-portable-core", archive),
-            "GitHub CLI (gh) is required to verify build attestations")
+            result, "GitHub CLI (gh) is required to verify build attestations")
 
     def test_missing_provenance_bundle_is_an_environment_error(self):
         archive = self.work / "portable.tar.gz"

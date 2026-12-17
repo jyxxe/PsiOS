@@ -213,6 +213,20 @@ def requirements():
     return rows
 
 
+def requirement_location_errors(expected,actual):
+    positions={item['id']:(item.get('document'),item.get('line')) for item in actual}
+    errors=[]
+    for entry in expected:
+        current=positions.get(entry['id'])
+        if current is None:continue
+        registered=(entry.get('document'),entry.get('line'))
+        if current!=registered:
+            errors.append((entry['id'],
+                f"{entry['id']}: registry location {registered[0]}:{registered[1]} "
+                f"differs from definition at {current[0]}:{current[1]}"))
+    return errors
+
+
 class ReaderInspector(HTMLParser):
     def __init__(self):
         super().__init__();self.ids=[];self.anchors=[];self.remote_resources=[];self.sections=0
@@ -320,6 +334,8 @@ def main():
         expected=strict_load(ROOT/'registries/requirements.json')
         actual_ids={x['id'] for x in expected['requirements']}
         if reqset!=actual_ids:fail('requirements','Generated registry and docs differ')
+        for q,message in requirement_location_errors(expected['requirements'],reqs):
+            fail(q,message)
         for p in ROOT.rglob('*.md'):
             relative=p.relative_to(ROOT)
             if 'archive' in relative.parts:continue

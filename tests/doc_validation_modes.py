@@ -1,4 +1,5 @@
 """Exercise the v1 validation CLI with the documentation dependencies installed."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 
 VALIDATOR = Path(__file__).resolve().parents[1] / "docs/v1/tools/validate_package.py"
@@ -57,6 +59,110 @@ class DocumentationValidationModes(unittest.TestCase):
             summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
             self.assertEqual([failure["scope"] for failure in summary["failures"]],
                              ["digest-vector:" + first["contract"]])
+
+
+class RequirementLocations(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("validate_package_locations", VALIDATOR)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cls.location_errors = staticmethod(module.requirement_location_errors)
+
+    def test_matching_document_and_line_pass(self):
+        entry = {"id": "V1-X-001", "document": "docs/a.md", "line": 11}
+        self.assertEqual(self.location_errors([entry], [dict(entry)]), [])
+
+    def test_stale_line_and_document_name_both_positions(self):
+        expected = [
+            {"id": "V1-X-001", "document": "docs/a.md", "line": 11},
+            {"id": "V1-X-002", "document": "docs/b.md", "line": 5},
+        ]
+        actual = [
+            {"id": "V1-X-001", "document": "docs/a.md", "line": 13},
+            {"id": "V1-X-002", "document": "docs/a.md", "line": 5},
+        ]
+        errors = self.location_errors(expected, actual)
+        self.assertEqual([requirement for requirement, _ in errors],
+                         ["V1-X-001", "V1-X-002"])
+        self.assertEqual(
+            errors[0][1],
+            "V1-X-001: registry location docs/a.md:11 differs from definition at docs/a.md:13")
+        self.assertEqual(
+            errors[1][1],
+            "V1-X-002: registry location docs/b.md:5 differs from definition at docs/a.md:5")
+
+
+class RequirementLocationValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        restored = VALIDATOR.parents[1] / "registries/legacy-requirements.json"
+        if not restored.is_file():
+            raise unittest.SkipTest("restore the fixed v1 delivery files with restore_v1.py first")
+
+    def copy_package(self, directory):
+        root = Path(directory)
+        package = root / "docs/v1"
+        shutil.copytree(VALIDATOR.parents[1], package)
+        shutil.copytree(VALIDATOR.parents[2] / "releases", root / "docs/releases")
+        return package
+
+    def stale_registry(self, package):
+        path = package / "registries/requirements.json"
+        registry = json.loads(path.read_text(encoding="utf-8"))
+        entry = registry["requirements"][0]
+        original_line = entry["line"]
+        entry["line"] = original_line + 2
+        path.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+        return entry, original_line
+
+    def run_tool(self, tool, *arguments, timeout=120):
+        return subprocess.run([sys.executable, "-B", str(tool), *arguments],
+                              capture_output=True, text=True, timeout=timeout)
+
+    def test_stale_registry_line_blocks_zip_after_reseal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.copy_package(directory)
+            entry, original_line = self.stale_registry(package)
+            builder = package / "tools/build_package.py"
+            self.assertEqual(self.run_tool(builder, "--seal").returncode, 0)
+            output = Path(directory) / "delivery.zip"
+            result = self.run_tool(builder, "--zip", str(output))
+            self.assertNotEqual(result.returncode, 0)
+            combined = result.stdout + result.stderr
+            self.assertIn(entry["id"], combined)
+            self.assertIn(f"registry location {entry['document']}:{original_line + 2}", combined)
+            self.assertIn(f"definition at {entry['document']}:{original_line}", combined)
+            self.assertFalse(output.exists())
+
+    def test_regenerated_index_restores_validation_and_zip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.copy_package(directory)
+            entry, original_line = self.stale_registry(package)
+            tools = package / "tools"
+            regenerate = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "import build_package; build_package.regenerate_indexes()"
+            )
+            rebuilt = subprocess.run(
+                [sys.executable, "-B", "-c", regenerate, str(tools)],
+                cwd=package, capture_output=True, text=True, timeout=120)
+            self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr)
+            builder = tools / "build_package.py"
+            self.assertEqual(self.run_tool(builder, "--seal").returncode, 0)
+            validation = self.run_tool(tools / "validate_package.py")
+            self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+            output = Path(directory) / "delivery.zip"
+            zipped = self.run_tool(builder, "--zip", str(output))
+            self.assertEqual(zipped.returncode, 0, zipped.stderr)
+            with zipfile.ZipFile(output) as archive:
+                registry = json.loads(
+                    archive.read("PsiOS-v1/registries/requirements.json"))
+            restored = next(item for item in registry["requirements"]
+                            if item["id"] == entry["id"])
+            self.assertEqual(restored["document"], entry["document"])
+            self.assertEqual(restored["line"], original_line)
 
 
 class StdoutFailureAssertions(unittest.TestCase):

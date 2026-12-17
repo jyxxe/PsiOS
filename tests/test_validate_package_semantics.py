@@ -36,24 +36,18 @@ class SemanticErrorGuards(unittest.TestCase):
         self.assertEqual(self.errors(contract, value), expected)
 
     def test_public_positive_fixtures_have_no_semantic_errors(self):
-        cases = [
-            ("operation", "operation"),
-            ("task", "task"),
-            ("run", "run"),
-            ("workflow-run", "workflow-run"),
-            ("resource-envelope", "resource-envelope"),
-            ("dataset-record", "dataset-record"),
-            ("dataset-scored-vector", "dataset-record"),
-            ("revocation-result", "revocation-result"),
-            ("task-lookup", "task-lookup"),
-            ("dispatch-intent", "dispatch-intent"),
-            ("execution-permit", "execution-permit"),
-            ("application-manifest", "application-manifest"),
-            ("workflow-definition", "workflow-definition"),
-        ]
-        for name, contract in cases:
-            with self.subTest(name=name):
+        manifest = json.loads(
+            (REPO / "docs/v1/examples/manifest.json").read_text(encoding="utf-8"))
+        checked = 0
+        for example in manifest["examples"]:
+            if example.get("expected") != "Valid" or not example["path"].startswith("positive/"):
+                continue
+            contract = example["schema"].removesuffix(".schema.json")
+            name = pathlib.Path(example["path"]).stem
+            checked += 1
+            with self.subTest(path=example["path"]):
                 self.assertEqual(self.errors(contract, fixture(name)), [])
+        self.assertGreater(checked, 0)
 
     def test_counter_overflow_names_the_json_pointer(self):
         overflow = str(2**64)
@@ -127,6 +121,12 @@ class SemanticErrorGuards(unittest.TestCase):
             "revocation-result", "revocation-result", incomplete_target,
             ["Complete includes a required target not Enforced"])
 
+    def test_complete_revocation_ignores_optional_targets(self):
+        value = fixture("revocation-result")
+        value["status"] = "Complete"
+        value["targets"][1]["required"] = False
+        self.assertEqual(self.errors("revocation-result", value), [])
+
     def test_task_lookup_found_receipt_fields(self):
         for field in ("origin_ref", "idempotency_key", "request_digest"):
             with self.subTest(field=field):
@@ -175,6 +175,11 @@ class SemanticErrorGuards(unittest.TestCase):
         self.assert_errors(
             "dispatch-intent", "dispatch-intent", bad_digest,
             ["nested submit: request_digest does not match the complete business payload"])
+
+    def test_dispatch_without_accepted_skips_acceptance_checks(self):
+        value = fixture("dispatch-intent")
+        del value["accepted"]
+        self.assertEqual(self.errors("dispatch-intent", value), [])
 
     def test_execution_permit_interval(self):
         def empty_interval(value):
@@ -226,6 +231,25 @@ class SemanticErrorGuards(unittest.TestCase):
         self.assert_errors(
             "workflow-definition", "workflow-definition", cycle,
             ["cyclic base dependency graph"])
+
+    def test_workflow_definition_reference_sources_name_missing_steps(self):
+        value = fixture("workflow-definition")
+        value["nodes"].extend([
+            {"step_id": "parallel", "kind": "Parallel", "depends_on": [],
+             "children": ["missing-child"]},
+            {"step_id": "join", "kind": "Join", "depends_on": [],
+             "predecessors": ["missing-predecessor"], "strategy": "AllSuccess",
+             "loser_policy": "ReconcileBeforeRelease"},
+            {"step_id": "condition", "kind": "Condition", "depends_on": [],
+             "default_activate": ["missing-default"],
+             "branches": [{"activate": ["missing-branch"]}]},
+        ])
+        self.assertEqual(self.errors("workflow-definition", value), [
+            "dangling step reference missing-child",
+            "dangling step reference missing-predecessor",
+            "dangling step reference missing-default",
+            "dangling step reference missing-branch",
+        ])
 
 
 if __name__ == "__main__":

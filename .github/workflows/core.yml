@@ -46,6 +46,8 @@ jobs:
           python3 docs/releases/restore_v1.py --verify-current
           "$RUNNER_TEMP/psios-docs/bin/python" docs/v1/tools/validate_package.py
           "$RUNNER_TEMP/psios-docs/bin/python" tests/doc_validation_modes.py
+          "$RUNNER_TEMP/psios-docs/bin/python" -B -m unittest discover -s tests \
+            -p 'test_validate_package_semantics.py' -v
       - name: Test local system API and process recovery
         run: |
           python3 tests/system.py

@@ -651,8 +651,8 @@ enum Cmd {
     },
     /// Export a verified backup to a new directory under a private parent.
     BackupExport {
-        /// Path of the new private backup file.
-        #[arg(long)]
+        /// Directory in a private parent for the new backup export.
+        #[arg(long, value_name = "DIRECTORY")]
         output: PathBuf,
         /// JSON Backup ResourceRef from a file or stdin.
         #[arg(default_value = "-")]

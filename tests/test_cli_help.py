@@ -75,6 +75,9 @@ class HelpOutput(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         help_text = " ".join(result.stdout.split())
         self.assertIn(
+            "Usage: psiosctl backup-export [OPTIONS] --output <DIRECTORY> [FILE]",
+            help_text)
+        self.assertIn(
             "--output <DIRECTORY> Directory in a private parent for the new backup export",
             help_text)
 

@@ -68,6 +68,16 @@ class HelpOutput(unittest.TestCase):
                     "--local-model <CONFIG_FILE> Read the local inference JSON configuration file",
                     " ".join(result.stdout.split()))
 
+    def test_backup_export_output_help_names_a_directory(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        result = subprocess.run([binaries / "psiosctl", "backup-export", "--help"],
+                                capture_output=True, text=True, timeout=2)
+        self.assertEqual(result.returncode, 0, result)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn(
+            "--output <DIRECTORY> Directory in a private parent for the new backup export",
+            help_text)
+
     def test_every_cli_option_advertises_a_description(self):
         binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
         for binary, minimum in (("psiosctl", 500), ("psiosd", 40), ("psios-mcp", 10)):

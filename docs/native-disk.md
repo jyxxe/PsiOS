@@ -247,6 +247,15 @@ sudo python3 native/install.py reconcile-after-reboot --plan-digest "$APPROVED_P
 
 在另一台 Linux 主机上，可用归档内的 `python3 native/inspect_gpt.py node.raw --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"` 对停机 raw 镜像或冷备份作只读诊断。它分别报告主 GPT、备份 GPT 和保护 MBR，可区分 GPT 校验和损坏与有效 GPT 的身份不符。两份 GPT 均须与可信回执相符，且首个可用扇区一致，诊断才会返回 0。报告 `RecoveryRequired` 时返回 1，镜像保持原样。诊断需使用包含 `boot_gpt` 的可信回执。
 
+要在救援 Linux 中检查已停用且未挂载的受支持整盘，把 `/dev/DISK` 换成整盘的规范路径并加入 `--block-device`：
+
+```sh
+python3 native/inspect_gpt.py /dev/DISK --block-device \
+  --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"
+```
+
+工具以只读排他方式打开支持的 Virtio、PCIe NVMe 或 SATA AHCI 整盘，并在读取前后复核设备、代次与 GPT 字节。报告增加 `target` 字段。设备已有分区挂载时，获取排他访问失败。Linux 标记为只读的源盘也可读取。诊断同样需要包含 `boot_gpt` 的可信回执及独立保存的回执摘要。[安装盘只读诊断验收](../tests/native_install_virtio.py)
+
 当保护 MBR 有效且仅一份 GPT 与可信回执相符时，可以在停机盘的副本中重建另一份表。
 
 ```sh
@@ -270,8 +279,6 @@ python3 native/backup.py restore-copy backup-01 restored.raw --backup-sha256 "$V
 `restore-copy` 创建经完整校验的新 raw 文件，保留原节点、凭据、状态和主目录。备份目录和原盘保持原样。备份包含原盘的私有数据，目录权限为 `0700`，文件权限为 `0600`。使用受保护的存储保管备份。恢复副本上线前应已停用原实例。物理目标盘写入继续使用独立安装流程。[停机备份与恢复验收](../tests/native_backup.py)
 
 非正常关机后，可在确认磁盘已停止使用的情况下为 `capture` 加入 `--replay-journals`。工具只在私有副本回放 ext4 内部日志并执行只读检查。确有回放时，格式 2 的备份清单记录原盘和恢复副本的摘要、回放过的分区编号，以及实际使用的 `e2fsck` 摘要。原盘保持原样。若卷需要进一步修复，工具会停止发布。标准 `verify` 和 `restore-copy` 均可读取格式 1 和格式 2 的备份。
-
-要在救援 Linux 中检查已停用的整盘，将镜像路径换成其规范 `/dev` 路径并加入 `--block-device`。工具以只读排他方式打开支持的 Virtio、PCIe NVMe 或 SATA AHCI 整盘，并在读取前后复核设备、代次与 GPT 字节。报告增加 `target` 字段。设备已有分区挂载时，获取排他访问失败。Linux 标记为只读的源盘也可读取。[安装盘只读诊断验收](../tests/native_install_virtio.py)
 
 首次启动核对部署记录，在私有暂存目录创建并核验 Core 状态与见证，再逐个发布两个目录。在准备期间断电，可重新准备未发布的权威。发布开始后断电，启动会核验并继续安装原节点的状态与见证。初始化完成标记持久落盘后才开启本机管理。已有节点丢失状态时，启动检查会报错并保留原见证供救援。启动检查失败时，串口会指明失败阶段，系统关闭已经挂载的持久分区后停机。保留原盘，使用同版本救援归档检查 `--partition 2 --state /psios --uid 1000`。强制断电产生的待重放日志可用有容量限制的临时覆盖层检查。[首次启动断电验收](../tests/native_enrollment.py) · [离线救援](offline-rescue.md)
 

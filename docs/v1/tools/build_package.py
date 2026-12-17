@@ -376,8 +376,36 @@ def seal():
     print(json.dumps({'sealed_files':len(rows),'manifest_excludes_itself':True}))
 
 
+FULL_REPORT_SCOPE='DocumentationPackageStaticValidationOnly'
+
+
+def require_delivery_report():
+    report_path=ROOT/'validation-report.json'
+    name=report_path.relative_to(ROOT).as_posix()
+    def fail(reason):
+        raise SystemExit(
+            f'{name} {reason}. Generate a full report with '
+            '`python3 tools/validate_package.py --report validation-report.json`, '
+            'then run `python3 tools/build_package.py --seal` before creating the ZIP.')
+    if not report_path.is_file():
+        fail('is missing')
+    try:
+        report=json.loads(report_path.read_text(encoding='utf-8'))
+    except (OSError,ValueError) as error:
+        fail(f'cannot be read as JSON ({error})')
+    if not isinstance(report,dict):
+        fail('is not a JSON object')
+    scope=report.get('scope')
+    if scope!=FULL_REPORT_SCOPE:
+        fail(f'has scope {scope!r}, not a full package report')
+    result=report.get('result')
+    if result!='Passed':
+        fail(f'has result {result!r}, not Passed')
+
+
 def make_zip(target):
     subprocess.run([sys.executable,str(ROOT/'tools/validate_package.py')],check=True)
+    require_delivery_report()
     target=target.resolve()
     if target.is_relative_to(ROOT):raise SystemExit('ZIP output must be outside the package directory.')
     files = file_list()

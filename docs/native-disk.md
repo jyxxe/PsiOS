@@ -247,14 +247,14 @@ sudo python3 native/install.py reconcile-after-reboot --plan-digest "$APPROVED_P
 
 在另一台 Linux 主机上，可用归档内的 `python3 native/inspect_gpt.py node.raw --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"` 对停机 raw 镜像或冷备份作只读诊断。它分别报告主 GPT、备份 GPT 和保护 MBR，可区分 GPT 校验和损坏与有效 GPT 的身份不符。两份 GPT 均须与可信回执相符，且首个可用扇区一致，诊断才会返回 0。报告 `RecoveryRequired` 时返回 1，镜像保持原样。诊断需使用包含 `boot_gpt` 的可信回执。
 
-要在救援 Linux 中检查已停用且未挂载的受支持整盘，把 `/dev/DISK` 换成整盘的规范路径并加入 `--block-device`：
+要在救援 Linux 中检查已停用且未挂载的受支持整盘，解包归档后把 `/dev/DISK` 换成整盘的规范路径并加入 `--block-device`：
 
 ```sh
 python3 native/inspect_gpt.py /dev/DISK --block-device \
   --receipt node-build.json --receipt-sha256 "$VERIFIED_RECEIPT_SHA256"
 ```
 
-工具以只读排他方式打开支持的 Virtio、PCIe NVMe 或 SATA AHCI 整盘，并在读取前后复核设备、代次与 GPT 字节。报告增加 `target` 字段。设备已有分区挂载时，获取排他访问失败。Linux 标记为只读的源盘也可读取。诊断同样需要包含 `boot_gpt` 的可信回执及独立保存的回执摘要。[安装盘只读诊断验收](../tests/native_install_virtio.py)
+工具以只读排他方式打开支持的 Virtio、PCIe NVMe 或 SATA AHCI 整盘，并在读取前后复核设备、代次与 GPT 字节。报告增加 `target` 字段。设备已有分区挂载时，获取排他访问失败。Linux 标记为只读的源盘也可读取。原盘保持原样。诊断同样需要包含 `boot_gpt` 的可信回执及独立保存的回执摘要。[安装盘只读诊断验收](../tests/native_install_virtio.py)
 
 当保护 MBR 有效且仅一份 GPT 与可信回执相符时，可以在停机盘的副本中重建另一份表。
 

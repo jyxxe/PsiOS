@@ -1,5 +1,6 @@
 """Exercise the seal and ZIP commands independently of the document content checks."""
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,8 @@ import zipfile
 
 
 BUILDER = Path(__file__).resolve().parents[1] / "docs/v1/tools/build_package.py"
+FULL_REPORT_SCOPE = "DocumentationPackageStaticValidationOnly"
+CONTRACT_REPORT_SCOPE = "DocumentationContractsStaticValidationOnly"
 
 
 class DocumentArchiveMembers(unittest.TestCase):
@@ -25,6 +28,12 @@ class DocumentArchiveMembers(unittest.TestCase):
         (tools / "validate_package.py").write_text("requirements = strict_load = None\n")
         self.manifest = self.package / "MANIFEST.sha256"
         self.archive = Path(temp.name) / "delivery.zip"
+        self.report = self.package / "validation-report.json"
+        self.write_report()
+
+    def write_report(self, scope=FULL_REPORT_SCOPE, result="Passed"):
+        self.report.write_text(
+            json.dumps({"scope": scope, "result": result}) + "\n", encoding="utf-8")
 
     def run_tool(self, *arguments):
         return subprocess.run([sys.executable, "-B", self.builder, *arguments],
@@ -85,3 +94,41 @@ class DocumentArchiveMembers(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(rows[0].split("  ", 1)[1], result.stderr)
         self.assertFalse(self.archive.exists())
+
+    def test_zip_requires_a_full_passed_delivery_report(self):
+        self.archive.write_bytes(b"previous delivery")
+        cases = [
+            ("missing", None, "validation-report.json is missing"),
+            ("failed", (FULL_REPORT_SCOPE, "Failed"), "has result 'Failed'"),
+            ("contracts-only", (CONTRACT_REPORT_SCOPE, "Passed"),
+             f"has scope '{CONTRACT_REPORT_SCOPE}'"),
+        ]
+        for label, report, expected in cases:
+            with self.subTest(case=label):
+                if report is None:
+                    self.report.unlink(missing_ok=True)
+                else:
+                    self.write_report(*report)
+                self.run_tool("--seal").check_returncode()
+                self.archive.write_bytes(b"previous delivery")
+                result = self.run_tool("--zip", self.archive)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertIn("validate_package.py --report validation-report.json", result.stderr)
+                self.assertIn("build_package.py --seal", result.stderr)
+                self.assertEqual(self.archive.read_bytes(), b"previous delivery")
+
+        self.report.write_text("{broken", encoding="utf-8")
+        self.run_tool("--seal").check_returncode()
+        self.archive.write_bytes(b"previous delivery")
+        result = self.run_tool("--zip", self.archive)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot be read as JSON", result.stderr)
+        self.assertEqual(self.archive.read_bytes(), b"previous delivery")
+
+    def test_zip_delivers_the_sealed_full_report(self):
+        self.run_tool("--seal").check_returncode()
+        self.run_tool("--zip", self.archive).check_returncode()
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertEqual(
+                archive.read("PsiOS-v1/validation-report.json"), self.report.read_bytes())

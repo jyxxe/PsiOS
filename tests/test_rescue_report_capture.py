@@ -40,7 +40,8 @@ class RescueReportCaptureTests(unittest.TestCase):
             "required for nvme and ahci", help_text)
         self.assertIn(
             "--disk-transport {virtio,nvme,ahci} QEMU attachment for the image (default virtio); "
-            "nvme/ahci require direct boot and --filesystem-uuid, and ahci requires qemu-img", help_text)
+            "nvme/ahci require direct boot and --filesystem-uuid; ahci requires qemu-img, "
+            "while clean virtio/nvme do not", help_text)
         self.assertIn(
             "--journal-overlay-mib MIB allow ext4 journal replay on a disposable bounded overlay "
             "(16–512 MiB); requires qemu-img", help_text)

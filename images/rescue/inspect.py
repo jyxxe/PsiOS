@@ -346,7 +346,7 @@ def main():
                         help="require a unique ext4 UUID at the given partition number; required for nvme and ahci")
     parser.add_argument("--disk-transport", choices=("virtio", "nvme", "ahci"), default="virtio",
                         help="QEMU attachment for the image (default virtio); nvme/ahci require direct boot "
-                             "and --filesystem-uuid, and ahci requires qemu-img")
+                             "and --filesystem-uuid; ahci requires qemu-img, while clean virtio/nvme do not")
     parser.add_argument("--state", type=guest_path, default="/var/lib/psios")
     parser.add_argument("--witness", type=guest_path, help="defaults to STATE.witness")
     diagnostics = parser.add_mutually_exclusive_group()
@@ -397,9 +397,6 @@ def main():
     if args.disk_transport != "virtio" and (args.firmware != "direct" or args.journal_overlay_mib is not None
                                            or args.filesystem_uuid is None):
         parser.error("NVMe and AHCI require direct read-only inspection and --filesystem-uuid")
-    qemu_mode = qemu_img_requirement(args)
-    if qemu_mode is not None and shutil.which("qemu-img") is None:
-        parser.error(f"{qemu_mode} requires qemu-img on the host PATH")
     if args.migration_config is not None and (args.firmware != "direct" or args.journal_overlay_mib is not None):
         parser.error("migration rehearsal requires direct boot and a clean read-only disk")
     if args.save_rescue_iso is not None:
@@ -407,6 +404,9 @@ def main():
             parser.error("saving an ISO requires bios or uefi firmware inspection")
         if os.path.lexists(args.save_rescue_iso):
             parser.error("output already exists")
+    qemu_mode = qemu_img_requirement(args)
+    if qemu_mode is not None and shutil.which("qemu-img") is None:
+        parser.error(f"{qemu_mode} requires qemu-img on the host PATH")
     write_result(json.dumps(inspect(args), ensure_ascii=True) + "\n")
 
 

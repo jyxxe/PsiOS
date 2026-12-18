@@ -160,10 +160,10 @@ python3 rescue-core/rescue/inspect.py node.raw --partition 1 --uid "$SERVICE_UID
 
 受管 QEMU 直接检查已清洁的文件系统时，可加 `--disk-transport nvme` 或 `--disk-transport ahci`。两者都要求直接启动（默认）并显式提供 `--filesystem-uuid`；缺少任一项会在打开磁盘前退出。启动器以只读方式打开原始镜像，来宾在探测 UUID 前先将指定整盘设为只读。NVMe 使用只读块设备；AHCI 控制器需要可写的顶层视图，启动器为它提供至多 16 MiB 的临时 QCOW2，原始镜像作为只读后备。检查结束后丢弃临时视图。AHCI 检查以及默认 Virtio 的显式 ext4 日志重放都需要宿主安装 `qemu-img`；干净的 Virtio 与 NVMe 检查不需要它。缺少 `qemu-img` 时会点名所需模式，并在准备 ISO 或启动 QEMU 前退出。需要 ext4 日志重放时沿用默认 Virtio 和显式重放选项。物理设备仍需单独验收。
 
-在已解包的救援目录中，干净的 NVMe 或 AHCI 镜像可按下列方式只读检查；`$NATIVE_STATE_UUID` 来自可信构建回执中第 2 分区的 `state_uuid`：
+解包到 `rescue-core` 后，在包含该目录的工作目录中，对 native 开发盘的状态分区可用下列方式只读检查 NVMe 或 AHCI 镜像；`$NATIVE_STATE_UUID` 来自可信构建回执中第 2 分区的 `state_uuid`：
 
 ```bash
-python3 rescue-core/rescue/inspect.py node.raw --partition 1 --uid "$SERVICE_UID" \
+python3 rescue-core/rescue/inspect.py node.raw --partition 2 --state /psios --uid "$SERVICE_UID" \
   --iso "$RESCUE_ISO" --core rescue-core/psiosd --core-sha256 "$core_sha" \
   --firmware direct --filesystem-uuid "$NATIVE_STATE_UUID" --disk-transport nvme
 ```

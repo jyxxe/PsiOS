@@ -22,13 +22,14 @@ SERVICE_UID 为原服务账户的数字 UID。独立 GID 可用 --gid 指定。�
 --journal-overlay-mib 128。恢复写入仅进入一次性的限额副本。退出码为
 零时，标准输出是 Core 的核验结果。核验不会修复原盘或启动受检系统。
 
-要直接检查干净的 NVMe 或 AHCI 镜像，需显式提供可信的目标 ext4 UUID，
-并保持默认直连启动：
+要直接检查 native 开发盘的状态分区（NVMe 或 AHCI 镜像），需显式提供
+可信的目标 ext4 UUID，并保持默认直连启动；NATIVE_STATE_UUID 取自可信
+构建回执中第 2 分区的 state_uuid：
 
-    python3 rescue/inspect.py node.raw --partition 1 --uid "$SERVICE_UID" \
-      --iso "$RESCUE_ISO" --core ./psiosd --core-sha256 "$core_sha" \
-      --firmware direct --filesystem-uuid "$NATIVE_STATE_UUID" \
-      --disk-transport nvme
+    python3 rescue/inspect.py node.raw --partition 2 --state /psios \
+      --uid "$SERVICE_UID" --iso "$RESCUE_ISO" --core ./psiosd \
+      --core-sha256 "$core_sha" --firmware direct \
+      --filesystem-uuid "$NATIVE_STATE_UUID" --disk-transport nvme
 
 把 nvme 换成 ahci 时还需在宿主安装 qemu-img；干净的 Virtio 与 NVMe
 检查不需要它。缺少 qemu-img 时检查器会在准备 ISO 或启动 QEMU 前退出

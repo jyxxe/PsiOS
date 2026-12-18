@@ -4,7 +4,7 @@
 
 ## 准备可信的工具
 
-Linux 宿主需要 Python 3.11+、GNU cpio、`isoinfo` 和 `qemu-system-x86_64`。临时日志重放还需要 `qemu-img`。新版独立 Core 归档包含救援启动器、初始化程序、介质清单及离线用法。救援内核与初始内存文件系统来自固定的 Alpine virt 3.23.8 测试介质，读取前先核验整个 ISO，提取后再校验这两个文件。介质摘要及上游发布签名者指纹记在仓库中。[固定输入](../images/rescue/base.json) · [上游发布目录](https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/)
+Linux 宿主需要 Python 3.11+、GNU cpio、`isoinfo` 和 `qemu-system-x86_64`。AHCI 直接检查或显式 ext4 日志重放还需要 `qemu-img`；干净的 Virtio 与 NVMe 检查不需要它。新版独立 Core 归档包含救援启动器、初始化程序、介质清单及离线用法。救援内核与初始内存文件系统来自固定的 Alpine virt 3.23.8 测试介质，读取前先核验整个 ISO，提取后再校验这两个文件。介质摘要及上游发布签名者指纹记在仓库中。[固定输入](../images/rescue/base.json) · [上游发布目录](https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/)
 
 先取得所选主线提交的独立 Core 归档和构建证明。下面的 `EXPECTED_MAIN_SHA` 取自可信主线记录。`trusted_root.jsonl` 是事先通过可信连接取得的信任根。核验后的归档提供救援程序及其预期摘要。[取得和核验独立 Core](core-local.md#portable-amd64-core)
 
@@ -156,9 +156,19 @@ python3 rescue-core/rescue/inspect.py node.raw --partition 1 --uid "$SERVICE_UID
 
 返回码为零时，标准输出包含节点 ID、磁盘格式、迁移需求、SQLite 与外键检查、见证状态和所有者凭据轮换状态。数据库与 SQLite 日志在客户机的临时内存盘上核验。默认复制上限为 64 MiB，可用 `--max-copy-mib` 指定 1 至 256 MiB。核验失败时标准错误给出失败阶段；例如 `filesystem-recovery-required` 表示应先对独立副本处理文件系统恢复，`authority-PermissionDenied` 可用于排查 UID、目录权限或路径。标准输出不可写时（例如重定向到已满设备或读端已关闭的管道），标准错误给出单行 `cannot write result to stdout: 原因 (os error N)`，退出码为 1。
 
-有可信记录的 ext4 UUID 时，可使用 `--filesystem-uuid UUID` 固定目标。救援内核在 Virtio、NVMe 与 SATA 设备上检查指定分区号的 ext4 UUID。找不到目标或发现多个匹配时，在挂载前退出。原生开发盘的构建回执记录了第 2 分区的 `state_uuid`。[设备选择验收](../tests/rescue_storage.py)
+有可信记录的 ext4 UUID 时，可使用 `--filesystem-uuid UUID` 固定目标；NVMe 与 AHCI 必须显式提供它。救援内核在 Virtio、NVMe 与 SATA 设备上检查指定分区号的 ext4 UUID。找不到目标或发现多个匹配时，在挂载前退出。原生开发盘的构建回执记录了第 2 分区的 `state_uuid`。[设备选择验收](../tests/rescue_storage.py)
 
-受管 QEMU 直接检查已清洁的文件系统时，可加 `--disk-transport nvme` 或 `--disk-transport ahci`。启动器以只读方式打开原始镜像，来宾在探测 UUID 前先将指定整盘设为只读。AHCI 控制器需要可写的顶层视图。启动器为它提供至多 16 MiB 的临时 QCOW2，原始镜像作为只读后备。检查结束后丢弃临时视图。需要 ext4 日志重放时沿用默认 Virtio 和显式重放选项。物理设备仍需单独验收。
+受管 QEMU 直接检查已清洁的文件系统时，可加 `--disk-transport nvme` 或 `--disk-transport ahci`。两者都要求直接启动（默认）并显式提供 `--filesystem-uuid`；缺少任一项会在打开磁盘前退出。启动器以只读方式打开原始镜像，来宾在探测 UUID 前先将指定整盘设为只读。NVMe 使用只读块设备；AHCI 控制器需要可写的顶层视图，启动器为它提供至多 16 MiB 的临时 QCOW2，原始镜像作为只读后备。检查结束后丢弃临时视图。AHCI 检查以及默认 Virtio 的显式 ext4 日志重放都需要宿主安装 `qemu-img`；干净的 Virtio 与 NVMe 检查不需要它。缺少 `qemu-img` 时会点名所需模式，并在准备 ISO 或启动 QEMU 前退出。需要 ext4 日志重放时沿用默认 Virtio 和显式重放选项。物理设备仍需单独验收。
+
+解包到 `rescue-core` 后，在包含该目录的工作目录中，对 native 开发盘的状态分区可用下列方式只读检查 NVMe 或 AHCI 镜像；`$NATIVE_STATE_UUID` 来自可信构建回执中第 2 分区的 `state_uuid`：
+
+```bash
+python3 rescue-core/rescue/inspect.py node.raw --partition 2 --state /psios --uid "$SERVICE_UID" \
+  --iso "$RESCUE_ISO" --core rescue-core/psiosd --core-sha256 "$core_sha" \
+  --firmware direct --filesystem-uuid "$NATIVE_STATE_UUID" --disk-transport nvme
+```
+
+把 `nvme` 换成 `ahci` 时还需在宿主安装 `qemu-img`。
 
 对于本仓库创建的 QEMU 开发实例，可在关机后将可信的系统盘导出到新目录，再按分区检查。
 

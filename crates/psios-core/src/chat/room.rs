@@ -457,6 +457,11 @@ pub fn remove(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
         "PreconditionFailed",
         "membership already ended",
     )?;
+    require(
+        room.active(Utc::now().timestamp()),
+        "PreconditionFailed",
+        "room archived or expired",
+    )?;
     db.c.execute(
         "UPDATE room_memberships SET phase='Removed',reason='RemovedByOwner' WHERE id=?1",
         [&member.id],
@@ -507,6 +512,11 @@ pub fn leave(db: &Db<'_>, actor: &str, value: &Value) -> Result<Value> {
         member.phase == "Active",
         "PreconditionFailed",
         "only active members can leave",
+    )?;
+    require(
+        room.active(Utc::now().timestamp()),
+        "PreconditionFailed",
+        "room archived or expired",
     )?;
     db.c.execute(
         "UPDATE room_memberships SET phase='Left',reason='LeftByMember' WHERE id=?1",
@@ -668,6 +678,164 @@ mod tests {
                     archived,
                     ("Expired".into(), Some("InvitationExpired".into()))
                 );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn archived_and_expired_rooms_reject_remove_and_leave() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config::local(&directory.path().join("authority"));
+        Store::init(&config).unwrap();
+        let mut store = Store::open(config).unwrap();
+        store
+            .transaction("room-activity-fences-membership-changes", |db| {
+                policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": policy::OWNER,
+                        "actions": [INVITE, READ],
+                        "units": 1,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+                let bob = policy::register(db, policy::OWNER, &json!({"name": "bob"}))?;
+                let bob_id = bob["principal_id"].as_str().unwrap();
+                policy::grant(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "principal_id": bob_id,
+                        "actions": [READ],
+                        "units": 1,
+                        "ttl_seconds": 120
+                    }),
+                )?;
+
+                let room = open(
+                    db,
+                    policy::OWNER,
+                    &json!({"key": "room-activity", "name": "activity", "ttl_seconds": 120, "capacity": 3}),
+                )?;
+                let room_id = room["id"].as_str().unwrap();
+                let invited = invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": room_id,
+                        "expected_resource_version": room["resource_version"],
+                        "principal_id": bob_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+                let membership_id = invited["membership_id"].as_str().unwrap().to_string();
+                let joined = crate::chat::respond(
+                    db,
+                    bob_id,
+                    &json!({
+                        "id": room_id,
+                        "expected_resource_version": invited["conversation"]["resource_version"],
+                        "membership_id": membership_id.as_str(),
+                        "accept": true
+                    }),
+                )?;
+                let archived = archive(
+                    db,
+                    policy::OWNER,
+                    Conditional {
+                        id: room_id.into(),
+                        expected_resource_version: joined["resource_version"].as_str().unwrap().into(),
+                    },
+                )?;
+                let before = get(db, policy::OWNER, room_id)?;
+                let error = remove(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": room_id,
+                        "expected_resource_version": archived["resource_version"],
+                        "membership_id": membership_id.as_str()
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(error.0.code, "PreconditionFailed");
+                assert_eq!(error.0.message, "room archived or expired");
+                let error = leave(
+                    db,
+                    bob_id,
+                    &json!({"id": room_id, "expected_resource_version": archived["resource_version"]}),
+                )
+                .unwrap_err();
+                assert_eq!(error.0.code, "PreconditionFailed");
+                assert_eq!(error.0.message, "room archived or expired");
+                let after = get(db, policy::OWNER, room_id)?;
+                assert_eq!(after["resource_version"], before["resource_version"]);
+                assert_eq!(after["membership_revision"], before["membership_revision"]);
+                let bob_after = after["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|member| member["membership_id"] == membership_id.as_str())
+                    .unwrap();
+                assert_eq!(bob_after["lifecycle"], "Active");
+
+                let short = open(
+                    db,
+                    policy::OWNER,
+                    &json!({"key": "room-expiry", "name": "expiry", "ttl_seconds": 2, "capacity": 3}),
+                )?;
+                let short_id = short["id"].as_str().unwrap();
+                let invited = invite(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": short_id,
+                        "expected_resource_version": short["resource_version"],
+                        "principal_id": bob_id,
+                        "ttl_seconds": 60
+                    }),
+                )?;
+                let membership_id = invited["membership_id"].as_str().unwrap().to_string();
+                crate::chat::respond(
+                    db,
+                    bob_id,
+                    &json!({
+                        "id": short_id,
+                        "expected_resource_version": invited["conversation"]["resource_version"],
+                        "membership_id": membership_id.as_str(),
+                        "accept": true
+                    }),
+                )?;
+                db.c.execute(
+                    "UPDATE chat_rooms SET expires=?2 WHERE id=?1",
+                    params![short_id, Utc::now().timestamp() - 1],
+                )?;
+                let before = get(db, policy::OWNER, short_id)?;
+                let error = remove(
+                    db,
+                    policy::OWNER,
+                    &json!({
+                        "id": short_id,
+                        "expected_resource_version": before["resource_version"],
+                        "membership_id": membership_id.as_str()
+                    }),
+                )
+                .unwrap_err();
+                assert_eq!(error.0.code, "PreconditionFailed");
+                assert_eq!(error.0.message, "room archived or expired");
+                let error = leave(
+                    db,
+                    bob_id,
+                    &json!({"id": short_id, "expected_resource_version": before["resource_version"]}),
+                )
+                .unwrap_err();
+                assert_eq!(error.0.code, "PreconditionFailed");
+                assert_eq!(error.0.message, "room archived or expired");
+                let after = get(db, policy::OWNER, short_id)?;
+                assert_eq!(after["resource_version"], before["resource_version"]);
+                assert_eq!(after["membership_revision"], before["membership_revision"]);
                 Ok(())
             })
             .unwrap();

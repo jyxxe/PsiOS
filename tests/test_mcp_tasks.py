@@ -687,6 +687,35 @@ class McpTaskTests(McpTaskFixture, unittest.TestCase):
         self.assertIn(b"SchemaVersionUnsupported", blocked.stderr)
         self.assertEqual((node.witness / "head").read_bytes(), before)
 
+    def test_failed_task_condition_detail_survives_restart(self):
+        n = self.node
+        tool = "volume.read_chunk"
+        volume = self.create_owned_volume("mcp-failed-read-detail")
+        volume_id = volume["resource_id"]
+        grant = self.grant([volume_id], units=1, tools=[tool])
+        client = self.task_wire(grant, extra=("--volume-read-chunk", volume_id))
+        accepted = self.task_call(
+            client, "tools/call", {"name": tool, "arguments": {"path": "missing.txt"}},
+            invocation=key())["result"]
+        self.assertEqual(accepted["resultType"], "task", accepted)
+        handle = accepted["taskId"]
+        settled = self.wait_status(client, handle)
+        result = settled["result"]
+        self.assertTrue(result["isError"], result)
+        self.assertEqual(set(result["structuredContent"]), {"code", "task_id"})
+        self.assertEqual(result["structuredContent"]["code"], "StorageUnavailable")
+        task_id = result["structuredContent"]["task_id"]
+        self.assertEqual(result["content"][0]["text"],
+                         "PsiOS tool did not complete: StorageUnavailable: local I/O: entity not found")
+        task = n.call("Task.Get", {"id": task_id})
+        self.assertEqual(task["lifecycle"], "Failed", task)
+        self.assertEqual(task["conditions"][0]["message"], "local I/O: entity not found", task)
+        client.close()
+        n.stop(signal.SIGKILL)
+        n.start()
+        resumed = self.task_wire(grant, extra=("--volume-read-chunk", volume_id))
+        self.assertEqual(self.wait_status(resumed, handle), settled)
+
     def test_bound_file_chunk_reuses_the_original_queued_task_after_restart(self):
         n = self.node
         volume = self.create_owned_volume("mcp-file-chunk-recovery")

@@ -1,5 +1,5 @@
 //! MCP 2026-07-28 per-request protocol and bounded STDIO work admission.
-use super::{Adapter, MAX_LINE, Protocol, descriptor, rpc_error, tool_error, tool_result};
+use super::{Adapter, MAX_LINE, Protocol, descriptor, rpc_error, tool_error_detail, tool_result};
 use psios_api::{ApiError, ApiResult, Client, parse, task_wait_ready};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -211,7 +211,13 @@ fn task_request(
             .as_str()
             .ok_or((-32603, "Invalid local MCP task result"))?;
         let mut mapped = if let Some(code) = result["code"].as_str() {
-            tool_error(code, Some(task_id))
+            tool_error_detail(
+                code,
+                Some(task_id),
+                result["detail"]
+                    .as_str()
+                    .filter(|detail| !detail.is_empty()),
+            )
         } else {
             tool_result(task_id, result["result"].clone()).unwrap_or_else(|error| error)
         };

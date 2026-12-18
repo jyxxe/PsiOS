@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+from types import SimpleNamespace
 
 
 RESCUE = Path(__file__).resolve().parents[1] / "images" / "rescue"
@@ -27,6 +29,71 @@ class RescueReportCaptureTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("usage: inspect.py", result.stdout)
+
+    def test_help_names_transport_prerequisites(self):
+        result = subprocess.run([sys.executable, RESCUE / "inspect.py", "--help"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn(
+            "--filesystem-uuid UUID require a unique ext4 UUID at the given partition number; "
+            "required for nvme and ahci", help_text)
+        self.assertIn(
+            "--disk-transport {virtio,nvme,ahci} QEMU attachment for the image (default virtio); "
+            "nvme/ahci require direct boot and --filesystem-uuid, and ahci requires qemu-img", help_text)
+        self.assertIn(
+            "--journal-overlay-mib MIB allow ext4 journal replay on a disposable bounded overlay "
+            "(16–512 MiB); requires qemu-img", help_text)
+
+    def test_qemu_img_requirement_by_mode(self):
+        cases = [
+            ("virtio", None, None),
+            ("nvme", None, None),
+            ("ahci", None, "AHCI inspection"),
+            ("virtio", 128, "explicit ext4 journal replay"),
+            ("ahci", 128, "AHCI inspection"),
+        ]
+        for transport, overlay, expected in cases:
+            with self.subTest(transport=transport, overlay=overlay):
+                args = SimpleNamespace(disk_transport=transport, journal_overlay_mib=overlay)
+                self.assertEqual(rescue.qemu_img_requirement(args), expected)
+
+    def test_missing_qemu_img_names_the_requiring_mode(self):
+        missing = self.work / "missing"
+        empty_bin = self.work / "empty-bin"
+        empty_bin.mkdir()
+        env = {**os.environ, "PATH": str(empty_bin)}
+        identity = str(uuid.uuid4())
+        commands = [
+            ("AHCI inspection requires qemu-img on the host PATH", [
+                sys.executable, RESCUE / "inspect.py", "--iso", str(missing / "rescue.iso"),
+                "--boot-failure-only", "--partition", "2", "--filesystem-uuid", identity,
+                "--disk-transport", "ahci", str(missing / "node.raw")]),
+            ("explicit ext4 journal replay requires qemu-img on the host PATH", [
+                sys.executable, RESCUE / "inspect.py", "--iso", str(missing / "rescue.iso"),
+                "--core", str(missing / "psiosd"), "--core-sha256", "a" * 64, "--uid", "1000",
+                "--journal-overlay-mib", "128", str(missing / "node.raw")]),
+        ]
+        for expected, command in commands:
+            with self.subTest(expected=expected):
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("qemu-img create", result.stderr)
+
+    def test_ahci_without_uuid_keeps_the_existing_error(self):
+        missing = self.work / "missing"
+        empty_bin = self.work / "empty-bin"
+        empty_bin.mkdir(exist_ok=True)
+        result = subprocess.run(
+            [sys.executable, RESCUE / "inspect.py", "--iso", str(missing / "rescue.iso"),
+             "--core", str(missing / "psiosd"), "--core-sha256", "a" * 64, "--uid", "1000",
+             "--disk-transport", "ahci", str(missing / "node.raw")],
+            env={**os.environ, "PATH": str(empty_bin)}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("NVMe and AHCI require direct read-only inspection and --filesystem-uuid",
+                      result.stderr)
+        self.assertNotIn("qemu-img", result.stderr)
 
     def assert_stdout_failure_contract(self, result):
         self.assertEqual(result.returncode, 1, result.stderr)

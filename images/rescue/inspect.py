@@ -64,6 +64,14 @@ def filesystem_uuid(value):
     return identity
 
 
+def qemu_img_requirement(args):
+    if args.disk_transport == "ahci":
+        return "AHCI inspection"
+    if args.journal_overlay_mib is not None:
+        return "explicit ext4 journal replay"
+    return None
+
+
 def configuration(args):
     config = {"socket": "/run/rescue.sock"}
     if args.migration_config is not None:
@@ -335,9 +343,10 @@ def main():
     parser.add_argument("--gid", type=int, help="original service GID, defaults to UID")
     parser.add_argument("--partition", type=int, default=0, help="partition number, or 0 for a raw filesystem")
     parser.add_argument("--filesystem-uuid", type=filesystem_uuid, metavar="UUID",
-                        help="require a unique ext4 UUID at the given partition number")
+                        help="require a unique ext4 UUID at the given partition number; required for nvme and ahci")
     parser.add_argument("--disk-transport", choices=("virtio", "nvme", "ahci"), default="virtio",
-                        help="QEMU attachment for the image (default virtio)")
+                        help="QEMU attachment for the image (default virtio); nvme/ahci require direct boot "
+                             "and --filesystem-uuid, and ahci requires qemu-img")
     parser.add_argument("--state", type=guest_path, default="/var/lib/psios")
     parser.add_argument("--witness", type=guest_path, help="defaults to STATE.witness")
     diagnostics = parser.add_mutually_exclusive_group()
@@ -349,7 +358,8 @@ def main():
     parser.add_argument("--migration-config", type=Path, metavar="CORE_JSON",
                         help="rehearse opening a private authority copy with the staged Core and deployment configuration")
     parser.add_argument("--journal-overlay-mib", type=int, metavar="MIB",
-                        help="allow ext4 journal replay on a disposable bounded overlay (16–512 MiB)")
+                        help="allow ext4 journal replay on a disposable bounded overlay (16–512 MiB); "
+                             "requires qemu-img")
     parser.add_argument("--firmware", choices=["direct", "bios", "uefi"], default="direct",
                         help="direct kernel boot or boot an independently built El Torito rescue CD")
     parser.add_argument("--ovmf-dir", type=Path, default=Path("/usr/share/OVMF"), help="trusted 4 MiB OVMF pair for UEFI")
@@ -387,6 +397,9 @@ def main():
     if args.disk_transport != "virtio" and (args.firmware != "direct" or args.journal_overlay_mib is not None
                                            or args.filesystem_uuid is None):
         parser.error("NVMe and AHCI require direct read-only inspection and --filesystem-uuid")
+    qemu_mode = qemu_img_requirement(args)
+    if qemu_mode is not None and shutil.which("qemu-img") is None:
+        parser.error(f"{qemu_mode} requires qemu-img on the host PATH")
     if args.migration_config is not None and (args.firmware != "direct" or args.journal_overlay_mib is not None):
         parser.error("migration rehearsal requires direct boot and a clean read-only disk")
     if args.save_rescue_iso is not None:

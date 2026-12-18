@@ -432,6 +432,20 @@ fn current_task(db: &Db<'_>, record: &Record) -> Result<Doc> {
     Ok(task)
 }
 
+fn failed_tool_result(task_id: &str, condition: &Value) -> Value {
+    let mut result = json!({
+        "task_id": task_id,
+        "code": condition["type"].as_str().unwrap_or("ResultUnavailable")
+    });
+    if let Some(detail) = condition["message"]
+        .as_str()
+        .filter(|detail| !detail.is_empty())
+    {
+        result["detail"] = json!(detail);
+    }
+    result
+}
+
 fn snapshot(db: &Db<'_>, record: &Record, task: &Doc, details: bool) -> Result<Value> {
     let lifecycle = task.body["lifecycle"].as_str().unwrap_or_default();
     let knowledge = &task.body["outcome_knowledge"];
@@ -474,7 +488,7 @@ fn snapshot(db: &Db<'_>, record: &Record, task: &Doc, details: bool) -> Result<V
                 json!({"task_id":task.id,"code":code})
             }
         } else {
-            json!({"task_id":task.id,"code":task.body["conditions"][0]["type"].as_str().unwrap_or("ResultUnavailable")})
+            failed_tool_result(&task.id, &task.body["conditions"][0])
         };
         view["tool_result"] = result;
     }
@@ -682,6 +696,34 @@ fn acceptance_time(receipt: &Value) -> Result<i64> {
 mod tests {
     use super::*;
     use crate::{Config, Store};
+
+    #[test]
+    fn failed_tool_result_keeps_nonempty_condition_detail() {
+        assert_eq!(
+            failed_tool_result(
+                "task-1",
+                &json!({"type": "StorageUnavailable", "message": "local I/O: entity not found"})
+            ),
+            json!({
+                "task_id": "task-1",
+                "code": "StorageUnavailable",
+                "detail": "local I/O: entity not found"
+            })
+        );
+    }
+
+    #[test]
+    fn failed_tool_result_omits_missing_or_empty_condition_detail() {
+        for condition in [
+            json!({"type": "StorageUnavailable"}),
+            json!({"type": "StorageUnavailable", "message": ""}),
+        ] {
+            assert_eq!(
+                failed_tool_result("task-1", &condition),
+                json!({"task_id": "task-1", "code": "StorageUnavailable"})
+            );
+        }
+    }
 
     #[test]
     fn start_returns_idempotency_key_expired_before_cleanup_and_keeps_auth_checks() {

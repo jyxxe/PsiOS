@@ -327,6 +327,43 @@ class RoomTests(unittest.TestCase):
         self.rejected("PreconditionFailed", "Conversation.RemoveMember", dict(
             self.version(swept), membership_id=expiring["membership_id"]), self.a)
 
+    def test_archived_and_expired_rooms_reject_remove_and_leave(self):
+        n = self.node
+        room = self.join(self.create(capacity=2), self.bob)
+        membership_id = room["membership_id"]
+        archived = n.call("Conversation.Archive", self.version(room), self.a)
+        before = self.get(room, self.a)
+        self.assertEqual(before["lifecycle"], "Archived")
+
+        def rejected_archived(method, params, token):
+            with self.assertRaises(Failure) as denied:
+                n.call(method, params, token)
+            self.assertEqual(denied.exception.code, "PreconditionFailed")
+            self.assertEqual(denied.exception.args[0]["message"], "room archived or expired")
+
+        rejected_archived("Conversation.RemoveMember", dict(
+            self.version(archived), membership_id=membership_id), self.a)
+        rejected_archived("Conversation.Leave", self.version(archived), self.b)
+        after_archive = self.get(room, self.a)
+        self.assertEqual((after_archive["resource_version"], after_archive["membership_revision"]),
+                         (before["resource_version"], before["membership_revision"]))
+        member = next(m for m in after_archive["members"] if m["membership_id"] == membership_id)
+        self.assertEqual(member["lifecycle"], "Active")
+
+        short = self.join(self.create(capacity=2, ttl_seconds=3), self.bob)
+        membership_id = short["membership_id"]
+        after(short["expires_at"])
+        before = self.get(short, self.a)
+        self.assertEqual(before["lifecycle"], "Archived")
+        rejected_archived("Conversation.RemoveMember", dict(
+            self.version(before), membership_id=membership_id), self.a)
+        rejected_archived("Conversation.Leave", self.version(before), self.b)
+        after_expiry = self.get(short, self.a)
+        self.assertEqual((after_expiry["resource_version"], after_expiry["membership_revision"]),
+                         (before["resource_version"], before["membership_revision"]))
+        member = next(m for m in after_expiry["members"] if m["membership_id"] == membership_id)
+        self.assertEqual(member["lifecycle"], "Active")
+
     def test_principal_revoke_skips_expired_invitation_and_removes_live_invitation(self):
         n = self.node
         expired_room = self.create(capacity=2)

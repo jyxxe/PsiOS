@@ -1235,6 +1235,46 @@ class ShellTests(unittest.TestCase):
         self.error(viewer_shell, 404, "NotFound", "/api/work-item-evidence", token=viewer_token,
                    data={"reference": submitted})
 
+    def test_work_item_revision_projects_distinct_visible_criteria(self):
+        node = self.node
+        project = node.call("Project.Create", {"key": key(), "title": "验收条件"})["reference"]
+        node.call("Grant.Issue", {
+            "principal_id": "local-owner",
+            "actions": ["project.read", "project.manage", "project.contribute"],
+            "tool_targets": [project["resource_id"]], "units": 4, "ttl_seconds": 180,
+        })
+        profile = node.get("profile-local")["reference"]
+        authority = node.call("Node.Get", {})["reference"]
+        items = []
+        for tool, target_ref in (("system.status", profile), ("node.inventory", authority)):
+            items.append((tool, node.call("WorkItem.Create", {
+                "project_id": project["resource_id"], "expected_project_version": project["version"],
+                "key": key(), "title": "交接前核验", "assignee_principal_id": "local-owner",
+                "criterion": {"kind": "TaskResult", "tool": tool, "target_ref": target_ref},
+            })["reference"]))
+        viewer = node.call("Agent.Register", {"name": "shell-criterion-viewer"})
+        node.call("Project.SetMember", {**target(project), "principal_id": viewer["principal_id"], "role": "Viewer"})
+        grant = node.call("Grant.Issue", {
+            "principal_id": viewer["principal_id"], "actions": ["project.read"],
+            "tool_targets": [project["resource_id"]], "units": 1, "ttl_seconds": 120,
+        })
+        identity = node.base / "project-criterion-viewer.token"
+        identity.touch(mode=0o600)
+        identity.write_text(viewer["token"])
+        shell = self.shell(identity)
+        token = shell.pair()["token"]
+        for tool, reference in items:
+            core = node.call("WorkItem.RevisionGet", {"reference": reference}, viewer["token"])["value"]
+            status, _, revision = shell.http("/api/work-item-revision", {"reference": reference}, token)
+            self.assertEqual(status, 200)
+            self.assertEqual(revision["criterion"], {"kind": "TaskResult", "tool": tool})
+            self.assertEqual(revision["criterion"], {"kind": core["criterion"]["kind"], "tool": core["criterion"]["tool"]})
+            self.assertNotIn("target_ref", revision["criterion"])
+            self.assertNotIn("definition_ref", revision["criterion"])
+        node.call("Grant.Revoke", target(grant["grant_ref"]))
+        self.error(shell, 403, "PermissionDenied", "/api/work-item-revision",
+                   data={"reference": items[0][1]}, token=token)
+
     def test_work_item_evidence_download_uses_the_exact_revision(self):
         _, grant, ready, submitted, task, artifact = self.work_item_evidence()
         shell = self.shell()
@@ -1425,15 +1465,17 @@ class ShellTests(unittest.TestCase):
                                                     "role": "Viewer"})["reference"] for ref in visible]
         active = visible[-1]
         profile = node.get("profile-local")["reference"]
+        node_ref = node.call("Node.Get", {})["reference"]
 
-        def item(project, title, **fields):
+        def item(project, title, *, tool="system.status", target_ref=None, **fields):
             return node.call("WorkItem.Create", {"key": key(), "title": title, "description": "仅限原始协议详情",
                 "project_id": project["resource_id"], "expected_project_version": project["version"],
-                "assignee_principal_id": "local-owner", "criterion": {"kind": "TaskResult", "tool": "system.status",
-                                                                       "target_ref": profile}, **fields})["reference"]
+                "assignee_principal_id": "local-owner", "criterion": {"kind": "TaskResult", "tool": tool,
+                                                                       "target_ref": profile if target_ref is None else target_ref}, **fields})["reference"]
 
         predecessor = item(active, "核对准备条件")
-        blocked = item(active, "<b>核对交付条件</b>", priority="High", blocked_by=[predecessor["resource_id"]])
+        blocked = item(active, "<b>核对交付条件</b>", priority="High", blocked_by=[predecessor["resource_id"]],
+                       tool="node.inventory", target_ref=node_ref)
         abandoned = item(active, "已停止的工作")
         node.call("WorkItem.Abandon", {**target(abandoned), "reason": "不应出现在项目摘要中的终止原因"})
         for n in range(10):
@@ -1467,7 +1509,8 @@ class ShellTests(unittest.TestCase):
         with parent, child:
             parent.settimeout(45)
             args = dict(origin=shell.origin, code=shell.code, projects=True, project=active["resource_id"],
-                        work_item=blocked["resource_id"], profile=str(node.base / "browser"), control_fd=child.fileno())
+                        work_item=blocked["resource_id"], criterion="TaskResult / node.inventory",
+                        profile=str(node.base / "browser"), control_fd=child.fileno())
             with subprocess.Popen(["node", str(Path(__file__).with_name("shell_browser.mjs")),
                                    os.environ.get("PSIOS_TEST_CHROME", "google-chrome")],
                                   stdin=subprocess.PIPE, pass_fds=(child.fileno(),)) as browser:

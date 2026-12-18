@@ -722,6 +722,15 @@ impl CoreRequest {
                         "reviewed_at": review.get("reviewed_at"),
                     })
                 });
+                let criterion = item["criterion"].as_object().map(|criterion| {
+                    let mut visible = serde_json::Map::new();
+                    for field in ["kind", "tool"] {
+                        if let Some(value) = criterion.get(field) {
+                            visible.insert(field.to_string(), value.clone());
+                        }
+                    }
+                    Value::Object(visible)
+                });
                 Ok(json_response(
                     StatusCode::OK,
                     json!({
@@ -731,6 +740,7 @@ impl CoreRequest {
                         "lifecycle": item["lifecycle"],
                         "assignee": item["assignee_principal_id"],
                         "priority": item["priority"].as_str().unwrap_or("Normal"),
+                        "criterion": criterion,
                         "has_evidence": item["has_evidence"],
                         "evidence": evidence,
                         "review": review,

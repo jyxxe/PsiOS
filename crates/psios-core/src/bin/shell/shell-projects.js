@@ -59,12 +59,16 @@ export function projectView(request, byId, element, message, fields, downloadEvi
     itemTitle.textContent = item.title;
     itemContent.replaceChildren();
     if (item.description) itemContent.append(element("p", item.description));
-    itemContent.append(fields([
+    const details = [
       ["工作项修订", item.reference.version, true],
       ["状态", lifecycles[item.lifecycle] ?? item.lifecycle],
       ["负责人", item.assignee],
       ["优先级", priorities[item.priority] ?? item.priority],
-    ]));
+    ];
+    if (item.criterion && (item.criterion.kind || item.criterion.tool)) {
+      details.push(["验收条件", [item.criterion.kind, item.criterion.tool].filter(Boolean).join(" / ")]);
+    }
+    itemContent.append(fields(details));
     if (item.review) itemContent.append(fields([
       ["审核结论", item.review.accepted ? "接受" : "退回"],
       ["审核人", item.review.reviewer],

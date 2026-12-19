@@ -94,6 +94,15 @@ with tarfile.open(settings['dest'], 'w') as archive:
                               env={**self.environment, **environment},
                               capture_output=True, text=True, timeout=10)
 
+    def test_trailing_slash_is_rejected_before_staging_or_build(self):
+        output = "core.tar.gz/"
+        result = self.run_tool(output)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("output archive path must not end with '/'", result.stderr)
+        self.assertIn(output, result.stderr)
+        self.assertFalse((self.work / "core.tar.gz").exists())
+        self.assertFalse(self.log.exists(), "neither mktemp nor Docker should run")
+
     def test_invalid_parent_is_reported_before_staging_or_build(self):
         blocked = self.work / "not-a-directory"
         blocked.write_text("fixture\n")

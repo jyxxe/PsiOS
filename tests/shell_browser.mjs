@@ -1322,6 +1322,10 @@ async function test() {
     await keyboardActivate(item + " button");
     await waitFor("opened work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
       'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');
+    if (input.criterion) {
+      await waitFor("visible work item criterion",
+        'document.querySelector("#work-item-content").textContent.includes(' + JSON.stringify(input.criterion) + ')');
+    }
     await click('#window-projects [data-action="refresh"]');
     await waitFor("refreshed work item detail", '!document.querySelector("#work-item-detail").hidden && ' +
       'document.querySelector("#work-item-title").textContent === "<b>核对交付条件</b>"');

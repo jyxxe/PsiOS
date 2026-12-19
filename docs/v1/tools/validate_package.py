@@ -400,8 +400,8 @@ def main():
             originals = historical_sources(paths, args.original_delivery)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
             detail=str(error)
-            if args.original_delivery is not None and str(args.original_delivery) not in detail:
-                detail=f'{args.original_delivery}: {detail}'
+            if args.original_delivery is not None:
+                detail=f'--original-delivery {args.original_delivery}: {detail}'
             fail('original delivery', detail)
             originals = None
         for category in ['requirements','tests']:

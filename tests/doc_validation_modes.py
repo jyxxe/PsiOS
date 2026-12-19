@@ -18,12 +18,12 @@ CONTRACT_SCOPE = "DocumentationContractsStaticValidationOnly"
 
 
 class DocumentationValidationModes(unittest.TestCase):
-    def check_cli(self, validator, options, scope, expected_status):
+    def check_cli(self, validator, options, scope, expected_status, cwd=None):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "report.json"
             result = subprocess.run(
                 [sys.executable, "-B", validator, *options, "--report", report],
-                stdout=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE, text=True, cwd=cwd,
             )
             self.assertEqual(result.returncode, expected_status, result.stdout)
             summary = json.loads(result.stdout)
@@ -86,6 +86,19 @@ class DocumentationValidationModes(unittest.TestCase):
                     self.assertIn(reason, failure["message"])
                     self.assertNotIn("Original excerpt", failure["message"])
                     self.assertNotIn("legacy_definition_slices", summary["counts"])
+                    self.assertGreater(summary["counts"]["legacy_mapping_targets"], 0)
+            relative = Path(directory) / "delivery"
+            relative.write_bytes(b"not a zip")
+            summary = self.check_cli(
+                validator, ["--original-delivery", "delivery"],
+                "DocumentationPackageStaticValidationOnly", 1, cwd=directory)
+            self.assertEqual(len(summary["failures"]), 1, summary["failures"])
+            failure = summary["failures"][0]
+            self.assertEqual(failure["scope"], "original delivery")
+            self.assertTrue(failure["message"].startswith("--original-delivery delivery:"), failure["message"])
+            self.assertIn("SHA-256 mismatch", failure["message"])
+            self.assertNotIn("Original excerpt", failure["message"])
+            self.assertNotIn("legacy_definition_slices", summary["counts"])
 
 
 class RequirementLocations(unittest.TestCase):

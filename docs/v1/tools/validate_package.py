@@ -58,6 +58,45 @@ def strict_load(path):
     unicode_check(value)
     return value
 
+def load_legacy_registry(root):
+    """Read the generated legacy registry, naming the generator when it is absent.
+
+    legacy-requirements.json is produced by migration/rebuild_legacy_registry.py
+    and is not tracked in git, so a fresh checkout fails here without it.
+    """
+    path=root/'registries'/'legacy-requirements.json'
+    try:
+        return strict_load(path)
+    except FileNotFoundError:
+        sys.stderr.write(f"missing generated legacy registry {path}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
+        raise SystemExit(2)
+    except OSError as error:
+        sys.stderr.write(f"cannot read legacy registry {path}: {error.strerror}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
+        raise SystemExit(2)
+
+
+def check_schema_catalog(schema_files):
+    catalog = strict_load(ROOT / 'schemas/catalog.json')
+    if not isinstance(catalog, dict) or not isinstance(catalog.get('contracts'), list):
+        raise ValueError('Expected a contracts array')
+    expected = {path.name for path in schema_files}
+    listed = set()
+    for index, item in enumerate(catalog['contracts']):
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+            raise ValueError(f'contracts[{index}] must have a string name')
+        name = item['name']
+        path = item.get('path')
+        if path != f'{name}.schema.json':
+            raise ValueError(f'contracts[{index}] {name!r} must list {name}.schema.json, got {path!r}')
+        if path not in expected:
+            raise ValueError(f'contracts[{index}] lists an unknown schema: {path}')
+        if path in listed:
+            raise ValueError(f'Duplicate catalog entry for {path}')
+        listed.add(path)
+    missing = expected - listed
+    if missing:
+        raise ValueError('Missing catalog entries for ' + ', '.join(sorted(missing)))
+
 
 def historical_sources(paths, delivery=None):
     """Read the source edition that the immutable excerpt registry indexes."""
@@ -273,8 +312,13 @@ def main():
     args=parser.parse_args()
     failures=[];checks=Counter();results=[]
     def fail(scope,message):failures.append({'scope':scope,'message':message})
+    schema_files = sorted((ROOT / 'schemas').glob('*.schema.json'))
+    try:
+        check_schema_catalog(schema_files)
+    except (OSError, ValueError) as error:
+        fail('schemas/catalog.json', str(error))
     schemas={}
-    for p in sorted((ROOT/'schemas').glob('*.schema.json')):
+    for p in schema_files:
         try:
             s=strict_load(p);Draft202012Validator.check_schema(s);schemas[s['$id']]=s;checks['schema_definitions']+=1
         except Exception as e:fail(str(p.relative_to(ROOT)),str(e))
@@ -293,7 +337,12 @@ def main():
                 for x in v:refs(x)
         refs(s)
     manifest=strict_load(ROOT/'examples/manifest.json')
+    seen_ids=set();seen_paths=set();declared_paths=set()
     for item in manifest['examples']:
+        if item['id'] in seen_ids or item['path'] in seen_paths:
+            fail('examples','Duplicate example record: id '+item['id']+', path '+item['path']);continue
+        seen_ids.add(item['id']);seen_paths.add(item['path'])
+        declared_paths.add(str((ROOT/'examples'/item['path']).resolve()))
         path=ROOT/'examples'/item['path'];contract=item['schema'].removesuffix('.schema.json')
         try:
             value=strict_load(path)
@@ -311,6 +360,14 @@ def main():
                             'result':'Passed' if ok else 'Failed','scope':'DocumentationFixtureOnly'})
             checks['positive_examples' if item['expected']=='Valid' else 'negative_examples']+=1
         except Exception as e:fail(item['id'],'Validation failed to execute: '+repr(e))
+    def display_path(path):
+        path=Path(path)
+        return path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
+    actual_paths={str(x.resolve()) for folder in ['positive','negative'] for x in (ROOT/'examples'/folder).glob('*.json')}
+    for extra in sorted(actual_paths-declared_paths):
+        fail('examples','Unregistered example fixture: '+display_path(extra))
+    for missing in sorted(declared_paths-actual_paths):
+        fail('examples','Manifest references missing example fixture: '+display_path(missing))
     vectors=strict_load(ROOT/'examples/digest-vectors.json')
     for vector in vectors['vectors']:
         try:
@@ -368,9 +425,6 @@ def main():
             if set(q['planned_test_ids'])!=coverage.get(q['id'],set()):fail(q['id'],'Generated test mapping is stale')
             if not coverage.get(q['id']):fail(q['id'],'No validation plan is mapped')
         checks['requirements_with_validation_plan']=sum(bool(coverage.get(q)) for q in reqset)
-        declared_paths={str((ROOT/'examples'/x['path']).resolve()) for x in manifest['examples']}
-        actual_paths={str(x.resolve()) for folder in ['positive','negative'] for x in (ROOT/'examples'/folder).glob('*.json')}
-        if declared_paths!=actual_paths:fail('examples','Manifest differs from actual positive/negative fixture set')
         for row in strict_load(ROOT/'registries/adrs.json'):
             if row['status']!='Proposed' or row['selected_option'] is not None:fail(row['adr_id'],'Fabricated ADR acceptance')
             if not(ROOT/row['path']).is_file():fail(row['adr_id'],'Missing ADR document')
@@ -393,14 +447,17 @@ def main():
             if not(ROOT/target).exists():fail(f['id'],'Missing target '+target)
             if f['implementation_status']!='NotVerified':fail(f['id'],'Unverified code represented as verified')
         checks['document_findings']=len(findings)
-        legacy=strict_load(ROOT/'registries/legacy-requirements.json')
+        legacy=load_legacy_registry(ROOT)
         paths = {definition['source_file'] for category in ['requirements', 'tests'] for row in legacy[category]
                  for definition in row['source_definitions']}
         try:
             originals = historical_sources(paths, args.original_delivery)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-            fail('original delivery', str(error))
-            originals = {}
+            detail=str(error)
+            if args.original_delivery is not None:
+                detail=f'--original-delivery {args.original_delivery}: {detail}'
+            fail('original delivery', detail)
+            originals = None
         for category in ['requirements','tests']:
             for row in legacy[category]:
                 if row['migration']['status']!='Mapped':fail(row['legacy_id'],'Unmapped legacy entry')
@@ -410,6 +467,7 @@ def main():
                         fail(row['legacy_id'],'Missing migrated requirement '+target['requirement_id'])
                     checks['legacy_mapping_targets']+=1
                 for definition in row['source_definitions']:
+                    if originals is None:continue
                     lines=originals.get(definition['source_file'], [])
                     actual='\n'.join(lines[definition['line_start']-1:definition['line_end']])
                     if actual!=definition['original_text']:fail(row['legacy_id'],'Original excerpt differs from preserved archive')

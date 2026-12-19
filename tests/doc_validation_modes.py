@@ -14,16 +14,35 @@ import zipfile
 VALIDATOR = Path(__file__).resolve().parents[1] / "docs/v1/tools/validate_package.py"
 BUILDER = VALIDATOR.with_name("build_package.py")
 RESTORE = Path(__file__).resolve().parents[1] / "docs/releases/restore_v1.py"
+PACKAGE = VALIDATOR.parents[1]
+RELEASES = PACKAGE.parent / "releases"
 CONTRACT_SCOPE = "DocumentationContractsStaticValidationOnly"
+FULL_SCOPE = "DocumentationPackageStaticValidationOnly"
+
+
+def copy_contract_validator(root):
+    for name in ("schemas", "examples"):
+        shutil.copytree(VALIDATOR.parents[1] / name, root / name)
+    validator = root / "tools" / VALIDATOR.name
+    validator.parent.mkdir()
+    shutil.copyfile(VALIDATOR, validator)
+    return validator
 
 
 class DocumentationValidationModes(unittest.TestCase):
-    def check_cli(self, validator, options, scope, expected_status):
+    def copy_package(self, directory):
+        root = Path(directory) / "v1"
+        shutil.copytree(PACKAGE, root, ignore=shutil.ignore_patterns(
+            "MANIFEST.sha256", "__pycache__", "*.pyc"))
+        shutil.copytree(RELEASES, Path(directory) / "releases")
+        return root
+
+    def check_cli(self, validator, options, scope, expected_status, cwd=None):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "report.json"
             result = subprocess.run(
                 [sys.executable, "-B", validator, *options, "--report", report],
-                stdout=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE, text=True, cwd=cwd,
             )
             self.assertEqual(result.returncode, expected_status, result.stdout)
             summary = json.loads(result.stdout)
@@ -35,7 +54,8 @@ class DocumentationValidationModes(unittest.TestCase):
         self.assertEqual(summary["product_test_status"], "NotRun")
         self.assertEqual(details["product_implementation_status"], "NotVerified")
         self.assertIn("positive_examples", summary["counts"])
-        self.assertEqual("normative_requirements" in summary["counts"], not options)
+        self.assertEqual("normative_requirements" in summary["counts"],
+                         "--contracts-only" not in options)
         return summary
 
     def test_report_names_the_selected_scope(self):
@@ -45,11 +65,7 @@ class DocumentationValidationModes(unittest.TestCase):
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("schemas", "examples"):
-                shutil.copytree(VALIDATOR.parents[1] / name, root / name)
-            validator = root / "tools" / VALIDATOR.name
-            validator.parent.mkdir()
-            shutil.copyfile(VALIDATOR, validator)
+            validator = copy_contract_validator(root)
             path = root / "examples/digest-vectors.json"
             vectors = json.loads(path.read_text(encoding="utf-8"))
             first = vectors["vectors"][0]
@@ -59,6 +75,141 @@ class DocumentationValidationModes(unittest.TestCase):
             summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
             self.assertEqual([failure["scope"] for failure in summary["failures"]],
                              ["digest-vector:" + first["contract"]])
+
+    def test_unreadable_original_delivery_reports_one_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "v1"
+            shutil.copytree(VALIDATOR.parents[1], root, ignore=shutil.ignore_patterns(
+                "MANIFEST.sha256", "__pycache__", "*.pyc"))
+            validator = root / "tools" / VALIDATOR.name
+            broken = Path(directory) / "broken.zip"
+            broken.write_bytes(b"not a zip")
+            cases = {
+                "missing": (Path(directory) / "absent.zip", "No such file or directory"),
+                "directory": (Path(directory), "Is a directory"),
+                "broken": (broken, "SHA-256 mismatch"),
+            }
+            for label, (delivery, reason) in cases.items():
+                with self.subTest(delivery=label):
+                    summary = self.check_cli(
+                        validator, ["--original-delivery", str(delivery)],
+                        "DocumentationPackageStaticValidationOnly", 1)
+                    self.assertEqual(len(summary["failures"]), 1, summary["failures"])
+                    failure = summary["failures"][0]
+                    self.assertEqual(failure["scope"], "original delivery")
+                    self.assertIn(str(delivery), failure["message"])
+                    self.assertIn(reason, failure["message"])
+                    self.assertNotIn("Original excerpt", failure["message"])
+                    self.assertNotIn("legacy_definition_slices", summary["counts"])
+                    self.assertGreater(summary["counts"]["legacy_mapping_targets"], 0)
+            relative = Path(directory) / "delivery"
+            relative.write_bytes(b"not a zip")
+            summary = self.check_cli(
+                validator, ["--original-delivery", "delivery"],
+                "DocumentationPackageStaticValidationOnly", 1, cwd=directory)
+            self.assertEqual(len(summary["failures"]), 1, summary["failures"])
+            failure = summary["failures"][0]
+            self.assertEqual(failure["scope"], "original delivery")
+            self.assertTrue(failure["message"].startswith("--original-delivery delivery:"), failure["message"])
+            self.assertIn("SHA-256 mismatch", failure["message"])
+            self.assertNotIn("Original excerpt", failure["message"])
+            self.assertNotIn("legacy_definition_slices", summary["counts"])
+
+    def test_duplicate_manifest_record_fails_in_every_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.copy_package(directory)
+            manifest_path = root / "examples/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["examples"].append(dict(manifest["examples"][0]))
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            for options, scope in (([], FULL_SCOPE), (["--contracts-only"], CONTRACT_SCOPE)):
+                with self.subTest(options=options):
+                    summary = self.check_cli(root / "tools" / VALIDATOR.name, options, scope, 1)
+                    self.assertEqual(summary["counts"]["positive_examples"], 35)
+                    self.assertEqual(summary["counts"]["negative_examples"], 35)
+                    duplicates = [failure for failure in summary["failures"]
+                                  if "Duplicate example record" in failure["message"]]
+                    self.assertEqual(len(duplicates), 1, summary["failures"])
+                    self.assertIn("EX-P-operation-plan", duplicates[0]["message"])
+                    self.assertIn("positive/operation-plan.json", duplicates[0]["message"])
+
+    def test_unregistered_fixture_fails_in_every_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.copy_package(directory)
+            shutil.copyfile(root / "examples/positive/task-submit.json",
+                            root / "examples/positive/task-submit-followup.json")
+            modes = (([], FULL_SCOPE), (["--contracts-only"], CONTRACT_SCOPE))
+            for options, scope in modes:
+                with self.subTest(options=options):
+                    summary = self.check_cli(root / "tools" / VALIDATOR.name, options, scope, 1)
+                    missed = [failure for failure in summary["failures"]
+                              if "Unregistered example fixture" in failure["message"]]
+                    self.assertEqual(len(missed), 1, summary["failures"])
+                    self.assertIn("examples/positive/task-submit-followup.json", missed[0]["message"])
+                    self.assertEqual(summary["counts"]["positive_examples"], 35)
+            manifest_path = root / "examples/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            template = next(item for item in manifest["examples"]
+                            if item["path"] == "positive/task-submit.json")
+            entry = dict(template, id="EX-P-task-submit-followup",
+                         path="positive/task-submit-followup.json")
+            manifest["examples"].append(entry)
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            for options, scope in modes:
+                with self.subTest(registered=options):
+                    summary = self.check_cli(root / "tools" / VALIDATOR.name, options, scope, 0)
+                    self.assertEqual(summary["counts"]["positive_examples"], 36)
+                    self.assertEqual(summary["counts"]["negative_examples"], 35)
+
+    def test_missing_and_outside_example_paths_report_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.copy_package(directory)
+            manifest_path = root / "examples/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            template = manifest["examples"][0]
+            missing_path = "positive/missing-example.json"
+            outside = Path(directory) / "outside-example.json"
+            manifest["examples"].extend([
+                dict(template, id="EX-P-missing-example", path=missing_path),
+                dict(template, id="EX-P-outside-example", path="../../outside-example.json"),
+            ])
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            for options, scope in (([], FULL_SCOPE), (["--contracts-only"], CONTRACT_SCOPE)):
+                with self.subTest(options=options):
+                    summary = self.check_cli(root / "tools" / VALIDATOR.name, options, scope, 1)
+                    messages = "\n".join(failure["message"] for failure in summary["failures"])
+                    self.assertIn("Manifest references missing example fixture: examples/" + missing_path, messages)
+                    self.assertIn("Manifest references missing example fixture: " + outside.resolve().as_posix(), messages)
+
+    def test_contract_catalog_matches_schema_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            validator = copy_contract_validator(root)
+            path = root / "schemas/catalog.json"
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+            entries = catalog["contracts"]
+            target = next(item for item in entries if item["name"] == "task-submit")
+            other = next(item for item in entries if item["name"] == "common")
+            without_target = [item for item in entries if item is not target]
+            unrelated = [item for item in without_target if item is not other]
+            cases = [
+                ("missing", without_target, target["path"]),
+                ("duplicate", [*entries, target], target["path"]),
+                ("swapped paths", [*unrelated, {**target, "path": other["path"]},
+                                   {**other, "path": target["path"]}], target["path"]),
+                ("unknown file", [*entries, {"name": "unlisted", "path": "unlisted.schema.json"}],
+                 "unlisted.schema.json"),
+                ("malformed entry", [*entries, None], f"contracts[{len(entries)}]"),
+                ("malformed list", {}, "contracts"),
+            ]
+            for case, contracts, diagnostic in cases:
+                with self.subTest(case=case):
+                    catalog["contracts"] = contracts
+                    path.write_text(json.dumps(catalog), encoding="utf-8")
+                    summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
+                    failures = summary["failures"]
+                    self.assertEqual([f["scope"] for f in failures], ["schemas/catalog.json"])
+                    self.assertIn(diagnostic, failures[0]["message"])
 
 
 class RequirementLocations(unittest.TestCase):

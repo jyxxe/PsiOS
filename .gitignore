@@ -1,3 +1,4 @@
 /target/
 __pycache__/
 docs/v1/sources/archive/xelab-package-history.zip
+docs/v1/registries/legacy-requirements.json

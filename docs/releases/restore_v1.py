@@ -134,10 +134,10 @@ def restore_from_zip(archive: Path, docs_root: Path, verify_all: bool, verify_cu
             for rel, sha in original.items():
                 if digest(z.read("PsiOS-v1/" + rel)) != sha:
                     raise RuntimeError(f"Archived manifest mismatch: {rel}")
-            print(f"Verified {len(original)} original archive entries")
+            emit(f"Verified {len(original)} original archive entries")
             if verify_all:
                 verify_tree(docs_root, original)
-                print("Working tree matches the original v1 manifest")
+                emit("Working tree matches the original v1 manifest")
             if verify_current:
                 current = manifest_entries(tree_file(docs_root, "MANIFEST.sha256").read_text(encoding="utf-8"))
                 missing = sorted(RESTORED.keys() - current.keys())
@@ -145,7 +145,7 @@ def restore_from_zip(archive: Path, docs_root: Path, verify_all: bool, verify_cu
                     raise RuntimeError(f"Current manifest is missing restored files: {', '.join(missing)}. "
                                        "Re-seal the documentation package after restoring it.")
                 verify_tree(docs_root, current)
-                print(f"Verified {len(current)} current working-tree entries")
+                emit(f"Verified {len(current)} current working-tree entries")
     return restored
 
 
@@ -173,6 +173,14 @@ def flush_stdout() -> None:
         sys.exit(stdout_error(error))
 
 
+def emit(text: str) -> None:
+    try:
+        print(text)
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-zip", action="store_true", help="Keep the rebuilt ZIP in docs/releases")
@@ -187,9 +195,9 @@ def main() -> None:
     except (OSError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{parser.prog}: cannot rebuild documentation ZIP: {error}\n")
     try:
-        print(f"Reassembled and verified {ARCHIVE} ({temp.stat().st_size} bytes)")
+        emit(f"Reassembled and verified {ARCHIVE} ({temp.stat().st_size} bytes)")
         restored = restore_from_zip(temp, docs_root, args.verify_all, args.verify_current)
-        print(f"Restored {restored} missing oversized v1 files")
+        emit(f"Restored {restored} missing oversized v1 files")
         if args.write_zip:
             dest = releases / ARCHIVE
             if dest.exists() or dest.is_symlink():
@@ -197,7 +205,7 @@ def main() -> None:
                     raise RuntimeError("Existing ZIP differs; refusing to overwrite")
             else:
                 os.replace(temp, dest)
-            print(f"Full ZIP available at {dest}")
+            emit(f"Full ZIP available at {dest}")
     except (OSError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     finally:

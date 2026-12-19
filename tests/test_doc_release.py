@@ -41,6 +41,31 @@ class DocumentationReleaseTests(unittest.TestCase):
                     self.assertNotIn("Traceback", result.stderr)
                     self.assertFalse(list(root.glob("psios-v1-*.zip")))
 
+    def test_cli_reports_immediate_stdout_failure_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "restore_v1.py"
+            shutil.copyfile(RELEASES / script.name, script)
+            for part in RELEASES.glob("*.part*"):
+                shutil.copyfile(part, root / part.name)
+            temp_dir = root / "tmp"
+            temp_dir.mkdir()
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-u", "-B", str(script), "--verify-current"],
+                    stdout=write, stderr=subprocess.PIPE, timeout=30,
+                    env={**os.environ, "TMPDIR": str(temp_dir)},
+                )
+            finally:
+                os.close(write)
+            lines = result.stderr.decode().splitlines()
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(len(lines), 1, lines)
+            self.assertRegex(lines[0], r"^cannot write result to stdout: .+ \(os error \d+\)$")
+            self.assertFalse(list(temp_dir.iterdir()))
+
     def test_current_manifest_must_cover_each_restored_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -68,6 +93,8 @@ class DocumentationReleaseTests(unittest.TestCase):
     def test_original_archive_amended_tree_and_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            temp_dir = root / "tmp"
+            temp_dir.mkdir()
             releases = root / "releases"
             releases.mkdir()
             script = releases / "restore_v1.py"
@@ -92,16 +119,21 @@ class DocumentationReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "modified: CHANGELOG.md"):
                 release.restore_from_zip(archive, tree, True)
             command = [sys.executable, "-I", "-B", str(script)]
-            original_check = subprocess.run(command + ["--verify-all"], capture_output=True, text=True, timeout=30)
+            original_check = subprocess.run(
+                command + ["--verify-all"], capture_output=True, text=True, timeout=30,
+                env={**os.environ, "TMPDIR": str(temp_dir)})
             self.assertEqual(original_check.returncode, 1, original_check.stderr)
             self.assertEqual(len(original_check.stderr.splitlines()), 1, original_check.stderr)
             self.assertTrue(original_check.stderr.startswith("restore_v1.py:"), original_check.stderr)
             self.assertIn("modified: CHANGELOG.md", original_check.stderr)
             self.assertEqual(chapter.read_bytes(), amended)
             self.assertFalse(list(releases.glob("psios-v1-*.zip")))
-            current_check = subprocess.run(command + ["--verify-current"], capture_output=True, text=True, timeout=30)
+            current_check = subprocess.run(
+                command + ["--verify-current"], capture_output=True, text=True, timeout=30,
+                env={**os.environ, "TMPDIR": str(temp_dir)})
             self.assertEqual(current_check.returncode, 0, current_check.stderr)
             self.assertIn("current working-tree entries", current_check.stdout)
+            self.assertFalse(list(temp_dir.iterdir()))
             chapter.write_bytes(b"damaged")
             with self.assertRaisesRegex(RuntimeError, "modified: CHANGELOG.md"):
                 release.restore_from_zip(archive, tree, False, True)
@@ -148,7 +180,10 @@ class DocumentationReleaseTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as refused:
                     verify("--write-zip")
             self.assertEqual(refused.exception.code, 1)
-            self.assertIn("refusing to overwrite", stderr.getvalue())
+            lines = stderr.getvalue().splitlines()
+            self.assertEqual(len(lines), 1, lines)
+            self.assertTrue(lines[0].startswith("restore_v1.py:"), lines)
+            self.assertIn("refusing to overwrite", lines[0])
             self.assertEqual(output.read_bytes(), b"existing output")
             self.assertEqual(set(parts.iterdir()), before | {output})
 

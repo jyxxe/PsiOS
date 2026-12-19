@@ -85,6 +85,7 @@ class DocumentationValidationModes(unittest.TestCase):
                     self.assertIn(str(delivery), failure["message"])
                     self.assertIn(reason, failure["message"])
                     self.assertNotIn("Original excerpt", failure["message"])
+                    self.assertNotIn("legacy_definition_slices", summary["counts"])
 
 
 class RequirementLocations(unittest.TestCase):

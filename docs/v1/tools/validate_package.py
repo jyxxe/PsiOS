@@ -71,7 +71,7 @@ def load_legacy_registry(root):
         sys.stderr.write(f"missing generated legacy registry {path}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
         raise SystemExit(2)
     except OSError as error:
-        sys.stderr.write(f"cannot read legacy registry {path}: {error.strerror}\n")
+        sys.stderr.write(f"cannot read legacy registry {path}: {error.strerror}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
         raise SystemExit(2)
 
 

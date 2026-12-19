@@ -156,6 +156,26 @@ class DocumentationValidationModes(unittest.TestCase):
                     self.assertEqual(summary["counts"]["positive_examples"], 36)
                     self.assertEqual(summary["counts"]["negative_examples"], 35)
 
+    def test_missing_and_outside_example_paths_report_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.copy_package(directory)
+            manifest_path = root / "examples/manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            template = manifest["examples"][0]
+            missing_path = "positive/missing-example.json"
+            outside = Path(directory) / "outside-example.json"
+            manifest["examples"].extend([
+                dict(template, id="EX-P-missing-example", path=missing_path),
+                dict(template, id="EX-P-outside-example", path="../../outside-example.json"),
+            ])
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            for options, scope in (([], FULL_SCOPE), (["--contracts-only"], CONTRACT_SCOPE)):
+                with self.subTest(options=options):
+                    summary = self.check_cli(root / "tools" / VALIDATOR.name, options, scope, 1)
+                    messages = "\n".join(failure["message"] for failure in summary["failures"])
+                    self.assertIn("Manifest references missing example fixture: examples/" + missing_path, messages)
+                    self.assertIn("Manifest references missing example fixture: " + outside.resolve().as_posix(), messages)
+
 
 class RequirementLocations(unittest.TestCase):
     @classmethod

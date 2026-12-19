@@ -522,6 +522,7 @@ register('application-release-spec','Executable application requirements resolve
             'requested_access':{'enum':['ReadOnly','ReadWrite']}}),maximum=64)}),
     'resources':obj({'cpu_millicores':common('PositiveUInt64'),'memory_max_bytes':common('PositiveUInt64'),
         'pids_max':common('PositiveUInt64'),'ephemeral_max_bytes':common('UInt64'),
+        'run_max_bytes':common('PositiveUInt64'),
         'io_profile_ref':common('ResourceRef'),'gpu_profile_ref':common('ResourceRef')},
         ['cpu_millicores','memory_max_bytes','pids_max','ephemeral_max_bytes','io_profile_ref']),
     'provenance':obj({'source_refs':arr(common('ResourceRef'),1,256),'license_expression':S,

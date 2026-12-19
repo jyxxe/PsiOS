@@ -20,6 +20,15 @@ CONTRACT_SCOPE = "DocumentationContractsStaticValidationOnly"
 FULL_SCOPE = "DocumentationPackageStaticValidationOnly"
 
 
+def copy_contract_validator(root):
+    for name in ("schemas", "examples"):
+        shutil.copytree(VALIDATOR.parents[1] / name, root / name)
+    validator = root / "tools" / VALIDATOR.name
+    validator.parent.mkdir()
+    shutil.copyfile(VALIDATOR, validator)
+    return validator
+
+
 class DocumentationValidationModes(unittest.TestCase):
     def copy_package(self, directory):
         root = Path(directory) / "v1"
@@ -56,11 +65,7 @@ class DocumentationValidationModes(unittest.TestCase):
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("schemas", "examples"):
-                shutil.copytree(VALIDATOR.parents[1] / name, root / name)
-            validator = root / "tools" / VALIDATOR.name
-            validator.parent.mkdir()
-            shutil.copyfile(VALIDATOR, validator)
+            validator = copy_contract_validator(root)
             path = root / "examples/digest-vectors.json"
             vectors = json.loads(path.read_text(encoding="utf-8"))
             first = vectors["vectors"][0]
@@ -175,6 +180,36 @@ class DocumentationValidationModes(unittest.TestCase):
                     messages = "\n".join(failure["message"] for failure in summary["failures"])
                     self.assertIn("Manifest references missing example fixture: examples/" + missing_path, messages)
                     self.assertIn("Manifest references missing example fixture: " + outside.resolve().as_posix(), messages)
+
+    def test_contract_catalog_matches_schema_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            validator = copy_contract_validator(root)
+            path = root / "schemas/catalog.json"
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+            entries = catalog["contracts"]
+            target = next(item for item in entries if item["name"] == "task-submit")
+            other = next(item for item in entries if item["name"] == "common")
+            without_target = [item for item in entries if item is not target]
+            unrelated = [item for item in without_target if item is not other]
+            cases = [
+                ("missing", without_target, target["path"]),
+                ("duplicate", [*entries, target], target["path"]),
+                ("swapped paths", [*unrelated, {**target, "path": other["path"]},
+                                   {**other, "path": target["path"]}], target["path"]),
+                ("unknown file", [*entries, {"name": "unlisted", "path": "unlisted.schema.json"}],
+                 "unlisted.schema.json"),
+                ("malformed entry", [*entries, None], f"contracts[{len(entries)}]"),
+                ("malformed list", {}, "contracts"),
+            ]
+            for case, contracts, diagnostic in cases:
+                with self.subTest(case=case):
+                    catalog["contracts"] = contracts
+                    path.write_text(json.dumps(catalog), encoding="utf-8")
+                    summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
+                    failures = summary["failures"]
+                    self.assertEqual([f["scope"] for f in failures], ["schemas/catalog.json"])
+                    self.assertIn(diagnostic, failures[0]["message"])
 
 
 class RequirementLocations(unittest.TestCase):

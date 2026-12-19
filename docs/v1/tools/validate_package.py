@@ -75,6 +75,29 @@ def load_legacy_registry(root):
         raise SystemExit(2)
 
 
+def check_schema_catalog(schema_files):
+    catalog = strict_load(ROOT / 'schemas/catalog.json')
+    if not isinstance(catalog, dict) or not isinstance(catalog.get('contracts'), list):
+        raise ValueError('Expected a contracts array')
+    expected = {path.name for path in schema_files}
+    listed = set()
+    for index, item in enumerate(catalog['contracts']):
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+            raise ValueError(f'contracts[{index}] must have a string name')
+        name = item['name']
+        path = item.get('path')
+        if path != f'{name}.schema.json':
+            raise ValueError(f'contracts[{index}] {name!r} must list {name}.schema.json, got {path!r}')
+        if path not in expected:
+            raise ValueError(f'contracts[{index}] lists an unknown schema: {path}')
+        if path in listed:
+            raise ValueError(f'Duplicate catalog entry for {path}')
+        listed.add(path)
+    missing = expected - listed
+    if missing:
+        raise ValueError('Missing catalog entries for ' + ', '.join(sorted(missing)))
+
+
 def historical_sources(paths, delivery=None):
     """Read the source edition that the immutable excerpt registry indexes."""
     for path in paths:
@@ -289,8 +312,13 @@ def main():
     args=parser.parse_args()
     failures=[];checks=Counter();results=[]
     def fail(scope,message):failures.append({'scope':scope,'message':message})
+    schema_files = sorted((ROOT / 'schemas').glob('*.schema.json'))
+    try:
+        check_schema_catalog(schema_files)
+    except (OSError, ValueError) as error:
+        fail('schemas/catalog.json', str(error))
     schemas={}
-    for p in sorted((ROOT/'schemas').glob('*.schema.json')):
+    for p in schema_files:
         try:
             s=strict_load(p);Draft202012Validator.check_schema(s);schemas[s['$id']]=s;checks['schema_definitions']+=1
         except Exception as e:fail(str(p.relative_to(ROOT)),str(e))

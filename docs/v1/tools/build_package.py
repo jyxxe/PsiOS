@@ -468,6 +468,8 @@ def main():
     args=ap.parse_args()
     if args.seal:seal();return
     if args.zip:make_zip(args.zip);return
+    # Fail before invalidating the seal or rewriting generated documents.
+    load_legacy_registry(ROOT)
     # A prior seal necessarily becomes obsolete when derived documents change.
     (ROOT/'MANIFEST.sha256').unlink(missing_ok=True)
     normalize_tables();stats=regenerate_indexes();create_readme(stats);directory();compile_readers()

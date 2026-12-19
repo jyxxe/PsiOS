@@ -332,11 +332,14 @@ def main():
                             'result':'Passed' if ok else 'Failed','scope':'DocumentationFixtureOnly'})
             checks['positive_examples' if item['expected']=='Valid' else 'negative_examples']+=1
         except Exception as e:fail(item['id'],'Validation failed to execute: '+repr(e))
+    def display_path(path):
+        path=Path(path)
+        return path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
     actual_paths={str(x.resolve()) for folder in ['positive','negative'] for x in (ROOT/'examples'/folder).glob('*.json')}
     for extra in sorted(actual_paths-declared_paths):
-        fail('examples','Unregistered example fixture: '+Path(extra).relative_to(ROOT).as_posix())
+        fail('examples','Unregistered example fixture: '+display_path(extra))
     for missing in sorted(declared_paths-actual_paths):
-        fail('examples','Manifest references missing example fixture: '+Path(missing).relative_to(ROOT).as_posix())
+        fail('examples','Manifest references missing example fixture: '+display_path(missing))
     vectors=strict_load(ROOT/'examples/digest-vectors.json')
     for vector in vectors['vectors']:
         try:

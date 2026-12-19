@@ -309,7 +309,12 @@ def main():
                 for x in v:refs(x)
         refs(s)
     manifest=strict_load(ROOT/'examples/manifest.json')
+    seen_ids=set();seen_paths=set();declared_paths=set()
     for item in manifest['examples']:
+        if item['id'] in seen_ids or item['path'] in seen_paths:
+            fail('examples','Duplicate example record: id '+item['id']+', path '+item['path']);continue
+        seen_ids.add(item['id']);seen_paths.add(item['path'])
+        declared_paths.add(str((ROOT/'examples'/item['path']).resolve()))
         path=ROOT/'examples'/item['path'];contract=item['schema'].removesuffix('.schema.json')
         try:
             value=strict_load(path)
@@ -327,6 +332,11 @@ def main():
                             'result':'Passed' if ok else 'Failed','scope':'DocumentationFixtureOnly'})
             checks['positive_examples' if item['expected']=='Valid' else 'negative_examples']+=1
         except Exception as e:fail(item['id'],'Validation failed to execute: '+repr(e))
+    actual_paths={str(x.resolve()) for folder in ['positive','negative'] for x in (ROOT/'examples'/folder).glob('*.json')}
+    for extra in sorted(actual_paths-declared_paths):
+        fail('examples','Unregistered example fixture: '+Path(extra).relative_to(ROOT).as_posix())
+    for missing in sorted(declared_paths-actual_paths):
+        fail('examples','Manifest references missing example fixture: '+Path(missing).relative_to(ROOT).as_posix())
     vectors=strict_load(ROOT/'examples/digest-vectors.json')
     for vector in vectors['vectors']:
         try:
@@ -384,9 +394,6 @@ def main():
             if set(q['planned_test_ids'])!=coverage.get(q['id'],set()):fail(q['id'],'Generated test mapping is stale')
             if not coverage.get(q['id']):fail(q['id'],'No validation plan is mapped')
         checks['requirements_with_validation_plan']=sum(bool(coverage.get(q)) for q in reqset)
-        declared_paths={str((ROOT/'examples'/x['path']).resolve()) for x in manifest['examples']}
-        actual_paths={str(x.resolve()) for folder in ['positive','negative'] for x in (ROOT/'examples'/folder).glob('*.json')}
-        if declared_paths!=actual_paths:fail('examples','Manifest differs from actual positive/negative fixture set')
         for row in strict_load(ROOT/'registries/adrs.json'):
             if row['status']!='Proposed' or row['selected_option'] is not None:fail(row['adr_id'],'Fabricated ADR acceptance')
             if not(ROOT/row['path']).is_file():fail(row['adr_id'],'Missing ADR document')

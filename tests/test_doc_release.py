@@ -1,6 +1,7 @@
 """Check both the immutable original documentation and an amended live specification."""
 import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -94,6 +95,7 @@ class DocumentationReleaseTests(unittest.TestCase):
             original_check = subprocess.run(command + ["--verify-all"], capture_output=True, text=True, timeout=30)
             self.assertEqual(original_check.returncode, 1, original_check.stderr)
             self.assertEqual(len(original_check.stderr.splitlines()), 1, original_check.stderr)
+            self.assertTrue(original_check.stderr.startswith("restore_v1.py:"), original_check.stderr)
             self.assertIn("modified: CHANGELOG.md", original_check.stderr)
             self.assertEqual(chapter.read_bytes(), amended)
             self.assertFalse(list(releases.glob("psios-v1-*.zip")))
@@ -142,8 +144,11 @@ class DocumentationReleaseTests(unittest.TestCase):
             self.assertEqual(verify("--write-zip"), parts)
             self.assertEqual(release.file_digest(output), release.SHA256)
             output.write_bytes(b"existing output")
-            with self.assertRaisesRegex(RuntimeError, "refusing to overwrite"):
-                verify("--write-zip")
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as refused:
+                    verify("--write-zip")
+            self.assertEqual(refused.exception.code, 1)
+            self.assertIn("refusing to overwrite", stderr.getvalue())
             self.assertEqual(output.read_bytes(), b"existing output")
             self.assertEqual(set(parts.iterdir()), before | {output})
 

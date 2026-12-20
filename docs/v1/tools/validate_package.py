@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 from html.parser import HTMLParser
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 try:
@@ -38,6 +38,24 @@ DIGEST_FIELDS = {'task-submit':'request_digest','chat-send':'content_digest','op
                  'workflow-definition':'definition_digest','recovery-set-manifest':'manifest_digest'}
 REQ_DEF = re.compile(r'^(?:#{1,6}\s+|\*\*)(V1-[A-Z]+-\d{3})([^\n]*)', re.M)
 LINK = re.compile(r'(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)')
+MANIFEST_ENTRY = re.compile(r'([0-9a-f]{64})  (.+)')
+
+
+def manifest_entries(text):
+    # Same rules as docs/releases/restore_v1.py: every entry must be a relative
+    # POSIX path whose digest is reported, never a crash or an out-of-package read.
+    entries={}
+    for line in text.splitlines():
+        match=MANIFEST_ENTRY.fullmatch(line)
+        if match is None:raise ValueError('Malformed MANIFEST.sha256 entry: '+repr(line[:80]))
+        digest,rel=match.groups()
+        path=PurePosixPath(rel)
+        if (path.is_absolute() or PureWindowsPath(rel).drive or '..' in path.parts or not path.parts
+                or path.as_posix()!=rel or '\\' in rel or any(ord(c)<32 for c in rel) or rel in entries):
+            raise ValueError('Unsafe or duplicate MANIFEST.sha256 entry: '+repr(rel))
+        entries[rel]=digest
+    if not entries:raise ValueError('Empty MANIFEST.sha256')
+    return entries
 
 
 def strict_load(path):
@@ -518,10 +536,13 @@ def main():
             checks['archived_sources']=checks['archived_sources']+1
         sums=ROOT/'MANIFEST.sha256'
         if sums.exists():
-            for line in sums.read_text().splitlines():
-                digest,rel=line.split('  ',1);p=ROOT/rel
-                if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:fail('MANIFEST.sha256','Mismatch '+rel)
-                checks['manifest_files']+=1
+            try:entries=manifest_entries(sums.read_text(encoding='utf-8'))
+            except ValueError as error:fail('MANIFEST.sha256',str(error))
+            else:
+                for rel,digest in entries.items():
+                    p=ROOT/rel
+                    if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:fail('MANIFEST.sha256','Mismatch '+rel)
+                    checks['manifest_files']+=1
     scope='DocumentationContractsStaticValidationOnly' if args.contracts_only else 'DocumentationPackageStaticValidationOnly'
     report={'document_version':'1.0.0','checked_at':datetime.now(timezone.utc).isoformat(),
             'scope':scope,'result':'Passed' if not failures else 'Failed',

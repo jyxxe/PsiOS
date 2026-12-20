@@ -37,9 +37,9 @@ class DocumentArchiveMembers(unittest.TestCase):
         self.report.write_text(
             json.dumps({"scope": scope, "result": result}) + "\n", encoding="utf-8")
 
-    def run_tool(self, *arguments):
+    def run_tool(self, *arguments, cwd=None):
         return subprocess.run([sys.executable, "-B", self.builder, *arguments],
-                              capture_output=True, text=True, timeout=15)
+                              cwd=cwd, capture_output=True, text=True, timeout=15)
 
     def test_seal_and_zip_cannot_be_requested_together(self):
         self.manifest.write_bytes(b"existing seal")
@@ -87,6 +87,68 @@ class DocumentArchiveMembers(unittest.TestCase):
                                   ["PsiOS-v1/" + path for path in [*sealed, "MANIFEST.sha256"]])
             for path, expected in sealed.items():
                 self.assertEqual(hashlib.sha256(archive.read("PsiOS-v1/" + path)).hexdigest(), expected)
+
+    def delivery_validator(self):
+        """Record arguments and require a fixture original in the validator process."""
+        record = self.package.parent / "validator-arguments.json"
+        (self.package / "tools/validate_package.py").write_text(
+            "def load_legacy_registry(root): return {}\n"
+            "requirements = strict_load = None\n"
+            "if __name__ == '__main__':\n"
+            "    import argparse, json, sys\n    from pathlib import Path\n"
+            "    p = argparse.ArgumentParser()\n"
+            "    p.add_argument('--original-delivery', type=Path)\n"
+            "    args = p.parse_args()\n"
+            f"    Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "    if args.original_delivery is not None:\n"
+            "        if args.original_delivery.read_bytes() != b'sealed historical fixture':\n"
+            "            raise SystemExit('invalid original delivery fixture')\n"
+        )
+        return record
+
+    def test_original_delivery_is_forwarded_without_changing_relative_path(self):
+        record = self.delivery_validator()
+        original = self.package.parent / "original delivery.zip"
+        original.write_bytes(b"sealed historical fixture")
+        self.run_tool("--seal").check_returncode()
+        result = self.run_tool("--zip", self.archive, "--original-delivery", original.name,
+                               cwd=self.package.parent)
+        result.check_returncode()
+        self.assertEqual(json.loads(record.read_text()), ["--original-delivery", original.name])
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertNotIn("PsiOS-v1/" + original.name, archive.namelist())
+
+    def test_default_zip_leaves_original_selection_to_validator(self):
+        record = self.delivery_validator()
+        self.run_tool("--seal").check_returncode()
+        self.run_tool("--zip", self.archive).check_returncode()
+        self.assertEqual(json.loads(record.read_text()), [])
+
+    def test_missing_or_invalid_original_does_not_replace_existing_zip(self):
+        record = self.delivery_validator()
+        original = self.package.parent / "original.zip"
+        self.run_tool("--seal").check_returncode()
+        self.archive.write_bytes(b"previous delivery")
+        for content in (None, b"wrong original"):
+            with self.subTest(content=content):
+                record.unlink(missing_ok=True)
+                if content is not None:
+                    original.write_bytes(content)
+                result = self.run_tool("--zip", self.archive, "--original-delivery", original)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(record.exists(), "original must be checked by the validator")
+                self.assertEqual(self.archive.read_bytes(), b"previous delivery")
+
+    def test_original_delivery_requires_zip_without_changing_seal(self):
+        self.manifest.write_bytes(b"existing seal")
+        for mode in ([], ["--seal"]):
+            with self.subTest(mode=mode):
+                result = self.run_tool(*mode, "--original-delivery", self.package.parent / "original.zip")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("requires --zip", result.stderr)
+                self.assertEqual(self.manifest.read_bytes(), b"existing seal")
+                self.assertFalse(self.archive.exists())
 
     def test_duplicate_manifest_entry_is_reported_before_creating_output(self):
         self.run_tool("--seal").check_returncode()

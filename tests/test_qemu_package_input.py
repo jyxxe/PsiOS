@@ -69,6 +69,8 @@ class QemuPackageInputTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=5, env={"PATH": str(tools)},
             )
             self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertTrue(result.stderr.startswith("create.py: "), result.stderr)
             self.assertIn("genisoimage or xorriso", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertFalse(output.exists())

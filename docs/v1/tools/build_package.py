@@ -224,6 +224,12 @@ python tools/build_package.py --zip ../PsiOS-v1.0.0-docs-2026-11-22.zip
 严格JSON读取、Schema语法/本地ref、正反例与拒绝层次、无损计数范围、夹具摘要向量、局部关系/依赖图、规范ID、链接、注册表定位、产品计划仍NotRun、原文定义切片与归档SHA、最终交付清单。未覆盖的签名真实性、分布式并发、真实fencing、断电、硬件、协议互通和性能在报告中明确列为NotProven。
 
 历史映射中的原文切片对应 2026-11-22 封存交付。仓库检出会离线读取并校验同级 releases 目录的五个分段。单独分发修订版时，使用 `python tools/validate_package.py --original-delivery /path/to/PsiOS-v1.0.0-docs-2026-11-22.zip` 复核历史切片。当前分章和来源副本分别按当前清单核验。
+
+重打独立分发的修订包时，将同一份原始 ZIP 交给打包器；`--original-delivery` 仅与 `--zip` 一起使用，并按调用时的当前目录解析。原件应放在包目录之外，避免被收入修订包。指定原件缺失或 SHA-256 不符时，校验失败，打包器不发布本次 ZIP；不指定时仍按上述默认规则选择历史来源。
+
+```bash
+python tools/build_package.py --zip ../PsiOS-v1-revised.zip --original-delivery ../PsiOS-v1.0.0-docs-2026-11-22.zip
+```
 ''')
     # Revision notes are authored history, not a derived summary to overwrite.
     if not (ROOT/'CHANGELOG.md').exists():
@@ -407,7 +413,7 @@ def require_delivery_report():
         fail(f'has result {result!r}, not Passed')
 
 
-def make_zip(target):
+def make_zip(target, original_delivery=None):
     target=target.resolve()
     if target.is_relative_to(ROOT):raise SystemExit('ZIP output must be outside the package directory.')
     if target.is_dir():raise SystemExit('ZIP output is an existing directory: '+str(target))
@@ -415,7 +421,10 @@ def make_zip(target):
         raise SystemExit('ZIP output must be a regular file: '+str(target))
     if target.parent.exists() and not target.parent.is_dir():
         raise SystemExit('ZIP output parent is not a directory: '+str(target.parent))
-    subprocess.run([sys.executable,str(ROOT/'tools/validate_package.py')],check=True)
+    validation = [sys.executable, str(ROOT/'tools/validate_package.py')]
+    if original_delivery is not None:
+        validation.extend(['--original-delivery', str(original_delivery)])
+    subprocess.run(validation, check=True)
     require_delivery_report()
     files = file_list()
     manifest = ROOT / 'MANIFEST.sha256'
@@ -489,11 +498,15 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--seal', action='store_true')
     mode.add_argument('--zip', type=Path)
+    ap.add_argument('--original-delivery', type=Path,
+                    help='sealed v1 ZIP for historical source checks (requires --zip)')
     args=ap.parse_args()
+    if args.original_delivery is not None and args.zip is None:
+        ap.error('--original-delivery requires --zip')
     # Fail before any mode reads or rewrites package state.
     load_legacy_registry(ROOT)
     if args.seal:seal();return
-    if args.zip:make_zip(args.zip);return
+    if args.zip:make_zip(args.zip, args.original_delivery);return
     # A prior seal necessarily becomes obsolete when derived documents change.
     (ROOT/'MANIFEST.sha256').unlink(missing_ok=True)
     normalize_tables();stats=regenerate_indexes();create_readme(stats);directory();compile_readers()

@@ -63,6 +63,57 @@ class DocumentationValidationModes(unittest.TestCase):
         self.check_cli(VALIDATOR, [], "DocumentationPackageStaticValidationOnly", 0)
         self.check_cli(VALIDATOR, ["--contracts-only"], CONTRACT_SCOPE, 0)
 
+    def test_report_destination_errors_name_the_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocking = root / "blocked"
+            blocking.write_text("not a directory", encoding="utf-8")
+            for report in (root, blocking / "report.json"):
+                with self.subTest(report=report):
+                    result = subprocess.run(
+                        [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(report)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("--report", result.stderr)
+                    self.assertIn(str(report), result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX FIFOs")
+    def test_fifo_report_is_rejected_before_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory) / "report.fifo"
+            os.mkfifo(fifo)
+            result = subprocess.run(
+                [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(fifo)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--report must name a regular file", result.stderr)
+        self.assertIn(str(fifo), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0,
+                     "root can write files regardless of mode")
+    def test_unwritable_report_keeps_the_validation_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.json"
+            report.write_text("{}\n", encoding="utf-8")
+            report.chmod(0o400)
+            result = subprocess.run(
+                [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(report)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["result"], "Failed")
+        self.assertIn("report", [failure["scope"] for failure in summary["failures"]])
+        self.assertTrue(any(str(report) in failure["message"]
+                            for failure in summary["failures"] if failure["scope"] == "report"))
+
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,16 +1,25 @@
 PsiOS 独立 UEFI 开发盘安装工具（amd64）
 
-在 Linux 上预备 Python 3.11+、GNU cpio、isoinfo、GNU GRUB 的
-x86_64-efi 模块、mtools、mkfs.fat、sfdisk、e2fsprogs 和 openssl。
-准备经主线构建证明核验的完整 psios-core-linux-amd64.tar.gz，并从
-rescue/base.json 所列来源取得固定内核 ISO。下载结束后可以断网。
+准备经主线构建证明核验的完整 psios-core-linux-amd64.tar.gz。
+在私有目录解包，进入解包目录后先核验文件。
 
-在私有目录解包完整归档。核验 SHA256SUMS 后执行以下命令。
+    sha256sum --strict --check SHA256SUMS
+
+在 Linux 上预览新盘容量只需 Python 3.11+。在此目录运行以下命令。
+
+    python3 -B native/create.py --preview-layout --state-mib 256 --home-mib 96
+
+按状态分区 256 MiB、主目录分区 96 MiB 计算，整盘容量为 419 MiB。
+输出列出各分区的起点及大小。若要按此布局建盘，在建盘命令中也传入
+--state-mib 256 --home-mib 96。
+
+实际建盘还需 GNU cpio、isoinfo、GNU GRUB 的 x86_64-efi 模块、mtools、
+mkfs.fat、sfdisk、e2fsprogs 和 openssl。从 rescue/base.json 所列来源
+取得固定内核 ISO，下载结束后可以断网。
 ARCHIVE 和 KERNEL_ISO 分别是已核验完整归档与内核 ISO 的绝对路径，
 VERIFIED_CORE_SHA256 是上述完整归档核验后记录的 SHA-256。
 
     umask 077
-    sha256sum --strict --check SHA256SUMS
     openssl passwd -6 > operator.hash
     python3 native/create.py node.raw --kernel-iso "$KERNEL_ISO" \
       --core-archive "$ARCHIVE" --core-sha256 "$VERIFIED_CORE_SHA256" \

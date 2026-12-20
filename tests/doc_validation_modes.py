@@ -1,4 +1,5 @@
 """Exercise the v1 validation CLI with the documentation dependencies installed."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,19 +63,84 @@ class DocumentationValidationModes(unittest.TestCase):
         self.check_cli(VALIDATOR, [], "DocumentationPackageStaticValidationOnly", 0)
         self.check_cli(VALIDATOR, ["--contracts-only"], CONTRACT_SCOPE, 0)
 
+    def test_report_destination_errors_name_the_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocking = root / "blocked"
+            blocking.write_text("not a directory", encoding="utf-8")
+            for report in (root, blocking / "report.json"):
+                with self.subTest(report=report):
+                    result = subprocess.run(
+                        [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(report)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("--report", result.stderr)
+                    self.assertIn(str(report), result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX FIFOs")
+    def test_fifo_report_is_rejected_before_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory) / "report.fifo"
+            os.mkfifo(fifo)
+            result = subprocess.run(
+                [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(fifo)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--report must name a regular file", result.stderr)
+        self.assertIn(str(fifo), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0,
+                     "root can write files regardless of mode")
+    def test_unwritable_report_keeps_the_validation_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.json"
+            report.write_text("{}\n", encoding="utf-8")
+            report.chmod(0o400)
+            result = subprocess.run(
+                [sys.executable, "-B", VALIDATOR, "--contracts-only", "--report", str(report)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["result"], "Failed")
+        self.assertIn("report", [failure["scope"] for failure in summary["failures"]])
+        self.assertTrue(any(str(report) in failure["message"]
+                            for failure in summary["failures"] if failure["scope"] == "report"))
+
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             validator = copy_contract_validator(root)
             path = root / "examples/digest-vectors.json"
             vectors = json.loads(path.read_text(encoding="utf-8"))
-            first = vectors["vectors"][0]
-            first["expected_digest"] = "sha256:" + "0" * 64
-            path.write_text(json.dumps(vectors), encoding="utf-8")
-
-            summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
-            self.assertEqual([failure["scope"] for failure in summary["failures"]],
-                             ["digest-vector:" + first["contract"]])
+            items = vectors["vectors"]
+            index = next(i for i, item in enumerate(items) if item["contract"] == "task-submit")
+            original = items[index]
+            other_prefix = "psios/chat-send/1\n"
+            other_digest = hashlib.sha256((other_prefix + original["canonical_utf8"]).encode()).hexdigest()
+            cases = [
+                ({"expected_digest": "sha256:" + "0" * 64}, "Canonical bytes/digest mismatch"),
+                ({"canonical_utf8": "{}"}, "Canonical bytes/digest mismatch"),
+                ({"digest_field": "content_digest"}, "digest_field"),
+                ({"domain_prefix": other_prefix, "expected_digest": "sha256:" + other_digest}, "domain_prefix"),
+                ({"contract": "unknown-contract"}, "Unknown digest contract"),
+            ]
+            for changes, diagnostic in cases:
+                with self.subTest(changes=changes):
+                    item = {**original, **changes}
+                    items[index] = item
+                    path.write_text(json.dumps(vectors), encoding="utf-8")
+                    summary = self.check_cli(validator, ["--contracts-only"], CONTRACT_SCOPE, 1)
+                    failures = summary["failures"]
+                    self.assertEqual([error["scope"] for error in failures], ["digest-vector:" + item["contract"]])
+                    self.assertIn(diagnostic, failures[0]["message"])
 
     def test_unreadable_original_delivery_reports_one_failure(self):
         with tempfile.TemporaryDirectory() as directory:

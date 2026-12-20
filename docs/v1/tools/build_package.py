@@ -407,10 +407,15 @@ def require_delivery_report():
 
 
 def make_zip(target):
-    subprocess.run([sys.executable,str(ROOT/'tools/validate_package.py')],check=True)
-    require_delivery_report()
     target=target.resolve()
     if target.is_relative_to(ROOT):raise SystemExit('ZIP output must be outside the package directory.')
+    if target.is_dir():raise SystemExit('ZIP output is an existing directory: '+str(target))
+    if target.exists() and not target.is_file():
+        raise SystemExit('ZIP output must be a regular file: '+str(target))
+    if target.parent.exists() and not target.parent.is_dir():
+        raise SystemExit('ZIP output parent is not a directory: '+str(target.parent))
+    subprocess.run([sys.executable,str(ROOT/'tools/validate_package.py')],check=True)
+    require_delivery_report()
     files = file_list()
     manifest = ROOT / 'MANIFEST.sha256'
     if manifest not in files:

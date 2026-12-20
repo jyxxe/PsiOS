@@ -33,6 +33,9 @@ class DocZipPublicationTests(unittest.TestCase):
         (source / "chapter.md").write_bytes(b"current chapter\n")
         # The full documentation contract validation has separate integration tests.
         (source / "tools/validate_package.py").write_text("pass\n", encoding="utf-8")
+        (source / "validation-report.json").write_text(
+            json.dumps({"scope": "DocumentationPackageStaticValidationOnly", "result": "Passed"}) + "\n",
+            encoding="utf-8")
         redirect_root = patch.object(packager, "ROOT", source)
         redirect_root.start()
         self.addCleanup(redirect_root.stop)
@@ -128,13 +131,14 @@ class DocZipPublicationTests(unittest.TestCase):
         first = target.read_bytes()
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
         self.assertEqual(report, {
-            "zip": str(target), "bytes": len(first), "entries": 3,
+            "zip": str(target), "bytes": len(first), "entries": 4,
             "sha256": hashlib.sha256(first).hexdigest(), "crc": "Passed",
         })
         with zipfile.ZipFile(target) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(), [
-                "PsiOS-v1/MANIFEST.sha256", "PsiOS-v1/chapter.md", "PsiOS-v1/tools/validate_package.py",
+                "PsiOS-v1/MANIFEST.sha256", "PsiOS-v1/chapter.md",
+                "PsiOS-v1/tools/validate_package.py", "PsiOS-v1/validation-report.json",
             ])
             self.assertEqual(archive.read("PsiOS-v1/chapter.md"), b"current chapter\n")
             for info in archive.infolist():

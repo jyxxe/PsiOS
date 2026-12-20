@@ -114,6 +114,52 @@ class DocumentationValidationModes(unittest.TestCase):
         self.assertTrue(any(str(report) in failure["message"]
                             for failure in summary["failures"] if failure["scope"] == "report"))
 
+    def manifest_package(self, root):
+        package = root / "docs/v1"
+        tools = package / "tools"
+        tools.mkdir(parents=True)
+        shutil.copyfile(VALIDATOR, tools / VALIDATOR.name)
+        for name in ("schemas", "examples"):
+            shutil.copytree(VALIDATOR.parents[1] / name, package / name)
+        registries = package / "registries"
+        registries.mkdir()
+        for name, content in (("requirements.json", '{"requirements":[]}'), ("test-cases.json", "[]"),
+                              ("adrs.json", "[]"), ("work-items.json", '{"work_items":[]}'),
+                              ("findings.json", '{"findings":[]}'),
+                              ("legacy-requirements.json", '{"requirements":[],"tests":[]}')):
+            (registries / name).write_text(content, encoding="utf-8")
+        (package / "html").mkdir()
+        (package / "html/index.html").write_text("", encoding="utf-8")
+        (package / "sources").mkdir()
+        (package / "sources/source-inventory.json").write_text("[]", encoding="utf-8")
+        (root / "docs/README.md").write_text("Outside the package\n", encoding="utf-8")
+        return package
+
+    def test_manifest_entries_fail_closed(self):
+        outside = hashlib.sha256(b"Outside the package\n").hexdigest()
+        empty = hashlib.sha256(b"").hexdigest()
+        cases = {
+            "blank line": (empty + "  html/index.html\n\n", "Malformed"),
+            "outside path": (outside + "  ../README.md\n", "Unsafe"),
+            "absolute path": ("0" * 64 + "  /etc/passwd\n", "Unsafe"),
+            "backslash path": ("0" * 64 + "  a\\b\n", "Unsafe"),
+            "duplicate entry": (("0" * 64 + "  html/index.html\n") * 2, "Unsafe"),
+        }
+        for name, (manifest, message) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                package = self.manifest_package(Path(directory))
+                (package / "MANIFEST.sha256").write_text(manifest, encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", package / "tools/validate_package.py"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["result"], "Failed")
+                self.assertTrue(any(failure["scope"] == "MANIFEST.sha256" and message in failure["message"]
+                                    for failure in summary["failures"]), summary["failures"])
+
     def test_failed_digest_keeps_contract_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

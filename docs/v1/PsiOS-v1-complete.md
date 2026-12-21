@@ -149,6 +149,10 @@ python tools/validate_package.py
 - 新增 WI-028 与 AT-AIF-001～010，优先静态 Web/OCI；接入消息 Schema、运行实现和验收仍待完成。
 - 同步架构、接口目录、任务结果边界、实现差距及派生文档；明确 GitHub 当前文档为唯一权威，历史 ZIP 保持不变。文档版本为 1.0.0，新增功能为 NotVerified/NotRun。
 
+## OCI 私有运行目录（2026-11-28）
+
+Release 资源规格新增可选 `run_max_bytes`，用于声明独立的 `/run` 临时空间。旧规格可继续验证。该字段按字节编码，具体页对齐、临时目录上限和运行身份由适用的 Runtime Profile 校验。此修订对应 AT-STA-013 中的临时挂载要求。[Release 资源规格](schemas/application-release-spec.schema.json)
+
 
 ---
 
@@ -10640,7 +10644,7 @@ M0 用于合同和竞态模型/初始实现夹具，M1 用于宿主与独立救�
 | [legacy-requirements.md](migration/legacy-requirements.md) | 245 个旧规范编号逐项定位到 v1；包含选定原句、章节和来源 |
 | [legacy-tests.md](migration/legacy-tests.md) | 141 个旧验收编号逐项保留；原场景继续作为 NotRun 的工程义务 |
 | [id-conflicts.md](migration/id-conflicts.md) | P0 工作项同号不同义、ADR 编号/范围变化、计数和章节错误 |
-| [rebuild_legacy_registry.py](migration/rebuild_legacy_registry.py) | 仅从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表 |
+| [rebuild_legacy_registry.py](migration/rebuild_legacy_registry.py) | 从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表；默认只演练，不写文件 |
 | [legacy-requirements.json](registries/legacy-requirements.json) | 所有定义块、引用、范围展开、来源行号及明确映射的机器登记 |
 | [source-inventory.json](sources/source-inventory.json) | 15 个原始输入的身份、原上传名称、原文件/页面 ID、字节数和 SHA-256 |
 | [archive](sources/archive/README.md) | 原文件逐字节归档；使用 ASCII 文件名便于解压和脚本处理 |
@@ -10679,7 +10683,13 @@ M0 用于合同和竞态模型/初始实现夹具，M1 用于宿主与独立救�
 python migration/rebuild_legacy_registry.py
 ```
 
-脚本只使用 Python 标准库，读取 `sources/archive/`和 `docs/`，不访问网络、不安装运行时依赖。它校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，再输出 JSON 和两份逐项 Markdown 表。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。
+默认是只读演练：读取 `sources/archive/` 与 `docs/`，校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，打印汇总，但不写任何文件。`--write` 才会重写 `migration/legacy-requirements.md` 与 `migration/legacy-tests.md`；`--json PATH` 把机器登记写到显式路径。
+
+**不要就地覆盖 `registries/legacy-requirements.json`。** 它是封印发布件，由 `docs/releases/restore_v1.py` 从 v1 交付 ZIP 恢复，且只接受固定摘要；就地重生成会让 `--verify-current` 以 `Refusing to overwrite modified file` 失败。需要核对机器登记时，用 `--json /tmp/legacy-requirements.json` 输出到包外再比对。
+
+脚本只使用 Python 标准库，不访问网络、不安装运行时依赖。若把 `--write` 或 `--json` 的结果入库，必须同步重建派生合订本并重新封印 `MANIFEST.sha256`，否则发布校验会失败。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。
+
+`--check` 把已提交的两份逐项表与当前归档的生成结果逐字节比对，不一致时以非零码点名文件退出，用于发现“归档已改、迁移表未重建”的漂移。若 `registries/legacy-requirements.json` 存在，还按 legacy_id 比对其中 `canonical_source.original_text`，一并点名登记表与归档不一致的条目（包括两份表未列出的 ADR/P0 引用）。它只报告差异，不改写文件。
 
 脚本失败、缺条款或出现未知旧编号时应修正输入/映射后重建。不要删除未匹配旧要求来让覆盖率变成 100%。最终文件摘要和打包结果由本包的发布清单记录；来源摘要与输出摘要用途不同。
 
@@ -17070,7 +17080,7 @@ ADR-01～20 保留原主题连续性；所有 ADR 的实际批准状态必须来
 | validate_package.py | 默认只读检查；--report只写指定文档验证报告 |
 | build_package.py --seal | 最后生成MANIFEST.sha256，明确排除其自身 |
 | build_package.py --zip PATH | 先完整校验，再创建单一PsiOS-v1顶层目录的ZIP并检查CRC/路径 |
-| ../migration/rebuild_legacy_registry.py | 从已归档原文重建旧编号及定位映射；输入路径见脚本说明 |
+| ../migration/rebuild_legacy_registry.py | 从已归档原文重建旧编号及定位映射；默认只读演练，--write/--json 显式写入，详见 ../migration/README.md |
 
 ## 修改后重建
 
@@ -17083,6 +17093,8 @@ python tools/validate_package.py
 python tools/build_package.py --zip ../PsiOS-v1.0.0-docs-2026-11-22.zip
 ```
 
+`registries/legacy-requirements.json` 与原始 archive 是封印发布件，不入 git；新检出先按 `docs/releases/README.md` 从仓库根目录运行 `python3 docs/releases/restore_v1.py` 恢复缺失的封印文件，否则 `build_package.py` 与 `validate_package.py` 会拒绝继续。迁移工具默认只读演练，不要就地覆盖封印登记表；核对或更新迁移表/机器登记时使用 `python migration/rebuild_legacy_registry.py --check`、`--write` 或 `--json PATH`，详见 `../migration/README.md`。
+
 修改Schema生成器后应检查是否有退役样例，不能留未列入manifest的旧反例。不要手改生成的合订本、HTML或需求索引形成第二权威。原始archive保持字节不变。
 
 ## 实际检查范围
@@ -17090,6 +17102,12 @@ python tools/build_package.py --zip ../PsiOS-v1.0.0-docs-2026-11-22.zip
 严格JSON读取、Schema语法/本地ref、正反例与拒绝层次、无损计数范围、夹具摘要向量、局部关系/依赖图、规范ID、链接、注册表定位、产品计划仍NotRun、原文定义切片与归档SHA、最终交付清单。未覆盖的签名真实性、分布式并发、真实fencing、断电、硬件、协议互通和性能在报告中明确列为NotProven。
 
 历史映射中的原文切片对应 2026-11-22 封存交付。仓库检出会离线读取并校验同级 releases 目录的五个分段。单独分发修订版时，使用 `python tools/validate_package.py --original-delivery /path/to/PsiOS-v1.0.0-docs-2026-11-22.zip` 复核历史切片。当前分章和来源副本分别按当前清单核验。
+
+重打独立分发的修订包时，将同一份原始 ZIP 交给打包器；`--original-delivery` 仅与 `--zip` 一起使用，并按调用时的当前目录解析。原件应放在包目录之外，避免被收入修订包。指定原件缺失或 SHA-256 不符时，校验失败，打包器不发布本次 ZIP；不指定时仍按上述默认规则选择历史来源。
+
+```bash
+python tools/build_package.py --zip ../PsiOS-v1-revised.zip --original-delivery ../PsiOS-v1.0.0-docs-2026-11-22.zip
+```
 
 
 ---

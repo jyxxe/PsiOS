@@ -15636,7 +15636,7 @@
 </tr>
 <tr class="odd">
 <td><a href="../migration/rebuild_legacy_registry.py">rebuild_legacy_registry.py</a></td>
-<td>仅从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表</td>
+<td>从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表；默认只演练，不写文件</td>
 </tr>
 <tr class="even">
 <td><a href="../registries/legacy-requirements.json">legacy-requirements.json</a></td>
@@ -15701,7 +15701,10 @@
 <h2 id="doc-migration-README-4-可复核方法">4. 可复核方法</h2>
 <p>在解压后的 PsiOS-v1 根目录运行：</p>
 <div class="sourceCode" id="doc-migration-README-cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="doc-migration-README-cb1-1"><a href="#doc-migration-README-cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> migration/rebuild_legacy_registry.py</span></code></pre></div>
-<p>脚本只使用 Python 标准库，读取 <code>sources/archive/</code>和 <code>docs/</code>，不访问网络、不安装运行时依赖。它校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，再输出 JSON 和两份逐项 Markdown 表。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。</p>
+<p>默认是只读演练：读取 <code>sources/archive/</code> 与 <code>docs/</code>，校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，打印汇总，但不写任何文件。<code>--write</code> 才会重写 <code>migration/legacy-requirements.md</code> 与 <code>migration/legacy-tests.md</code>；<code>--json PATH</code> 把机器登记写到显式路径。</p>
+<p><strong>不要就地覆盖 <code>registries/legacy-requirements.json</code>。</strong> 它是封印发布件，由 <code>docs/releases/restore_v1.py</code> 从 v1 交付 ZIP 恢复，且只接受固定摘要；就地重生成会让 <code>--verify-current</code> 以 <code>Refusing to overwrite modified file</code> 失败。需要核对机器登记时，用 <code>--json /tmp/legacy-requirements.json</code> 输出到包外再比对。<code>--json</code> 参数若解析到该封印路径（含相对路径、绝对路径或符号链接），脚本会以非零码拒绝且不写任何文件。</p>
+<p>脚本只使用 Python 标准库，不访问网络、不安装运行时依赖。若把 <code>--write</code> 或 <code>--json</code> 的结果入库，必须同步重建派生合订本并重新封印 <code>MANIFEST.sha256</code>，否则发布校验会失败。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。</p>
+<p><code>--check</code> 把已提交的两份逐项表与当前归档的生成结果逐字节比对，不一致时以非零码点名文件退出，用于发现“归档已改、迁移表未重建”的漂移。若 <code>registries/legacy-requirements.json</code> 存在，还按 legacy_id 比对其中 <code>canonical_source.original_text</code>，一并点名登记表与归档不一致的条目（包括两份表未列出的 ADR/P0 引用）。它只报告差异，不改写文件。</p>
 <p>脚本失败、缺条款或出现未知旧编号时应修正输入/映射后重建。不要删除未匹配旧要求来让覆盖率变成 100%。最终文件摘要和打包结果由本包的发布清单记录；来源摘要与输出摘要用途不同。</p>
 </section>
 <section class="document" id="doc-migration-v0-to-v1" data-title="v0.1–v0.6 → v1 设计迁移说明"><p class="source-path">migration/v0-to-v1.md</p><h1 id="doc-migration-v0-to-v1-v01v06--v1-设计迁移说明">v0.1–v0.6 → v1 设计迁移说明</h1>
@@ -20921,19 +20924,18 @@
 </tr>
 <tr class="even">
 <td>../migration/rebuild_legacy_registry.py</td>
-<td>从已归档原文重建旧编号及定位映射；输入路径见脚本说明</td>
+<td>从已归档原文重建旧编号及定位映射；默认只读演练，--write/--json 显式写入，详见 ../migration/README.md</td>
 </tr>
 </tbody>
 </table></div>
 <h2 id="doc-tools-README-修改后重建">修改后重建</h2>
 <div class="sourceCode" id="doc-tools-README-cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="doc-tools-README-cb1-1"><a href="#doc-tools-README-cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_contracts.py</span>
-<span id="doc-tools-README-cb1-2"><a href="#doc-tools-README-cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> migration/rebuild_legacy_registry.py</span>
-<span id="doc-tools-README-cb1-3"><a href="#doc-tools-README-cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py</span>
-<span id="doc-tools-README-cb1-4"><a href="#doc-tools-README-cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py <span class="at">--report</span> validation-report.json</span>
-<span id="doc-tools-README-cb1-5"><a href="#doc-tools-README-cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--seal</span></span>
-<span id="doc-tools-README-cb1-6"><a href="#doc-tools-README-cb1-6" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py</span>
-<span id="doc-tools-README-cb1-7"><a href="#doc-tools-README-cb1-7" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--zip</span> ../PsiOS-v1.0.0-docs-2026-11-22.zip</span></code></pre></div>
-<p><code>rebuild_legacy_registry.py</code> 生成的 <code>registries/legacy-requirements.json</code> 是构建产物，不入 git；新检出必须先运行这一步，否则 <code>build_package.py</code> 与 <code>validate_package.py</code> 会拒绝继续。</p>
+<span id="doc-tools-README-cb1-2"><a href="#doc-tools-README-cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py</span>
+<span id="doc-tools-README-cb1-3"><a href="#doc-tools-README-cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py <span class="at">--report</span> validation-report.json</span>
+<span id="doc-tools-README-cb1-4"><a href="#doc-tools-README-cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--seal</span></span>
+<span id="doc-tools-README-cb1-5"><a href="#doc-tools-README-cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py</span>
+<span id="doc-tools-README-cb1-6"><a href="#doc-tools-README-cb1-6" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--zip</span> ../PsiOS-v1.0.0-docs-2026-11-22.zip</span></code></pre></div>
+<p><code>registries/legacy-requirements.json</code> 与原始 archive 是封印发布件，不入 git；新检出先按 <code>docs/releases/README.md</code> 从仓库根目录运行 <code>python3 docs/releases/restore_v1.py</code> 恢复缺失的封印文件，否则 <code>build_package.py</code> 与 <code>validate_package.py</code> 会拒绝继续。迁移工具默认只读演练，不要就地覆盖封印登记表；核对或更新迁移表/机器登记时使用 <code>python migration/rebuild_legacy_registry.py --check</code>、<code>--write</code> 或 <code>--json PATH</code>，详见 <code>../migration/README.md</code>。</p>
 <p>修改Schema生成器后应检查是否有退役样例，不能留未列入manifest的旧反例。不要手改生成的合订本、HTML或需求索引形成第二权威。原始archive保持字节不变。</p>
 <h2 id="doc-tools-README-实际检查范围">实际检查范围</h2>
 <p>严格JSON读取、Schema语法/本地ref、正反例与拒绝层次、无损计数范围、夹具摘要向量、局部关系/依赖图、规范ID、链接、注册表定位、产品计划仍NotRun、原文定义切片与归档SHA、最终交付清单。未覆盖的签名真实性、分布式并发、真实fencing、断电、硬件、协议互通和性能在报告中明确列为NotProven。</p>

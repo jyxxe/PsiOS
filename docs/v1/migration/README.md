@@ -10,7 +10,7 @@
 | [legacy-requirements.md](legacy-requirements.md) | 245 个旧规范编号逐项定位到 v1；包含选定原句、章节和来源 |
 | [legacy-tests.md](legacy-tests.md) | 141 个旧验收编号逐项保留；原场景继续作为 NotRun 的工程义务 |
 | [id-conflicts.md](id-conflicts.md) | P0 工作项同号不同义、ADR 编号/范围变化、计数和章节错误 |
-| [rebuild_legacy_registry.py](rebuild_legacy_registry.py) | 仅从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表 |
+| [rebuild_legacy_registry.py](rebuild_legacy_registry.py) | 从本包归档和当前文档重建旧编号登记、定义引用和两份逐项表；默认只演练，不写文件 |
 | [legacy-requirements.json](../registries/legacy-requirements.json) | 所有定义块、引用、范围展开、来源行号及明确映射的机器登记 |
 | [source-inventory.json](../sources/source-inventory.json) | 15 个原始输入的身份、原上传名称、原文件/页面 ID、字节数和 SHA-256 |
 | [archive](../sources/archive/README.md) | 原文件逐字节归档；使用 ASCII 文件名便于解压和脚本处理 |
@@ -49,6 +49,12 @@
 python migration/rebuild_legacy_registry.py
 ```
 
-脚本只使用 Python 标准库，读取 `sources/archive/`和 `docs/`，不访问网络、不安装运行时依赖。它校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，再输出 JSON 和两份逐项 Markdown 表。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。
+默认是只读演练：读取 `sources/archive/` 与 `docs/`，校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，打印汇总，但不写任何文件。`--write` 才会重写 `migration/legacy-requirements.md` 与 `migration/legacy-tests.md`；`--json PATH` 把机器登记写到显式路径。
+
+**不要就地覆盖 `registries/legacy-requirements.json`。** 它是封印发布件，由 `docs/releases/restore_v1.py` 从 v1 交付 ZIP 恢复，且只接受固定摘要；就地重生成会让 `--verify-current` 以 `Refusing to overwrite modified file` 失败。需要核对机器登记时，用 `--json /tmp/legacy-requirements.json` 输出到包外再比对。`--json` 参数若解析到该封印路径（含相对路径、绝对路径或符号链接），脚本会以非零码拒绝且不写任何文件。
+
+脚本只使用 Python 标准库，不访问网络、不安装运行时依赖。若把 `--write` 或 `--json` 的结果入库，必须同步重建派生合订本并重新封印 `MANIFEST.sha256`，否则发布校验会失败。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。
+
+`--check` 把已提交的两份逐项表与当前归档的生成结果逐字节比对，不一致时以非零码点名文件退出，用于发现“归档已改、迁移表未重建”的漂移。若 `registries/legacy-requirements.json` 存在，还按 legacy_id 比对其中 `canonical_source.original_text`，一并点名登记表与归档不一致的条目（包括两份表未列出的 ADR/P0 引用）。它只报告差异，不改写文件。
 
 脚本失败、缺条款或出现未知旧编号时应修正输入/映射后重建。不要删除未匹配旧要求来让覆盖率变成 100%。最终文件摘要和打包结果由本包的发布清单记录；来源摘要与输出摘要用途不同。

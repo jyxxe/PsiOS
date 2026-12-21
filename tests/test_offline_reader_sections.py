@@ -87,7 +87,9 @@ class OfflineReaderSections(unittest.TestCase):
                 "[本页](#本页小节) · [参数](?view=all#intro) · [外站](https://example.org/guide#intro)\n\n## 本页小节\n",
                 encoding="utf-8",
             )
-            subprocess.run([sys.executable, "-B", "-c", "from build_package import compile_readers; compile_readers()"],
+            subprocess.run([sys.executable, "-B", "-c",
+                            "import shutil; from build_package import compile_readers; "
+                            "compile_readers(shutil.which('pandoc'))"],
                            cwd=tools, check=True)
             reader = ReaderLinks(root / "html/index.html")
         first = self.assert_destination(reader, "甲一", "h2", "doc-docs-one", "共同标题")

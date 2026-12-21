@@ -508,6 +508,38 @@ class DocumentationGeneratorStdout(StdoutFailureAssertions):
         with tempfile.TemporaryDirectory() as directory, open("/dev/full", "w") as full:
             self.assert_stdout_failure(self.run_generator(self.copy_docs(directory), stdout=full))
 
+    def test_missing_pandoc_fails_before_touching_the_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "v1"
+            tools = root / "tools"
+            tools.mkdir(parents=True)
+            builder = tools / "build_package.py"
+            shutil.copyfile(BUILDER, builder)
+            shutil.copyfile(VALIDATOR, tools / VALIDATOR.name)
+            manifest = root / "MANIFEST.sha256"
+            sentinel = "0" * 64 + "  README.md\n"
+            manifest.write_text(sentinel, encoding="utf-8")
+            registry = root / "registries" / "legacy-requirements.json"
+            registry.parent.mkdir()
+            registry.write_text("{}\n", encoding="utf-8")
+            empty_path = Path(directory) / "empty-bin"
+            empty_path.mkdir()
+
+            result = subprocess.run(
+                [sys.executable, "-B", builder],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={**os.environ, "PATH": str(empty_path)},
+            )
+
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("Pandoc", result.stderr)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), sentinel)
+            self.assertEqual(sorted(path.relative_to(root).as_posix() for path in root.rglob("*")
+                                    if path.is_file()),
+                             ["MANIFEST.sha256", "registries/legacy-requirements.json",
+                              "tools/build_package.py", "tools/validate_package.py"])
+
 
 if __name__ == "__main__":
     unittest.main()

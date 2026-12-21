@@ -5,6 +5,7 @@ The fixture digest helper deliberately accepts a small, exact JCS subset only.
 It must not be copied as a general RFC 8785 implementation.
 """
 from __future__ import annotations
+import argparse
 import copy
 import hashlib
 import json
@@ -756,96 +757,101 @@ positives={
 }
 
 positives['recovery-set-manifest']=with_digest(positives['recovery-set-manifest'],'manifest_digest','recovery-set-manifest')
-manifest=[]
-for name, value in positives.items():
-    p='positive/'+name+'.json'
-    write(EXAMPLES/p,value)
-    manifest.append({'id':'EX-P-'+name,'path':p,'schema':name+'.schema.json','expected':'Valid',
-                     'validation':'SchemaAndLocalSemantics','purpose':schemas[name]['title']})
+def generate():
+    manifest=[]
+    for name, value in positives.items():
+        p='positive/'+name+'.json'
+        write(EXAMPLES/p,value)
+        manifest.append({'id':'EX-P-'+name,'path':p,'schema':name+'.schema.json','expected':'Valid',
+                         'validation':'SchemaAndLocalSemantics','purpose':schemas[name]['title']})
 
-# Every invalid fixture carries an expected rejection category, so a failure from
-# an unrelated or broken schema resolver cannot be counted as a useful pass.
-def negative(name, schema, mutate, rejection, purpose):
-    value=copy.deepcopy(positives[schema]); mutate(value)
-    p='negative/'+name+'.json';write(EXAMPLES/p,value)
-    manifest.append({'id':'EX-N-'+name,'path':p,'schema':schema+'.schema.json','expected':'Invalid',
-                     'validation':rejection,'purpose':purpose})
+    # Every invalid fixture carries an expected rejection category, so a failure from
+    # an unrelated or broken schema resolver cannot be counted as a useful pass.
+    def negative(name, schema, mutate, rejection, purpose):
+        value=copy.deepcopy(positives[schema]); mutate(value)
+        p='negative/'+name+'.json';write(EXAMPLES/p,value)
+        manifest.append({'id':'EX-N-'+name,'path':p,'schema':schema+'.schema.json','expected':'Invalid',
+                         'validation':rejection,'purpose':purpose})
 
-negative('task-client-task-id','task-submit',lambda v:v.update(task_id='client-forged'),'Schema','Create request must not include server Task ID.')
-negative('task-missing-origin-step','task-submit',lambda v:v['origin_ref'].pop('step_key'),'Schema','Workflow origins need stable step identity.')
-negative('task-wrong-digest','task-submit',lambda v:v.update(task_type='unexpected.changed.v1'),'Digest','Digest covers all business fields.')
-negative('chat-forged-sender','chat-send',lambda v:v.update(sender_principal_id='admin'),'Schema','Sender comes from authenticated identity.')
-negative('chat-missing-client-id','chat-send',lambda v:v.pop('client_send_id'),'Schema','Client send ID is required.')
-negative('chat-number-sequence','chat-accepted',lambda v:v.update(conversation_seq=9007199254740993),'Schema','Persistent sequence must not use JSON number.')
-negative('chat-leading-zero-epoch','chat-accepted',lambda v:v.update(writer_epoch='012'),'Schema','Canonical decimal encoding has no leading zero.')
-negative('chat-counter-overflow','chat-accepted',lambda v:v.update(writer_epoch='18446744073709551616'),'Semantic','u64 semantic upper bound.')
-negative('operation-success-unknown','operation',lambda v:v.update(lifecycle='Succeeded'),'Schema','Unknown effects cannot be successful.')
-negative('task-success-unknown','task',lambda v:v.update(outcome_knowledge='Unknown'),'Schema','Task success requires known effects.')
-negative('run-success-unknown','run',lambda v:v.update(lifecycle='Succeeded'),'Schema','Run success requires known effects.')
-negative('workflow-completed-alias','workflow-run',lambda v:v.update(lifecycle='Completed'),'Schema','Legacy Completed is not a v1 lifecycle.')
-negative('approval-bound-no-operation','approval-use',lambda v:v.pop('operation_id'),'Schema','Bound usage must name its unique Operation.')
-negative('approval-unbound-with-operation','approval-use',lambda v:v.update(binding_status='Unbound'),'Schema','Unbound usage must not retain a bound Operation.')
-negative('permit-self-declared-proof','execution-permit',lambda v:v.update(auth_proof={'mode':'TrustMe'}),'Schema','Only explicit authenticated lookup or signature structures.')
-negative('dataset-null-name','dataset-record',lambda v:v['record'].update(name=None),'Schema','Missing name differs from null.')
-negative('dataset-duplicate-tags','dataset-record',lambda v:v['record'].update(tag=['book','book']),'Schema','Tags have set semantics.')
-negative('dataset-empty-vector','dataset-record',lambda v:v['record'].update(vector=[]),'Schema','Absent vector is not an empty vector.')
-negative('dataset-scored-without-profile','dataset-record',lambda v:v['record'].update(score=0),'Schema','Score zero is valid but must have a scoring profile.')
-negative('readonly-attachment-writes','volume-attachment',lambda v:v.update(requested_access='ReadOnly'),'Schema','A read-only request cannot gain effective writes.')
-negative('revocation-false-complete','revocation-result',lambda v:v.update(status='Complete'),'Semantic','Complete requires all required targets Enforced.')
-negative('quarantine-auto-writes','recovery-status',lambda v:v.update(security_mode='Quarantined',automatic_writes_enabled=True),'Schema','Quarantine cannot enable automatic writes.')
-negative('restore-unknown-delete-share','recovery-status',lambda v:v.update(public_sharing_enabled=True),'Schema','Unknown deletion history blocks automatic public sharing.')
-negative('snapshot-false-final','snapshot-page',lambda v:v.update(next_cursor='more'),'Schema','Final page must have no next cursor.')
-negative('workflow-duplicate-step','workflow-definition',lambda v:v['nodes'].append(copy.deepcopy(v['nodes'][0])),'Semantic','Steps need unique stable IDs.')
-negative('workflow-cycle','workflow-definition',lambda v:v['nodes'][0].update(depends_on=['review']),'Semantic','Base graph must be acyclic.')
-negative('workflow-zero-step-deadline','workflow-definition',lambda v:v['nodes'][0].update(deadline_seconds='0'),'Schema','All step deadlines must be finite positive bounds.')
-def unbounded_loop(v):
-    v['nodes']=[{'kind':'BoundedLoop','step_id':'loop','depends_on':[],'deadline_seconds':'600',
-        'retry_policy':policy,'failure_policy':'Stop','body_definition_ref':rr('bounded-child-definition'),
-        'while_expression':{'kind':'literal','value':True},'budget_ref':rr('budget-root')}]
-negative('workflow-loop-missing-bound','workflow-definition',unbounded_loop,'Schema','A real BoundedLoop node must declare max_iterations.')
-negative('task-success-pending-result','task',lambda v:v['result'].update(availability='Pending'),'Schema','Succeeded cannot retain an unpublished initial result.')
-negative('dispatch-mismatched-task','dispatch-intent',lambda v:v['accepted'].update(request_digest=rr('different')['digest']),'Semantic','Linked receipt must match the exact dispatch intent.')
-negative('runtime-verified-no-evidence','application-manifest',lambda v:v['compatibility_claims'][0].update(capability='RuntimeVerified',result='Passed'),'Schema','A Passed compatibility claim needs actual evidence references.')
-negative('application-no-execution-spec','application-manifest',lambda v:v.pop('release_spec_ref'),'Schema','A release cannot omit its complete executable requirements.')
-negative('application-unbounded-memory','application-release-spec',lambda v:v['resources'].update(memory_max_bytes='0'),'Schema','Memory hard limit must be a positive finite quantity.')
-negative('lookup-found-no-record','task-lookup',lambda v:v.pop('accepted'),'Schema','Found needs the original acceptance receipt.')
-negative('resource-observed-future','resource-envelope',lambda v:v['status'].update(observed_generation='3'),'Semantic','Observed generation cannot exceed desired generation.')
+    negative('task-client-task-id','task-submit',lambda v:v.update(task_id='client-forged'),'Schema','Create request must not include server Task ID.')
+    negative('task-missing-origin-step','task-submit',lambda v:v['origin_ref'].pop('step_key'),'Schema','Workflow origins need stable step identity.')
+    negative('task-wrong-digest','task-submit',lambda v:v.update(task_type='unexpected.changed.v1'),'Digest','Digest covers all business fields.')
+    negative('chat-forged-sender','chat-send',lambda v:v.update(sender_principal_id='admin'),'Schema','Sender comes from authenticated identity.')
+    negative('chat-missing-client-id','chat-send',lambda v:v.pop('client_send_id'),'Schema','Client send ID is required.')
+    negative('chat-number-sequence','chat-accepted',lambda v:v.update(conversation_seq=9007199254740993),'Schema','Persistent sequence must not use JSON number.')
+    negative('chat-leading-zero-epoch','chat-accepted',lambda v:v.update(writer_epoch='012'),'Schema','Canonical decimal encoding has no leading zero.')
+    negative('chat-counter-overflow','chat-accepted',lambda v:v.update(writer_epoch='18446744073709551616'),'Semantic','u64 semantic upper bound.')
+    negative('operation-success-unknown','operation',lambda v:v.update(lifecycle='Succeeded'),'Schema','Unknown effects cannot be successful.')
+    negative('task-success-unknown','task',lambda v:v.update(outcome_knowledge='Unknown'),'Schema','Task success requires known effects.')
+    negative('run-success-unknown','run',lambda v:v.update(lifecycle='Succeeded'),'Schema','Run success requires known effects.')
+    negative('workflow-completed-alias','workflow-run',lambda v:v.update(lifecycle='Completed'),'Schema','Legacy Completed is not a v1 lifecycle.')
+    negative('approval-bound-no-operation','approval-use',lambda v:v.pop('operation_id'),'Schema','Bound usage must name its unique Operation.')
+    negative('approval-unbound-with-operation','approval-use',lambda v:v.update(binding_status='Unbound'),'Schema','Unbound usage must not retain a bound Operation.')
+    negative('permit-self-declared-proof','execution-permit',lambda v:v.update(auth_proof={'mode':'TrustMe'}),'Schema','Only explicit authenticated lookup or signature structures.')
+    negative('dataset-null-name','dataset-record',lambda v:v['record'].update(name=None),'Schema','Missing name differs from null.')
+    negative('dataset-duplicate-tags','dataset-record',lambda v:v['record'].update(tag=['book','book']),'Schema','Tags have set semantics.')
+    negative('dataset-empty-vector','dataset-record',lambda v:v['record'].update(vector=[]),'Schema','Absent vector is not an empty vector.')
+    negative('dataset-scored-without-profile','dataset-record',lambda v:v['record'].update(score=0),'Schema','Score zero is valid but must have a scoring profile.')
+    negative('readonly-attachment-writes','volume-attachment',lambda v:v.update(requested_access='ReadOnly'),'Schema','A read-only request cannot gain effective writes.')
+    negative('revocation-false-complete','revocation-result',lambda v:v.update(status='Complete'),'Semantic','Complete requires all required targets Enforced.')
+    negative('quarantine-auto-writes','recovery-status',lambda v:v.update(security_mode='Quarantined',automatic_writes_enabled=True),'Schema','Quarantine cannot enable automatic writes.')
+    negative('restore-unknown-delete-share','recovery-status',lambda v:v.update(public_sharing_enabled=True),'Schema','Unknown deletion history blocks automatic public sharing.')
+    negative('snapshot-false-final','snapshot-page',lambda v:v.update(next_cursor='more'),'Schema','Final page must have no next cursor.')
+    negative('workflow-duplicate-step','workflow-definition',lambda v:v['nodes'].append(copy.deepcopy(v['nodes'][0])),'Semantic','Steps need unique stable IDs.')
+    negative('workflow-cycle','workflow-definition',lambda v:v['nodes'][0].update(depends_on=['review']),'Semantic','Base graph must be acyclic.')
+    negative('workflow-zero-step-deadline','workflow-definition',lambda v:v['nodes'][0].update(deadline_seconds='0'),'Schema','All step deadlines must be finite positive bounds.')
+    def unbounded_loop(v):
+        v['nodes']=[{'kind':'BoundedLoop','step_id':'loop','depends_on':[],'deadline_seconds':'600',
+            'retry_policy':policy,'failure_policy':'Stop','body_definition_ref':rr('bounded-child-definition'),
+            'while_expression':{'kind':'literal','value':True},'budget_ref':rr('budget-root')}]
+    negative('workflow-loop-missing-bound','workflow-definition',unbounded_loop,'Schema','A real BoundedLoop node must declare max_iterations.')
+    negative('task-success-pending-result','task',lambda v:v['result'].update(availability='Pending'),'Schema','Succeeded cannot retain an unpublished initial result.')
+    negative('dispatch-mismatched-task','dispatch-intent',lambda v:v['accepted'].update(request_digest=rr('different')['digest']),'Semantic','Linked receipt must match the exact dispatch intent.')
+    negative('runtime-verified-no-evidence','application-manifest',lambda v:v['compatibility_claims'][0].update(capability='RuntimeVerified',result='Passed'),'Schema','A Passed compatibility claim needs actual evidence references.')
+    negative('application-no-execution-spec','application-manifest',lambda v:v.pop('release_spec_ref'),'Schema','A release cannot omit its complete executable requirements.')
+    negative('application-unbounded-memory','application-release-spec',lambda v:v['resources'].update(memory_max_bytes='0'),'Schema','Memory hard limit must be a positive finite quantity.')
+    negative('lookup-found-no-record','task-lookup',lambda v:v.pop('accepted'),'Schema','Found needs the original acceptance receipt.')
+    negative('resource-observed-future','resource-envelope',lambda v:v['status'].update(observed_generation='3'),'Semantic','Observed generation cannot exceed desired generation.')
 
-# Recompute checksums on semantic-negative Workflow definitions so graph failures
-# are distinct from changed digests. Invalid structure fixtures need no digest pass.
-for item in manifest:
-    if item['expected']=='Invalid' and item['schema']=='workflow-definition.schema.json' and item['validation']=='Semantic':
-        p=EXAMPLES/item['path'];v=json.loads(p.read_text());write(p,with_digest(v,'definition_digest','workflow-definition'))
+    # Recompute checksums on semantic-negative Workflow definitions so graph failures
+    # are distinct from changed digests. Invalid structure fixtures need no digest pass.
+    for item in manifest:
+        if item['expected']=='Invalid' and item['schema']=='workflow-definition.schema.json' and item['validation']=='Semantic':
+            p=EXAMPLES/item['path'];v=json.loads(p.read_text());write(p,with_digest(v,'definition_digest','workflow-definition'))
 
-# Additional positive fixtures exercise allowed absence/null/zero and big counters.
-scored=copy.deepcopy(positives['dataset-record'])
-scored['record'].update(score=0,vector=[1,0,0],extra_data=None)
-scored['metadata'].update(score_profile_ref=rr('score-profile'),score_source_content_version='content-rev-1',
-    embedding_profile={'profile_ref':rr('embedding-profile'),'model_id':'demo-model','model_version':'model-rev-1',
-        'dimensions':'3','distance':'Cosine','normalization':'UnitL2','source_content_version':'content-rev-1'})
-write(EXAMPLES/'positive/dataset-scored-vector.json',scored)
-manifest.append({'id':'EX-P-dataset-scored-vector','path':'positive/dataset-scored-vector.json',
-                 'schema':'dataset-record.schema.json','expected':'Valid','validation':'SchemaAndLocalSemantics',
-                 'purpose':'score=0, optional vector with version-bound profile, and extra_data=null are valid.'})
-for variant,status in [('expired','Expired'),('indeterminate','Indeterminate')]:
-    v=copy.deepcopy(positives['task-lookup']);v.pop('accepted');v.update(status=status,reason='The authority cannot prove non-acceptance.')
-    write(EXAMPLES/('positive/task-lookup-'+variant+'.json'),v)
-    manifest.append({'id':'EX-P-task-lookup-'+variant,'path':'positive/task-lookup-'+variant+'.json',
-                     'schema':'task-lookup.schema.json','expected':'Valid','validation':'SchemaAndLocalSemantics',
-                     'purpose':'No automatic retry is inferred from this lookup status.'})
+    # Additional positive fixtures exercise allowed absence/null/zero and big counters.
+    scored=copy.deepcopy(positives['dataset-record'])
+    scored['record'].update(score=0,vector=[1,0,0],extra_data=None)
+    scored['metadata'].update(score_profile_ref=rr('score-profile'),score_source_content_version='content-rev-1',
+        embedding_profile={'profile_ref':rr('embedding-profile'),'model_id':'demo-model','model_version':'model-rev-1',
+            'dimensions':'3','distance':'Cosine','normalization':'UnitL2','source_content_version':'content-rev-1'})
+    write(EXAMPLES/'positive/dataset-scored-vector.json',scored)
+    manifest.append({'id':'EX-P-dataset-scored-vector','path':'positive/dataset-scored-vector.json',
+                     'schema':'dataset-record.schema.json','expected':'Valid','validation':'SchemaAndLocalSemantics',
+                     'purpose':'score=0, optional vector with version-bound profile, and extra_data=null are valid.'})
+    for variant,status in [('expired','Expired'),('indeterminate','Indeterminate')]:
+        v=copy.deepcopy(positives['task-lookup']);v.pop('accepted');v.update(status=status,reason='The authority cannot prove non-acceptance.')
+        write(EXAMPLES/('positive/task-lookup-'+variant+'.json'),v)
+        manifest.append({'id':'EX-P-task-lookup-'+variant,'path':'positive/task-lookup-'+variant+'.json',
+                         'schema':'task-lookup.schema.json','expected':'Valid','validation':'SchemaAndLocalSemantics',
+                         'purpose':'No automatic retry is inferred from this lookup status.'})
 
-write(EXAMPLES/'manifest.json',{'schema_version':'1.0.0','scope':'DocumentationFixtureValidationOnly','examples':manifest})
-vectors=[]
-for name,field in [('task-submit','request_digest'),('chat-send','content_digest'),('operation-plan','plan_digest'),('workflow-definition','definition_digest'),('recovery-set-manifest','manifest_digest')]:
-    payload=copy.deepcopy(positives[name]);expected=payload.pop(field)
-    vectors.append({'contract':name,'digest_field':field,'domain_prefix':'psios/'+name+'/1\n',
-                    'payload':payload,'canonical_utf8':restricted_jcs(payload).decode(),
-                    'expected_digest':expected,'scope':'ASCII object keys and safe integer number subset; not complete RFC8785 conformance.'})
-write(EXAMPLES/'digest-vectors.json',{'schema_version':'1.0.0','vectors':vectors})
-for name, schema in schemas.items(): write(SCHEMA/(name+'.schema.json'),schema)
-write(SCHEMA/'catalog.json',{'schema_version':'1.0.0','namespace':BASE,
-    'binding':'Logical JSON contracts; HTTP/RPC transport and backend implementation are not supplied.',
-    'contracts':[{'name':n,'path':n+'.schema.json','title':s['title']} for n,s in schemas.items()]})
+    write(EXAMPLES/'manifest.json',{'schema_version':'1.0.0','scope':'DocumentationFixtureValidationOnly','examples':manifest})
+    vectors=[]
+    for name,field in [('task-submit','request_digest'),('chat-send','content_digest'),('operation-plan','plan_digest'),('workflow-definition','definition_digest'),('recovery-set-manifest','manifest_digest')]:
+        payload=copy.deepcopy(positives[name]);expected=payload.pop(field)
+        vectors.append({'contract':name,'digest_field':field,'domain_prefix':'psios/'+name+'/1\n',
+                        'payload':payload,'canonical_utf8':restricted_jcs(payload).decode(),
+                        'expected_digest':expected,'scope':'ASCII object keys and safe integer number subset; not complete RFC8785 conformance.'})
+    write(EXAMPLES/'digest-vectors.json',{'schema_version':'1.0.0','vectors':vectors})
+    for name, schema in schemas.items(): write(SCHEMA/(name+'.schema.json'),schema)
+    write(SCHEMA/'catalog.json',{'schema_version':'1.0.0','namespace':BASE,
+        'binding':'Logical JSON contracts; HTTP/RPC transport and backend implementation are not supplied.',
+        'contracts':[{'name':n,'path':n+'.schema.json','title':s['title']} for n,s in schemas.items()]})
+    emit(json.dumps({'schemas':len(schemas),'positive_examples':sum(x['expected']=='Valid' for x in manifest),
+                      'negative_examples':sum(x['expected']=='Invalid' for x in manifest),'digest_vectors':len(vectors)}))
+
+
 def discard_stdout():
     """Point stdout at /dev/null so a failed buffer cannot re-raise while exiting."""
     try:
@@ -862,11 +868,31 @@ def stdout_error(error):
     return f'cannot write result to stdout: {error.strerror or error} (os error {error.errno})'
 
 
-if __name__=='__main__':
+def emit(text):
     try:
-        print(json.dumps({'schemas':len(schemas),'positive_examples':sum(x['expected']=='Valid' for x in manifest),
-                          'negative_examples':sum(x['expected']=='Invalid' for x in manifest),'digest_vectors':len(vectors)}))
+        print(text)
+    except OSError as error:
+        discard_stdout()
+        sys.exit(stdout_error(error))
+
+
+def flush_stdout():
+    try:
         sys.stdout.flush()
     except OSError as error:
         discard_stdout()
         sys.exit(stdout_error(error))
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    generate()
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except SystemExit:
+        flush_stdout()
+        raise
+    flush_stdout()

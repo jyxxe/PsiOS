@@ -13,6 +13,11 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "build-portable-core"
 
 
 class PortableCoreOutputTest(unittest.TestCase):
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.checkout, "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", *args],
+                       check=True, capture_output=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="psios-portable-output-")
         self.addCleanup(temporary.cleanup)
@@ -27,9 +32,7 @@ class PortableCoreOutputTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture\n")
         for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "fixture")):
-            subprocess.run(["git", "-C", self.checkout, "-c", "user.name=Test",
-                            "-c", "user.email=test@example.invalid", *args],
-                           check=True, capture_output=True)
+            self.git(*args)
 
         bin_dir = self.work / "bin"
         bin_dir.mkdir()
@@ -59,7 +62,8 @@ import tarfile
 
 with open(os.environ['PSIOS_PORTABLE_TEST_LOG'], 'a') as log:
     log.write('docker\\n')
-sys.stdin.buffer.read()
+with open(os.path.join(os.environ['PSIOS_PORTABLE_TEST_ROOT'], 'context.tar'), 'wb') as context:
+    context.write(sys.stdin.buffer.read())
 option = sys.argv[sys.argv.index('--output') + 1]
 # Buildx parses this CSV with go-csvvalue and rejects fields without '='.
 fields = next(csv.reader([option]))
@@ -151,6 +155,37 @@ with tarfile.open(settings['dest'], 'w') as archive:
         result = self.run_tool(parent / "core.tar.gz", CARGO_HTTP_CAINFO=str(ca))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"secret cargo_ca {ca}", self.log.read_text())
+
+    def test_archive_modes_are_independent_of_git_tar_umask(self):
+        images = self.checkout / "images"
+        for tree, files in (("rescue", ("README.txt", "base.json", "inspect.py", "init")),
+                            ("native", ("README.txt", "init", "bundle-layout"))):
+            directory = images / tree
+            directory.mkdir(parents=True)
+            for name in files:
+                path = directory / name
+                path.write_text("root-files-v1\n" if name == "bundle-layout" else "fixture\n")
+                path.chmod(0o755 if name in ("init", "inspect.py") else 0o644)
+        (self.checkout / "crates/fixture").chmod(0o755)
+        self.git("add", "images", "crates/fixture")
+        self.git("commit", "-qm", "include executable and data files")
+
+        for mask in ("0002", "0077"):
+            with self.subTest(mask=mask):
+                self.git("config", "tar.umask", mask)
+                output = self.work / f"core-{mask}.tar.gz"
+                result = self.run_tool(output)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with tarfile.open(self.work / "context.tar") as context:
+                    self.assertEqual(context.getmember("crates/fixture").mode, 0o775)
+                    self.assertEqual(context.getmember("Cargo.lock").mode, 0o664)
+                with tarfile.open(output, "r:gz") as archive:
+                    for tree in ("native", "rescue"):
+                        self.assertEqual(archive.getmember(f"{tree}/init").mode, 0o755)
+                        self.assertEqual(archive.getmember(f"{tree}/README.txt").mode, 0o644)
+
+        self.assertEqual((self.work / "core-0002.tar.gz").read_bytes(),
+                         (self.work / "core-0077.tar.gz").read_bytes())
 
     def test_existing_archive_is_preserved(self):
         archive = self.work / "core.tar.gz"

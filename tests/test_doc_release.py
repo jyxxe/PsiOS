@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 
 RELEASES = Path(__file__).resolve().parents[1] / "docs/releases"
+TOOLS = Path(__file__).resolve().parents[1] / "docs/v1/tools"
 spec = importlib.util.spec_from_file_location("psios_docs_release", RELEASES / "restore_v1.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
@@ -202,3 +204,108 @@ class DocumentationReleaseTests(unittest.TestCase):
             (docs / "chapter").symlink_to(other)
             with self.assertRaisesRegex(RuntimeError, "indirect"):
                 release.verify_tree(docs, {"chapter": release.digest(other.read_bytes())})
+
+    def test_contract_builder_handles_help_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            for options, code in ((["-h"], 0), (["--help"], 0), (["--unknown"], 2)):
+                with self.subTest(options=options):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(tool), *options],
+                        cwd=root, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertIn("usage: build_contracts.py",
+                                  result.stdout if code == 0 else result.stderr)
+                    self.assertFalse((root / "schemas").exists())
+                    self.assertFalse((root / "examples").exists())
+
+    def test_contract_builder_without_options_still_generates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(tool)],
+                cwd=root, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {
+                "schemas": 33, "positive_examples": 35,
+                "negative_examples": 35, "digest_vectors": 5,
+            })
+            self.assertTrue((root / "schemas" / "catalog.json").is_file())
+            self.assertTrue((root / "examples" / "manifest.json").is_file())
+
+    def test_contract_builder_options_preserve_existing_fixture_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            schema = root / "schemas" / "catalog.json"
+            schema.parent.mkdir()
+            schema.write_text('{"existing": "schema"}\n', encoding="utf-8")
+            example = root / "examples" / "manifest.json"
+            example.parent.mkdir()
+            example.write_text('{"existing": "example"}\n', encoding="utf-8")
+            expected = {"schemas/catalog.json": schema.read_bytes(),
+                        "examples/manifest.json": example.read_bytes()}
+            for options in (["-h"], ["--help"], ["--unknown"]):
+                with self.subTest(options=options):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(tool), *options],
+                        cwd=root, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertIn(result.returncode, (0, 2), result.stderr)
+                    files = {
+                        path.relative_to(root).as_posix(): path.read_bytes()
+                        for path in root.rglob("*") if path.is_file()
+                        and path != tool
+                    }
+                    self.assertEqual(files, expected)
+
+    def test_contract_builder_help_stdout_failure_keeps_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            for options in (["-h"], ["--help"]):
+                with self.subTest(options=options):
+                    read, write = os.pipe()
+                    os.close(read)
+                    try:
+                        result = subprocess.run(
+                            [sys.executable, "-I", "-B", str(tool), *options],
+                            cwd=root, stdout=write, stderr=subprocess.PIPE, timeout=30,
+                        )
+                    finally:
+                        os.close(write)
+                    lines = result.stderr.decode().splitlines()
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertRegex(lines[0], r"^cannot write result to stdout: .+ \(os error \d+\)$")
+                    self.assertNotIn("Traceback", result.stderr.decode())
+                    self.assertFalse((root / "schemas").exists())
+                    self.assertFalse((root / "examples").exists())
+
+    def test_contract_builder_file_error_is_not_reported_as_stdout_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            (root / "schemas").write_text("not a directory", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(tool)],
+                cwd=root, capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cannot write result to stdout", result.stderr)
+            self.assertIn("schemas", result.stderr)
+            self.assertEqual((root / "schemas").read_text(encoding="utf-8"), "not a directory")

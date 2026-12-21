@@ -20927,15 +20927,19 @@
 </table></div>
 <h2 id="doc-tools-README-修改后重建">修改后重建</h2>
 <div class="sourceCode" id="doc-tools-README-cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="doc-tools-README-cb1-1"><a href="#doc-tools-README-cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_contracts.py</span>
-<span id="doc-tools-README-cb1-2"><a href="#doc-tools-README-cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py</span>
-<span id="doc-tools-README-cb1-3"><a href="#doc-tools-README-cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py <span class="at">--report</span> validation-report.json</span>
-<span id="doc-tools-README-cb1-4"><a href="#doc-tools-README-cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--seal</span></span>
-<span id="doc-tools-README-cb1-5"><a href="#doc-tools-README-cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py</span>
-<span id="doc-tools-README-cb1-6"><a href="#doc-tools-README-cb1-6" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--zip</span> ../PsiOS-v1.0.0-docs-2026-11-22.zip</span></code></pre></div>
+<span id="doc-tools-README-cb1-2"><a href="#doc-tools-README-cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> migration/rebuild_legacy_registry.py</span>
+<span id="doc-tools-README-cb1-3"><a href="#doc-tools-README-cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py</span>
+<span id="doc-tools-README-cb1-4"><a href="#doc-tools-README-cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py <span class="at">--report</span> validation-report.json</span>
+<span id="doc-tools-README-cb1-5"><a href="#doc-tools-README-cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--seal</span></span>
+<span id="doc-tools-README-cb1-6"><a href="#doc-tools-README-cb1-6" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/validate_package.py</span>
+<span id="doc-tools-README-cb1-7"><a href="#doc-tools-README-cb1-7" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--zip</span> ../PsiOS-v1.0.0-docs-2026-11-22.zip</span></code></pre></div>
+<p><code>rebuild_legacy_registry.py</code> 生成的 <code>registries/legacy-requirements.json</code> 是构建产物，不入 git；新检出必须先运行这一步，否则 <code>build_package.py</code> 与 <code>validate_package.py</code> 会拒绝继续。</p>
 <p>修改Schema生成器后应检查是否有退役样例，不能留未列入manifest的旧反例。不要手改生成的合订本、HTML或需求索引形成第二权威。原始archive保持字节不变。</p>
 <h2 id="doc-tools-README-实际检查范围">实际检查范围</h2>
 <p>严格JSON读取、Schema语法/本地ref、正反例与拒绝层次、无损计数范围、夹具摘要向量、局部关系/依赖图、规范ID、链接、注册表定位、产品计划仍NotRun、原文定义切片与归档SHA、最终交付清单。未覆盖的签名真实性、分布式并发、真实fencing、断电、硬件、协议互通和性能在报告中明确列为NotProven。</p>
 <p>历史映射中的原文切片对应 2026-11-22 封存交付。仓库检出会离线读取并校验同级 releases 目录的五个分段。单独分发修订版时，使用 <code>python tools/validate_package.py --original-delivery /path/to/PsiOS-v1.0.0-docs-2026-11-22.zip</code> 复核历史切片。当前分章和来源副本分别按当前清单核验。</p>
+<p>重打独立分发的修订包时，将同一份原始 ZIP 交给打包器；<code>--original-delivery</code> 仅与 <code>--zip</code> 一起使用，并按调用时的当前目录解析。原件应放在包目录之外，避免被收入修订包。指定原件缺失或 SHA-256 不符时，校验失败，打包器不发布本次 ZIP；不指定时仍按上述默认规则选择历史来源。</p>
+<div class="sourceCode" id="doc-tools-README-cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="doc-tools-README-cb2-1"><a href="#doc-tools-README-cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> tools/build_package.py <span class="at">--zip</span> ../PsiOS-v1-revised.zip <span class="at">--original-delivery</span> ../PsiOS-v1.0.0-docs-2026-11-22.zip</span></code></pre></div>
 </section>
 <section class="document" id="doc-NOTICE" data-title="来源与使用说明"><p class="source-path">NOTICE.md</p><h1 id="doc-NOTICE-来源与使用说明">来源与使用说明</h1>
 <p>本包是PsiOS项目的设计文档交付，不是安装介质或已验证软件发行版。项目规划文件与技术规范保留可追溯修订信息；所有依赖遵循各自许可证及其适用范围。本包不授予超出许可证的任何权利。</p>

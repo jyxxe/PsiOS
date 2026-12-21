@@ -74,7 +74,9 @@ class OfflineReaderSections(unittest.TestCase):
             tools.mkdir()
             shutil.copyfile(PACKAGE / "tools/build_package.py", tools / "build_package.py")
             # compile_readers doesn't use the schema or historic-delivery validator.
-            (tools / "validate_package.py").write_text("requirements = strict_load = None\n")
+            (tools / "validate_package.py").write_text(
+                "def load_legacy_registry(root): return {}\n"
+                "requirements = strict_load = None\n")
             docs = root / "docs"
             docs.mkdir()
             (docs / "one.md").write_text("# 甲章\n\n## 共同标题\n\n## 共同标题\n", encoding="utf-8")

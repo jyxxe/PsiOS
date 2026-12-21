@@ -19,7 +19,7 @@ case "$2" in
     */) printf "output archive path must not end with '/': %s\n" "$2" >&2; exit 2 ;;
 esac
 if [ -e "$2" ] || [ -L "$2" ]; then
-    echo "output already exists" >&2
+    printf 'output archive already exists: %s\n' "$2" >&2
     exit 2
 fi
 

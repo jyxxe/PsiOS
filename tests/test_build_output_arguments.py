@@ -76,6 +76,37 @@ exit 1
                     self.assertEqual(sorted(path.name for path in self.work.iterdir()), ["bin"],
                                      "help must not create output or staging entries")
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory write permissions")
+    def test_portable_core_rejects_an_unwritable_output_parent(self):
+        parent = self.work / "readonly"
+        parent.mkdir()
+        parent.chmod(0o555)
+        self.addCleanup(parent.chmod, 0o755)
+        result = self.run_tool("build-portable-core", str(parent / "core.tar.gz"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "", result.stdout)
+        self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+        self.assertIn(
+            f"cannot create a directory in the output parent: {parent}", result.stderr)
+        self.assertNotIn("mktemp", result.stderr)
+        self.assertEqual(list(parent.iterdir()), [])
+        if self.log.exists():
+            calls = self.log.read_text()
+            self.assertNotIn("docker", calls)
+            self.assertNotIn("dpkg-buildpackage", calls)
+
+    def test_local_inference_names_an_existing_output_before_building(self):
+        archive = self.work / "engine.tar.gz"
+        archive.write_bytes(b"existing archive")
+        result = self.run_tool(
+            "build-local-inference", self.work / "absent-source.tar.gz", archive)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "", result.stdout)
+        self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+        self.assertIn(f"output archive already exists: {archive}", result.stderr)
+        self.assertEqual(archive.read_bytes(), b"existing archive")
+        self.assertFalse(self.log.exists(), "no build command may run for an existing output path")
+
 
 if __name__ == "__main__":
     unittest.main()

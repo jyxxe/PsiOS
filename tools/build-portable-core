@@ -23,7 +23,7 @@ if [[ -z $revision ]]; then
     exit 2
 fi
 if [[ -e $1 || -L $1 ]]; then
-    echo "output already exists" >&2
+    printf 'output archive already exists: %s\n' "$1" >&2
     exit 2
 fi
 parent=$(dirname -- "$1")
@@ -32,11 +32,14 @@ if ! output_parent=$(realpath -e -- "$parent" 2>/dev/null) || [[ ! -d $output_pa
     exit 2
 fi
 output="$output_parent/$(basename -- "$1")"
+if ! work=$(mktemp -d -- "$output_parent/.psios-portable.XXXXXXXX" 2>/dev/null); then
+    printf 'cannot create a directory in the output parent: %s\n' "$output_parent" >&2
+    exit 2
+fi
+trap 'rm -rf -- "$work"' EXIT
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$repo" rev-parse --verify --end-of-options "${revision}^{commit}")
 epoch=$(git -C "$repo" show -s --format=%ct "$sha")
-work=$(mktemp -d -- "$output_parent/.psios-portable.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
 # Buildx parses --output and --secret as CSV (go-csvvalue), so a comma in a
 # single value would split the field. Quote each affected field as one CSV value.
 csv_field() {

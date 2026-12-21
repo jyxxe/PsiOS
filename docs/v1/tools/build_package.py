@@ -332,14 +332,12 @@ def rewrite_links(text,source,mode,included):
     return LINK.sub(one,text)
 
 
-def compile_readers():
+def compile_readers(pandoc):
     parts=doc_order();included=set(parts)
     combined=['# PsiOS v1 完整文档合订本\n',
         '文档版本1.0.0 · 2026-11-22。由当前分章及配套ADR、运维、验收和迁移资料自动生成；字段Schema和原始来源另见同包对应目录。勿独立修改此派生本。\n',
         '链接指向同包原始分章或证据文件，避免不同章节同名锚点混淆。\n']
     body=[];nav=[]
-    pandoc=shutil.which('pandoc')
-    if not pandoc:raise SystemExit('Pandoc is required to regenerate the offline HTML.')
     for p in parts:
         title=p.read_text(encoding='utf-8').splitlines()[0].lstrip('# ')
         raw=p.read_text(encoding='utf-8')
@@ -523,9 +521,12 @@ def main():
     load_legacy_registry(ROOT)
     if args.seal:seal();return
     if args.zip:make_zip(args.zip, args.original_delivery);return
+    # Fail before any derived file or the manifest is touched when HTML cannot be rebuilt.
+    pandoc=shutil.which('pandoc')
+    if not pandoc:raise SystemExit('Pandoc is required to regenerate the offline HTML.')
     # A prior seal necessarily becomes obsolete when derived documents change.
     (ROOT/'MANIFEST.sha256').unlink(missing_ok=True)
-    normalize_tables();stats=regenerate_indexes();create_readme(stats);directory();compile_readers()
+    normalize_tables();stats=regenerate_indexes();create_readme(stats);directory();compile_readers(pandoc)
     print(json.dumps({'docs':len(list((ROOT/'docs').glob('*.md'))),'requirements':len(stats[0]),
                       'test_plans':len(stats[1]),'findings':len(stats[2]),'references':len(stats[3]),
                       'complete_markdown_bytes':(ROOT/'PsiOS-v1-complete.md').stat().st_size,

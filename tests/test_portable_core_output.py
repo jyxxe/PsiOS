@@ -192,7 +192,7 @@ with tarfile.open(settings['dest'], 'w') as archive:
         archive.write_bytes(b"existing archive")
         result = self.run_tool(archive)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("output already exists", result.stderr)
+        self.assertIn(f"output archive already exists: {archive}", result.stderr)
         self.assertEqual(archive.read_bytes(), b"existing archive")
         self.assertFalse(self.log.exists(), "neither mktemp nor Docker should run")
 

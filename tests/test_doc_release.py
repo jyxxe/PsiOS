@@ -268,3 +268,44 @@ class DocumentationReleaseTests(unittest.TestCase):
                         and path != tool
                     }
                     self.assertEqual(files, expected)
+
+    def test_contract_builder_help_stdout_failure_keeps_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            for options in (["-h"], ["--help"]):
+                with self.subTest(options=options):
+                    read, write = os.pipe()
+                    os.close(read)
+                    try:
+                        result = subprocess.run(
+                            [sys.executable, "-I", "-B", str(tool), *options],
+                            cwd=root, stdout=write, stderr=subprocess.PIPE, timeout=30,
+                        )
+                    finally:
+                        os.close(write)
+                    lines = result.stderr.decode().splitlines()
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertRegex(lines[0], r"^cannot write result to stdout: .+ \(os error \d+\)$")
+                    self.assertNotIn("Traceback", result.stderr.decode())
+                    self.assertFalse((root / "schemas").exists())
+                    self.assertFalse((root / "examples").exists())
+
+    def test_contract_builder_file_error_is_not_reported_as_stdout_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            (root / "schemas").write_text("not a directory", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(tool)],
+                cwd=root, capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("cannot write result to stdout", result.stderr)
+            self.assertIn("schemas", result.stderr)
+            self.assertEqual((root / "schemas").read_text(encoding="utf-8"), "not a directory")

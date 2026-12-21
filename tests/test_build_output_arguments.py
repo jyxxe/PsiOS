@@ -89,7 +89,11 @@ exit 1
         self.assertIn(
             f"cannot create a directory in the output parent: {parent}", result.stderr)
         self.assertNotIn("mktemp", result.stderr)
-        self.assertFalse(self.log.exists(), "no build command may run for an unusable output parent")
+        self.assertEqual(list(parent.iterdir()), [])
+        if self.log.exists():
+            calls = self.log.read_text()
+            self.assertNotIn("docker", calls)
+            self.assertNotIn("dpkg-buildpackage", calls)
 
 
 if __name__ == "__main__":

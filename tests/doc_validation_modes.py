@@ -519,6 +519,9 @@ class DocumentationGeneratorStdout(StdoutFailureAssertions):
             manifest = root / "MANIFEST.sha256"
             sentinel = "0" * 64 + "  README.md\n"
             manifest.write_text(sentinel, encoding="utf-8")
+            registry = root / "registries" / "legacy-requirements.json"
+            registry.parent.mkdir()
+            registry.write_text("{}\n", encoding="utf-8")
             empty_path = Path(directory) / "empty-bin"
             empty_path.mkdir()
 
@@ -532,6 +535,10 @@ class DocumentationGeneratorStdout(StdoutFailureAssertions):
             self.assertNotIn("Traceback", result.stderr)
             self.assertIn("Pandoc", result.stderr)
             self.assertEqual(manifest.read_text(encoding="utf-8"), sentinel)
+            self.assertEqual(sorted(path.relative_to(root).as_posix() for path in root.rglob("*")
+                                    if path.is_file()),
+                             ["MANIFEST.sha256", "registries/legacy-requirements.json",
+                              "tools/build_package.py", "tools/validate_package.py"])
 
 
 if __name__ == "__main__":

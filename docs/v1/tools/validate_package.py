@@ -77,19 +77,20 @@ def strict_load(path):
     return value
 
 def load_legacy_registry(root):
-    """Read the generated legacy registry, naming the generator when it is absent.
+    """Read the sealed legacy registry, naming the restore command when it is absent.
 
-    legacy-requirements.json is produced by migration/rebuild_legacy_registry.py
-    and is not tracked in git, so a fresh checkout fails here without it.
+    legacy-requirements.json is restored from the release ZIP by
+    docs/releases/restore_v1.py and is not tracked in git, so a fresh checkout
+    fails here without it.
     """
     path=root/'registries'/'legacy-requirements.json'
     try:
         return strict_load(path)
     except FileNotFoundError:
-        sys.stderr.write(f"missing generated legacy registry {path}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
+        sys.stderr.write(f"missing sealed legacy registry {path}; from the repository root run 'python3 docs/releases/restore_v1.py' first\n")
         raise SystemExit(2)
     except OSError as error:
-        sys.stderr.write(f"cannot read legacy registry {path}: {error.strerror}; run 'python3 migration/rebuild_legacy_registry.py' from {root} first\n")
+        sys.stderr.write(f"cannot read sealed legacy registry {path}: {error.strerror}; from the repository root run 'python3 docs/releases/restore_v1.py' first\n")
         raise SystemExit(2)
 
 

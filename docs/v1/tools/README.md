@@ -11,13 +11,12 @@
 | validate_package.py | 默认只读检查；--report只写指定文档验证报告 |
 | build_package.py --seal | 最后生成MANIFEST.sha256，明确排除其自身 |
 | build_package.py --zip PATH | 先完整校验，再创建单一PsiOS-v1顶层目录的ZIP并检查CRC/路径 |
-| ../migration/rebuild_legacy_registry.py | 从已归档原文重建旧编号及定位映射；输入路径见脚本说明 |
+| ../migration/rebuild_legacy_registry.py | 从已归档原文重建旧编号及定位映射；默认只读演练，--write/--json 显式写入，详见 ../migration/README.md |
 
 ## 修改后重建
 
 ```bash
 python tools/build_contracts.py
-python migration/rebuild_legacy_registry.py
 python tools/build_package.py
 python tools/validate_package.py --report validation-report.json
 python tools/build_package.py --seal
@@ -25,7 +24,7 @@ python tools/validate_package.py
 python tools/build_package.py --zip ../PsiOS-v1.0.0-docs-2026-11-22.zip
 ```
 
-`rebuild_legacy_registry.py` 生成的 `registries/legacy-requirements.json` 是构建产物，不入 git；新检出必须先运行这一步，否则 `build_package.py` 与 `validate_package.py` 会拒绝继续。
+`registries/legacy-requirements.json` 与原始 archive 是封印发布件，不入 git；新检出先按 `docs/releases/README.md` 从仓库根目录运行 `python3 docs/releases/restore_v1.py` 恢复缺失的封印文件，否则 `build_package.py` 与 `validate_package.py` 会拒绝继续。迁移工具默认只读演练，不要就地覆盖封印登记表；核对或更新迁移表/机器登记时使用 `python migration/rebuild_legacy_registry.py --check`、`--write` 或 `--json PATH`，详见 `../migration/README.md`。
 
 修改Schema生成器后应检查是否有退役样例，不能留未列入manifest的旧反例。不要手改生成的合订本、HTML或需求索引形成第二权威。原始archive保持字节不变。
 

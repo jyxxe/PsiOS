@@ -198,7 +198,7 @@ class DocumentationValidationModes(unittest.TestCase):
             broken.write_bytes(b"not a zip")
             cases = {
                 "missing": (Path(directory) / "absent.zip", "No such file or directory"),
-                "directory": (Path(directory), "Is a directory"),
+                "directory": (Path(directory), "must be a regular file"),
                 "broken": (broken, "SHA-256 mismatch"),
             }
             for label, (delivery, reason) in cases.items():

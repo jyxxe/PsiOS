@@ -240,3 +240,31 @@ class DocumentationReleaseTests(unittest.TestCase):
             })
             self.assertTrue((root / "schemas" / "catalog.json").is_file())
             self.assertTrue((root / "examples" / "manifest.json").is_file())
+
+    def test_contract_builder_options_preserve_existing_fixture_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "tools" / "build_contracts.py"
+            tool.parent.mkdir()
+            shutil.copyfile(TOOLS / "build_contracts.py", tool)
+            schema = root / "schemas" / "catalog.json"
+            schema.parent.mkdir()
+            schema.write_text('{"existing": "schema"}\n', encoding="utf-8")
+            example = root / "examples" / "manifest.json"
+            example.parent.mkdir()
+            example.write_text('{"existing": "example"}\n', encoding="utf-8")
+            expected = {"schemas/catalog.json": schema.read_bytes(),
+                        "examples/manifest.json": example.read_bytes()}
+            for options in (["-h"], ["--help"], ["--unknown"]):
+                with self.subTest(options=options):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-B", str(tool), *options],
+                        cwd=root, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertIn(result.returncode, (0, 2), result.stderr)
+                    files = {
+                        path.relative_to(root).as_posix(): path.read_bytes()
+                        for path in root.rglob("*") if path.is_file()
+                        and path != tool
+                    }
+                    self.assertEqual(files, expected)

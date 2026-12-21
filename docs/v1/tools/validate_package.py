@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 import zipfile
 from collections import Counter
@@ -134,8 +135,15 @@ def historical_sources(paths, delivery=None):
         return {path: (ROOT / path).read_text(encoding='utf-8').splitlines() for path in paths}
     data = io.BytesIO()
     expected_size = 5566788
+    def nonblocking_open(path, flags):
+        return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))
+
     for part in inputs:
-        with part.open('rb') as source:
+        if not stat.S_ISREG(part.stat().st_mode):
+            raise ValueError(f'Original delivery input must be a regular file: {part}')
+        with open(part, 'rb', opener=nonblocking_open) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError(f'Original delivery input must be a regular file: {part}')
             data.write(source.read(expected_size - data.tell() + 1))
         if data.tell() > expected_size:
             raise ValueError('Original delivery exceeds its published length')

@@ -105,6 +105,21 @@ class LegacyRegistryRebuildTests(unittest.TestCase):
         self.assertNotEqual(drifted.returncode, 0)
         self.assertIn(changed["legacy_id"], drifted.stderr)
 
+    def test_json_refuses_the_sealed_register_path(self):
+        sealed = b"sealed release register\n"
+        (self.package / REGISTER).write_bytes(sealed)
+        alias = self.package / "alias.json"
+        alias.symlink_to(self.package / REGISTER)
+        for target in (REGISTER, str(self.package / REGISTER), "alias.json"):
+            with self.subTest(target=target):
+                result = self.run_tool("--write", "--json", target)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn("sealed legacy registry", result.stderr)
+                self.assertEqual((self.package / REGISTER).read_bytes(), sealed)
+                self.assertFalse((self.package / REQUIREMENTS).exists())
+                self.assertFalse((self.package / TESTS).exists())
+
     def test_check_accepts_the_sealed_release_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

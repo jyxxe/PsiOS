@@ -10,8 +10,9 @@ Run from any directory. The default invocation is a read-only dry run:
 
 registries/legacy-requirements.json is a sealed release artifact restored from
 the v1 delivery, so the tool never rewrites it in place: pass an explicit
---json target instead. That keeps docs/releases/restore_v1.py --verify-current
-from rejecting a regenerated copy.
+--json target instead, and arguments naming that sealed path (including via a
+relative path, absolute path, or symlink) are rejected. That keeps
+docs/releases/restore_v1.py --verify-current from rejecting a regenerated copy.
 The explicit migration map is reviewed documentation, not an inferred code test.
 """
 from __future__ import annotations
@@ -353,8 +354,12 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--write",action="store_true",help="write the two Markdown migration tables into the package")
     mode.add_argument("--check",action="store_true",help="compare the committed Markdown tables and machine register with generated output and exit 1 on drift")
-    parser.add_argument("--json",metavar="PATH",help="write the machine register to PATH; the packaged registries/legacy-requirements.json is never rewritten in place")
+    parser.add_argument("--json",metavar="PATH",help="write the machine register to PATH; the sealed registries/legacy-requirements.json path is rejected")
     args=parser.parse_args()
+    if args.json is not None:
+        sealed=(ROOT/"registries/legacy-requirements.json").resolve()
+        if Path(args.json).resolve()==sealed:
+            raise SystemExit(f"--json refuses to overwrite the sealed legacy registry: {sealed}")
     index_documents()
     summary,registry,requirement_md,test_md=build()
     print(json.dumps(summary,ensure_ascii=False,indent=2))

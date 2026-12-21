@@ -51,7 +51,7 @@ python migration/rebuild_legacy_registry.py
 
 默认是只读演练：读取 `sources/archive/` 与 `docs/`，校验归档文本 SHA-256，展开编号、重建原句位置，检查显式映射的新条款/测试存在，打印汇总，但不写任何文件。`--write` 才会重写 `migration/legacy-requirements.md` 与 `migration/legacy-tests.md`；`--json PATH` 把机器登记写到显式路径。
 
-**不要就地覆盖 `registries/legacy-requirements.json`。** 它是封印发布件，由 `docs/releases/restore_v1.py` 从 v1 交付 ZIP 恢复，且只接受固定摘要；就地重生成会让 `--verify-current` 以 `Refusing to overwrite modified file` 失败。需要核对机器登记时，用 `--json /tmp/legacy-requirements.json` 输出到包外再比对。
+**不要就地覆盖 `registries/legacy-requirements.json`。** 它是封印发布件，由 `docs/releases/restore_v1.py` 从 v1 交付 ZIP 恢复，且只接受固定摘要；就地重生成会让 `--verify-current` 以 `Refusing to overwrite modified file` 失败。需要核对机器登记时，用 `--json /tmp/legacy-requirements.json` 输出到包外再比对。`--json` 参数若解析到该封印路径（含相对路径、绝对路径或符号链接），脚本会以非零码拒绝且不写任何文件。
 
 脚本只使用 Python 标准库，不访问网络、不安装运行时依赖。若把 `--write` 或 `--json` 的结果入库，必须同步重建派生合订本并重新封印 `MANIFEST.sha256`，否则发布校验会失败。手工维护的映射仍需语义复核；脚本不会以关键词相似度自动批准迁移。
 

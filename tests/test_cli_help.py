@@ -50,6 +50,17 @@ class HelpOutput(unittest.TestCase):
                 self.assertTrue(result.stdout.splitlines()[0].startswith(f"{binary} "),
                                 result.stdout)
 
+    def test_service_uid_help_identifies_the_daemon(self):
+        binaries = Path(os.environ.get("PSIOS_TEST_BIN_DIR", "target/debug")).resolve()
+        for binary in ("psiosctl", "psios-mcp"):
+            with self.subTest(binary=binary):
+                help_text = subprocess.check_output(
+                    [binaries / binary, "--help"], text=True, timeout=2)
+                self.assertRegex(
+                    help_text,
+                    r"--service-uid <SERVICE_UID>\s+Expected UID of the daemon on the Unix socket\b",
+                )
+
     def assert_stdout_failure_contract(self, result):
         self.assertEqual(result.returncode, 1, result)
         self.assertIn(b"cannot write result to stdout", result.stderr)

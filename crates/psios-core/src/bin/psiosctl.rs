@@ -63,7 +63,7 @@ struct Opts {
     /// Read the principal credential from this private token file.
     #[arg(long, global = true)]
     token_file: Option<PathBuf>,
-    /// Run as this service UID when resolving the local owner credential.
+    /// Expected UID of the daemon on the Unix socket.
     #[arg(long, global = true)]
     service_uid: Option<u32>,
     #[command(subcommand)]

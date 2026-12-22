@@ -356,12 +356,14 @@ def compile_readers(pandoc):
     style='''
     :root{color-scheme:light;--ink:#172b3a;--muted:#526777;--line:#d9e3e8;--accent:#087f8c;--paper:#fff;--nav:#102e3d}
     *{box-sizing:border-box}body{margin:0;font-family:Inter,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:#edf3f5;line-height:1.75}
+    .skip-search{position:fixed;top:12px;left:12px;z-index:4;padding:8px 14px;border-radius:6px;background:var(--paper);color:var(--ink)}
+    .skip-search:not(:focus){clip-path:inset(50%)}
     aside{position:fixed;inset:0 auto 0 0;width:285px;background:var(--nav);color:#d6e8ee;overflow:auto;padding:26px 20px}aside h1{font-size:27px;line-height:1.2;margin:0 0 8px;color:white}aside p{font-size:12px;opacity:.85}aside a{display:block;color:#cde0e6;text-decoration:none;font-size:12px;line-height:1.5;padding:7px 9px;border-radius:4px}aside a:hover,aside a:focus{background:#1f485b;color:#fff}
     .topbar{position:sticky;top:0;z-index:3;background:#f8fbfcf5;border-bottom:1px solid var(--line);padding:14px 30px;display:flex;gap:16px;align-items:center;margin-left:285px;backdrop-filter:blur(8px)}input{min-width:180px;flex:1;max-width:680px;border:1px solid #a9c1cb;border-radius:6px;padding:11px 14px;font:inherit;font-size:14px}button{padding:10px 15px;background:#fff;color:var(--ink);border:1px solid #a9c1cb;border-radius:6px;cursor:pointer}.result-count{font-size:12px;color:var(--muted)}
     main{margin-left:285px;padding:28px 34px 80px;max-width:1560px}.document{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:32px 40px;margin-bottom:26px;box-shadow:0 5px 16px #17384506;overflow-wrap:anywhere}.source-path{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);letter-spacing:.02em;margin:0 0 12px}h1{font-size:29px;line-height:1.35;margin:0 0 24px;letter-spacing:-.02em}h2{font-size:22px;margin:35px 0 15px;padding-top:12px;border-top:1px solid var(--line)}h3{font-size:17px;margin-top:27px;color:#123e50}p{margin:12px 0}a{color:#087884;text-underline-offset:3px}strong{font-weight:650}.table-scroll{overflow:auto;margin:17px 0 22px}table{border-collapse:collapse;font-size:13px;min-width:100%;background:white}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:#eaf4f6;font-weight:650;white-space:nowrap}tr:nth-child(even) td{background:#f8fbfc}code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:.9em;background:#eef4f6;padding:.1em .3em;border-radius:3px}pre{overflow:auto;line-height:1.65;font-size:12px;background:#102e3d;color:#e3f0f4;padding:20px;border-radius:8px}pre code{background:none;padding:0;color:inherit}blockquote{border-left:4px solid #72a9b4;padding:1px 18px;margin:18px 0;color:var(--muted);background:#f5f9fa}li{margin:6px 0}.hidden{display:none!important}:focus-visible{outline:3px solid #f4b64b;outline-offset:3px}
     .document,.document :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:calc(var(--reader-toolbar-height,84px) + 1rem)}
     @media(max-width:900px){:root{--reader-toolbar-height:11rem}aside{position:relative;width:100%;max-height:260px;padding:18px}aside nav{columns:2}.topbar,main{margin-left:0}.topbar{padding:10px 16px;flex-wrap:wrap}main{padding:18px 12px}.document{padding:22px 18px}h1{font-size:24px}.result-count{width:100%}}
-    @media print{aside,.topbar{display:none}main{margin:0;padding:0;max-width:none}.document{box-shadow:none;border:0;border-radius:0;padding:0;break-before:page}.source-path{color:#333}pre{white-space:pre-wrap;color:#000;background:#f3f3f3}table{font-size:10px}a{color:#000}}
+    @media print{.skip-search,aside,.topbar{display:none}main{margin:0;padding:0;max-width:none}.document{box-shadow:none;border:0;border-radius:0;padding:0;break-before:page}.source-path{color:#333}pre{white-space:pre-wrap;color:#000;background:#f3f3f3}table{font-size:10px}a{color:#000}}
     '''
     script='''
     const input=document.getElementById('query'),count=document.getElementById('count');
@@ -371,11 +373,15 @@ def compile_readers(pandoc):
     new ResizeObserver(measureToolbar).observe(toolbar);
     const sections=[...document.querySelectorAll('section.document')];
     const searchable=sections.map(s=>s.textContent.toLocaleLowerCase());
-    let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{
+    let timer;
+    function applySearch(){
+      clearTimeout(timer);
       const q=input.value.trim().toLocaleLowerCase();let shown=0;
       sections.forEach((s,i)=>{const keep=!q||searchable[i].includes(q);s.classList.toggle('hidden',!keep);if(keep)shown++;});
       count.textContent=q?`${shown} / ${sections.length} 份文档匹配`:`${sections.length} 份文档 · 离线可读`;
-    },120);});
+    }
+    input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(applySearch,120);});
+    window.addEventListener('beforeprint',applySearch);
     document.querySelectorAll('aside a').forEach(a=>a.addEventListener('click',()=>{
       if(input.value){input.value='';sections.forEach(s=>s.classList.remove('hidden'));count.textContent=`${sections.length} 份文档 · 离线可读`;}
     }));document.getElementById('print').addEventListener('click',()=>window.print());
@@ -384,8 +390,9 @@ def compile_readers(pandoc):
     page='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
     page+='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">'
     page+='<title>PsiOS v1 · 完整规范</title><style>'+style+'</style></head><body>'
+    page+='<a class="skip-search" href="#query">跳至全文搜索</a>'
     page+='<aside aria-label="文档目录"><h1>PsiOS / v1</h1><p>完整规范 · 2026-11-22<br>设计基线，待工程验证</p><nav>'+'\n'.join(nav)+'</nav></aside>'
-    page+='<header class="topbar"><input id="query" type="search" aria-label="搜索全文" placeholder="搜索规范、字段、ADR 或测试编号"><span id="count" class="result-count"></span><button id="print" type="button">打印</button></header>'
+    page+='<header class="topbar"><input id="query" type="search" aria-label="搜索全文" placeholder="搜索规范、字段、ADR 或测试编号"><span id="count" class="result-count" role="status" aria-live="polite" aria-atomic="true"></span><button id="print" type="button">打印</button></header>'
     page+='<main>'+'\n'.join(body)+'</main><script>'+script+'</script></body></html>'
     write('html/index.html',page)
 

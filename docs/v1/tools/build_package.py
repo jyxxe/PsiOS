@@ -373,11 +373,15 @@ def compile_readers(pandoc):
     new ResizeObserver(measureToolbar).observe(toolbar);
     const sections=[...document.querySelectorAll('section.document')];
     const searchable=sections.map(s=>s.textContent.toLocaleLowerCase());
-    let timer;input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{
+    let timer;
+    function applySearch(){
+      clearTimeout(timer);
       const q=input.value.trim().toLocaleLowerCase();let shown=0;
       sections.forEach((s,i)=>{const keep=!q||searchable[i].includes(q);s.classList.toggle('hidden',!keep);if(keep)shown++;});
       count.textContent=q?`${shown} / ${sections.length} 份文档匹配`:`${sections.length} 份文档 · 离线可读`;
-    },120);});
+    }
+    input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(applySearch,120);});
+    window.addEventListener('beforeprint',applySearch);
     document.querySelectorAll('aside a').forEach(a=>a.addEventListener('click',()=>{
       if(input.value){input.value='';sections.forEach(s=>s.classList.remove('hidden'));count.textContent=`${sections.length} 份文档 · 离线可读`;}
     }));document.getElementById('print').addEventListener('click',()=>window.print());

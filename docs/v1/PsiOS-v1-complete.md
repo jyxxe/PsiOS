@@ -153,6 +153,11 @@ python tools/validate_package.py
 
 Release 资源规格新增可选 `run_max_bytes`，用于声明独立的 `/run` 临时空间。旧规格可继续验证。该字段按字节编码，具体页对齐、临时目录上限和运行身份由适用的 Runtime Profile 校验。此修订对应 AT-STA-013 中的临时挂载要求。[Release 资源规格](schemas/application-release-spec.schema.json)
 
+## 文档锚点兼容（2026-12-02）
+
+- 为第 07 章第 5 节、第 09 章第 9.11 节、第 11 章第 11.8 节标题补充显式命名锚点，使 README 与运行手册中的既有 `#fragment` 链接在 GitHub 与 Forgejo 两种标题 ID 规则下都能定位到同一小节。
+- 规范条文、验收状态和文档版本不变；重新生成完整 Markdown 与 MANIFEST。
+
 
 ---
 
@@ -1895,6 +1900,8 @@ M3完成对象、授权和接口；M4在Argon实际KDE、Neon至少一个无头�
 | GUI-014、GUI-015 | V1-GUI-008、010 |
 | R-09、R-15 | V1-APP-010；V1-GUI-004、005、006 |
 
+<a name="5-psios-shell浏览器桌面工作环境"></a>
+
 ## 5. PsiOS Shell：浏览器桌面工作环境
 
 2026-11-25 专项修订。以下是用户确定的产品方向及可审查设计要求；具体前端框架、组件和性能预算仍待选型与实测。本文不把已有的本机状态/任务查询界面记为完整桌面已经实现。新增产品验收为 `AT-SHL-001`～`AT-SHL-015`，全部 `NotRun / NotVerified`。
@@ -2421,6 +2428,8 @@ M3 至少完成一个真实独立第三方实现与原生 Agent 的同类工具�
 
 重复/乱序事件不增殖 Task；同一 PR Review 被原 Task/Worker 接续且重新检查成员权限；Agent A→B→A 的循环因根预算和跳数停止；恶意评论诱导越权被 Tool Gateway 拦截；两个 Worker 抢占时旧租约无法写入；Router 死亡和模型离线不重放已确认副作用；已发生外部写入但回执丢失保持 `OutcomeUnknown` 并对账；撤权按实际 RevocationMode 截断后续能力。M3 测单机，M4 才验证跨节点与 Forgejo/CI 闭环。沿用现有 AT-TSK、AT-AGT、AT-CHAT、AT-WFL、AT-CORE 分类，待正式注册新用例后才分配独立测试 ID。
 
+<a name="911-agent-通用产物接口"></a>
+
 ## 9.11 Agent 通用产物接口
 
 本节定义原生与第三方 Agent 共用的产物提交、应用化和结果查询能力，使“生成 Artifacts → 安装为 PsiOS 应用”成为标准工作路径。接口独立于模型提供者、Agent 框架及聊天客户端，应用语义见 [第 07 章第 6 节](docs/07-applications-packages-gui.md#6-agent-artifacts-作为应用安装)。这是设计要求，尚未声明新增方法已经可调用。
@@ -2717,6 +2726,8 @@ WorkflowRun 同时具有 `outcome_knowledge=NotStarted/InFlight/Known/Unknown` �
 **V1-WFL-010（必须）**：运行固定 Definition 版本、DSL 解释器语义版本、输入快照和相关 Skill/工具版本。修改定义产生新版本，不原地改变在途实例。工作流状态迁移需显式计划，列明旧/新步骤映射、已派发 Task/Operation 处理、审批有效性、预算和回退边界；不兼容时阻塞原运行或创建新 WorkflowRun。
 
 保留关系覆盖 Definition、输入、必要 Task 元数据、结果资产、审批及外部映射。删除 Conversation 不破坏这些引用；删除 Workflow 也不删除独立用户数据或远端 Repo。跨服务备份恢复使用共同恢复清单和对账屏障；缺少某步 Task 不代表可以重新派发，必须先查询提交账本及外部效果。
+
+<a name="118-project-与-workitem"></a>
 
 ## 11.8 Project 与 WorkItem
 

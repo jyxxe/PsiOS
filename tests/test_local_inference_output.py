@@ -131,7 +131,7 @@ raise SystemExit(99)
     def test_existing_archive_is_preserved(self):
         output = self.work / "engine.tar.gz"
         output.write_bytes(b"previous verified archive\n")
-        self.assert_clean_failure(self.run_tool(output), "output already exists")
+        self.assert_clean_failure(self.run_tool(output), f"output archive already exists: {output}")
         self.assertEqual(output.read_bytes(), b"previous verified archive\n")
 
 

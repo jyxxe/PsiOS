@@ -48,6 +48,35 @@ def check_package(package):
             f"Core package {package}: {metadata.st_size} bytes; expected 1..{PACKAGE_LIMIT} bytes"
         )
 
+
+def stage_package(package, staged):
+    label = f"--package {package}"
+    try:
+        shutil.copyfile(package, staged)
+    except OSError as error:
+        raise PackageInputError(f"{label}: cannot stage package: {error.strerror}") from error
+
+    try:
+        fields = subprocess.check_output(
+            ["dpkg-deb", "-W", "--showformat", "${Package} ${Architecture} ${Version}", staged],
+            stderr=subprocess.DEVNULL, encoding="utf-8",
+        ).split()
+    except OSError as error:
+        raise PackageInputError(f"{label}: cannot run dpkg-deb: {error.strerror}") from error
+    except subprocess.CalledProcessError as error:
+        raise PackageInputError(
+            f"{label}: dpkg-deb could not read Debian package metadata (exit {error.returncode})"
+        ) from error
+    except UnicodeDecodeError as error:
+        raise PackageInputError(f"{label}: Debian package metadata is not valid UTF-8") from error
+    if len(fields) != 3:
+        raise PackageInputError(f"{label}: expected a package name, architecture and version")
+    name, architecture, version = fields
+    if (name, architecture) != ("psios-core", "amd64"):
+        raise PackageInputError(f"{label}: expected psios-core/amd64, got {name!r}/{architecture!r}")
+    return version
+
+
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -100,6 +129,9 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
     with stage_dir as stage:
         instance = Path(stage) / "instance"
         instance.mkdir(mode=0o700)
+        deb = instance / "psios-core.deb"
+        version = stage_package(package, deb)
+        checksum = digest(deb)
         disk = instance / "system.qcow2"
         shutil.copyfile(base_path, disk)
         if digest(disk) != base["sha256"]:
@@ -110,13 +142,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
         subprocess.run(["qemu-img", "resize", "-f", "qcow2", disk, "8G"], check=True)
         with tempfile.TemporaryDirectory(dir=instance) as seed_dir:
             seed = Path(seed_dir)
-            deb = seed / "psios-core.deb"
-            shutil.copyfile(package, deb)
-            fields = subprocess.check_output(["dpkg-deb", "-W", "--showformat",
-                "${Package} ${Architecture} ${Version}", deb], text=True).split()
-            if len(fields) != 3 or fields[:2] != ["psios-core", "amd64"]:
-                raise ValueError("expected the amd64 psios-core binary package")
-            checksum = digest(deb)
+            shutil.copyfile(deb, seed / "psios-core.deb")
             instance_id = "psios-" + str(uuid.uuid4())
             # JSON is valid YAML. Key comments are data and never reach a shell command.
             config = {
@@ -137,6 +163,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
             (seed / "meta-data").write_text(json.dumps({"instance-id": instance_id, "local-hostname": "psios"}) + "\n")
             subprocess.run([*seed_builder, "-quiet", "-volid", "cidata", "-joliet", "-rock",
                             "-output", (instance / "seed.iso").absolute(), "."], cwd=seed, check=True)
+        deb.unlink()
         firmware_inputs = {}
         if firmware == "uefi":
             code = instance / "uefi-code.fd"
@@ -151,7 +178,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
         # This manifest marks a fully prepared, unbooted instance. Disk contents
         # and its digest naturally change after the operator starts the guest.
         manifest = {"architecture": "amd64", "firmware": "OVMF" if firmware == "uefi" else "SeaBIOS", "base": base,
-                    "instance_id": instance_id, "package_version": fields[2], "package_sha256": checksum,
+                    "instance_id": instance_id, "package_version": version, "package_sha256": checksum,
                     "disk_sha256": digest(disk), "seed_sha256": digest(instance / "seed.iso")}
         if firmware_inputs:
             manifest["ovmf"] = firmware_inputs

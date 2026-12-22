@@ -1964,7 +1964,7 @@
     {
       "id": "V1-SHL-001",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 258,
+      "line": 260,
       "heading": "V1-SHL-001：桌面优先的产品定位",
       "summary": "### V1-SHL-001：桌面优先的产品定位",
       "design_status": "Specified",
@@ -1978,7 +1978,7 @@
     {
       "id": "V1-SHL-002",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 264,
+      "line": 266,
       "heading": "V1-SHL-002：菜单栏、Dock 与应用入口",
       "summary": "### V1-SHL-002：菜单栏、Dock 与应用入口",
       "design_status": "Specified",
@@ -1993,7 +1993,7 @@
     {
       "id": "V1-SHL-003",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 280,
+      "line": 282,
       "heading": "V1-SHL-003：多窗口与独立生命周期",
       "summary": "### V1-SHL-003：多窗口与独立生命周期",
       "design_status": "Specified",
@@ -2010,7 +2010,7 @@
     {
       "id": "V1-SHL-004",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 295,
+      "line": 297,
       "heading": "V1-SHL-004：工作区与目标上下文",
       "summary": "### V1-SHL-004：工作区与目标上下文",
       "design_status": "Specified",
@@ -2024,7 +2024,7 @@
     {
       "id": "V1-SHL-005",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 301,
+      "line": 303,
       "heading": "V1-SHL-005：布局恢复与多设备",
       "summary": "### V1-SHL-005：布局恢复与多设备",
       "design_status": "Specified",
@@ -2041,7 +2041,7 @@
     {
       "id": "V1-SHL-006",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 309,
+      "line": 311,
       "heading": "V1-SHL-006：第一方 Web 与图形应用接入",
       "summary": "### V1-SHL-006：第一方 Web 与图形应用接入",
       "design_status": "Specified",
@@ -2056,7 +2056,7 @@
     {
       "id": "V1-SHL-007",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 321,
+      "line": 323,
       "heading": "V1-SHL-007：对象协作与 Agent 上下文",
       "summary": "### V1-SHL-007：对象协作与 Agent 上下文",
       "design_status": "Specified",
@@ -2070,7 +2070,7 @@
     {
       "id": "V1-SHL-008",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 329,
+      "line": 331,
       "heading": "V1-SHL-008：Shell 视图契约与隔离",
       "summary": "### V1-SHL-008：Shell 视图契约与隔离",
       "design_status": "Specified",
@@ -2087,7 +2087,7 @@
     {
       "id": "V1-SHL-009",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 343,
+      "line": 345,
       "heading": "V1-SHL-009：任务、通知与真实状态",
       "summary": "### V1-SHL-009：任务、通知与真实状态",
       "design_status": "Specified",
@@ -2102,7 +2102,7 @@
     {
       "id": "V1-SHL-010",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 351,
+      "line": 353,
       "heading": "V1-SHL-010：一致视觉与资源预算",
       "summary": "### V1-SHL-010：一致视觉与资源预算",
       "design_status": "Specified",
@@ -2115,7 +2115,7 @@
     {
       "id": "V1-SHL-011",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 359,
+      "line": 361,
       "heading": "V1-SHL-011：浏览器、无障碍与窄屏",
       "summary": "### V1-SHL-011：浏览器、无障碍与窄屏",
       "design_status": "Specified",
@@ -2129,7 +2129,7 @@
     {
       "id": "V1-SHL-012",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 367,
+      "line": 369,
       "heading": "V1-SHL-012：三版一致与阶段交付",
       "summary": "### V1-SHL-012：三版一致与阶段交付",
       "design_status": "Specified",
@@ -2144,7 +2144,7 @@
     {
       "id": "V1-APP-012",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 383,
+      "line": 385,
       "heading": "V1-APP-012：产物与应用的统一映射",
       "summary": "### V1-APP-012：产物与应用的统一映射",
       "design_status": "Specified",
@@ -2159,7 +2159,7 @@
     {
       "id": "V1-APP-013",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 396,
+      "line": 398,
       "heading": "V1-APP-013：可验证的交付描述",
       "summary": "### V1-APP-013：可验证的交付描述",
       "design_status": "Specified",
@@ -2174,7 +2174,7 @@
     {
       "id": "V1-APP-014",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 411,
+      "line": 413,
       "heading": "V1-APP-014：从提交到安装的受控流程",
       "summary": "### V1-APP-014：从提交到安装的受控流程",
       "design_status": "Specified",
@@ -2191,7 +2191,7 @@
     {
       "id": "V1-APP-015",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 423,
+      "line": 425,
       "heading": "V1-APP-015：预览、构建与运行边界",
       "summary": "### V1-APP-015：预览、构建与运行边界",
       "design_status": "Specified",
@@ -2206,7 +2206,7 @@
     {
       "id": "V1-APP-016",
       "document": "docs/07-applications-packages-gui.md",
-      "line": 429,
+      "line": 431,
       "heading": "V1-APP-016：版本、保留与日常管理",
       "summary": "### V1-APP-016：版本、保留与日常管理",
       "design_status": "Specified",
@@ -2607,7 +2607,7 @@
     {
       "id": "V1-AGT-013",
       "document": "docs/09-agents-models-protocols.md",
-      "line": 174,
+      "line": 176,
       "heading": "V1-AGT-013：共享合同与能力发现",
       "summary": "### V1-AGT-013：共享合同与能力发现",
       "design_status": "Specified",
@@ -2623,7 +2623,7 @@
     {
       "id": "V1-AGT-014",
       "document": "docs/09-agents-models-protocols.md",
-      "line": 180,
+      "line": 182,
       "heading": "V1-AGT-014：提交、安装与回执合同",
       "summary": "### V1-AGT-014：提交、安装与回执合同",
       "design_status": "Specified",
@@ -2640,7 +2640,7 @@
     {
       "id": "V1-AGT-015",
       "document": "docs/09-agents-models-protocols.md",
-      "line": 195,
+      "line": 197,
       "heading": "V1-AGT-015：对话入口、授权与中断恢复",
       "summary": "### V1-AGT-015：对话入口、授权与中断恢复",
       "design_status": "Specified",
@@ -2991,7 +2991,7 @@
     {
       "id": "V1-WFL-011",
       "document": "docs/11-workflows-projects.md",
-      "line": 103,
+      "line": 105,
       "heading": "V1-WFL-011（必须）**：WorkItem 保存标题/描述、项目与里程碑、优先级、父子/阻塞关系、指派、验收条件、目标资产、文档、Task/WorkflowRun、外部 Issue 和交付证据。依赖图检测循环并显示阻塞原因；指派只改变责任归属，不自动授予文件、密钥或合并权限。",
       "summary": "**V1-WFL-011（必须）**：WorkItem 保存标题/描述、项目与里程碑、优先级、父子/阻塞关系、指派、验收条件、目标资产、文档、Task/WorkflowRun、外部 Issue 和交付证据。依赖图检测循环并显示阻塞原因；指派只改变责任归属，不自动授予文件、密钥或合并权限。",
       "design_status": "Specified",
@@ -3004,7 +3004,7 @@
     {
       "id": "V1-WFL-012",
       "document": "docs/11-workflows-projects.md",
-      "line": 111,
+      "line": 113,
       "heading": "V1-WFL-012（必须）**：ExternalLink 记录 `provider`、端点/实例身份、外部租户/仓库、对象种类和稳定外部 ID、本地资源引用、字段权威表、修订类型、最后权威读取版本/时间、同步状态、事件去重与写回关联。Forgejo 与 GitHub 同名仓库、不同实例的数字 Issue ID 不得碰撞。",
       "summary": "**V1-WFL-012（必须）**：ExternalLink 记录 `provider`、端点/实例身份、外部租户/仓库、对象种类和稳定外部 ID、本地资源引用、字段权威表、修订类型、最后权威读取版本/时间、同步状态、事件去重与写回关联。Forgejo 与 GitHub 同名仓库、不同实例的数字 Issue ID 不得碰撞。",
       "design_status": "Specified",
@@ -3017,7 +3017,7 @@
     {
       "id": "V1-WFL-013",
       "document": "docs/11-workflows-projects.md",
-      "line": 121,
+      "line": 123,
       "heading": "V1-WFL-013（必须）**：外部 `revision` 不一定是可排序整数；Git SHA、ETag、随机版本 ID 不按字符串大小或时间戳比较新旧。适配器登记 `MonotonicSequence / OpaqueETag / CommitGraph / None` 等修订语义。Opaque 版本只做相等/条件写；Commit 关系须按仓库图或权威 API 验证；无可靠版本则回源对账并承认并发窗口。",
       "summary": "**V1-WFL-013（必须）**：外部 `revision` 不一定是可排序整数；Git SHA、ETag、随机版本 ID 不按字符串大小或时间戳比较新旧。适配器登记 `MonotonicSequence / OpaqueETag / CommitGraph / None` 等修订语义。Opaque 版本只做相等/条件写；Commit 关系须按仓库图或权威 API 验证；无可靠版本则回源对账并承认并发窗口。",
       "design_status": "Specified",
@@ -3031,7 +3031,7 @@
     {
       "id": "V1-WFL-014",
       "document": "docs/11-workflows-projects.md",
-      "line": 129,
+      "line": 131,
       "heading": "V1-WFL-014（必须）**：参考流程为 Plan、Implement、CI、IndependentReview、ProtectedMerge、Deploy/Verify、Close；每一关绑定实际资源和版本。此流程是可配置 Definition 的示例，不是所有工作都必须走代码部署流程。",
       "summary": "**V1-WFL-014（必须）**：参考流程为 Plan、Implement、CI、IndependentReview、ProtectedMerge、Deploy/Verify、Close；每一关绑定实际资源和版本。此流程是可配置 Definition 的示例，不是所有工作都必须走代码部署流程。",
       "design_status": "Specified",

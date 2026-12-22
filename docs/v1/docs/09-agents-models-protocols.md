@@ -167,6 +167,8 @@ M3 至少完成一个真实独立第三方实现与原生 Agent 的同类工具�
 
 重复/乱序事件不增殖 Task；同一 PR Review 被原 Task/Worker 接续且重新检查成员权限；Agent A→B→A 的循环因根预算和跳数停止；恶意评论诱导越权被 Tool Gateway 拦截；两个 Worker 抢占时旧租约无法写入；Router 死亡和模型离线不重放已确认副作用；已发生外部写入但回执丢失保持 `OutcomeUnknown` 并对账；撤权按实际 RevocationMode 截断后续能力。M3 测单机，M4 才验证跨节点与 Forgejo/CI 闭环。沿用现有 AT-TSK、AT-AGT、AT-CHAT、AT-WFL、AT-CORE 分类，待正式注册新用例后才分配独立测试 ID。
 
+<a name="911-agent-通用产物接口"></a>
+
 ## 9.11 Agent 通用产物接口
 
 本节定义原生与第三方 Agent 共用的产物提交、应用化和结果查询能力，使“生成 Artifacts → 安装为 PsiOS 应用”成为标准工作路径。接口独立于模型提供者、Agent 框架及聊天客户端，应用语义见 [第 07 章第 6 节](07-applications-packages-gui.md#6-agent-artifacts-作为应用安装)。这是设计要求，尚未声明新增方法已经可调用。

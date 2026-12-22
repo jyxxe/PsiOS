@@ -11,7 +11,7 @@ README = REPO / "README.md"
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)")
 IGNORED = ("http://", "https://", "mailto:", "ftp:")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
-EXPLICIT = re.compile(r"""<a\s[^>]*\b(?:name|id)\s*=\s*(["'])([^"']+)\1""", re.IGNORECASE)
+EXPLICIT = re.compile(r"""<a\b[^>]*?\s(?:name|id)\s*=\s*(["'])([^"']+)\1""", re.IGNORECASE)
 # Forgejo turns `5.` / `9.11` / the fullwidth colon into hyphens, so these GitHub-style
 # fragments miss its generated heading IDs. Cross-file links keep the fragment unprefixed,
 # so an explicit anchor named after the GitHub slug restores navigation on both renderers.
@@ -30,6 +30,7 @@ def anchor(heading):
 def anchors(path):
     text = path.read_text(encoding="utf-8", errors="replace")
     found = set()
+    unfenced = []
     fence = None
     for line in text.splitlines():
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
@@ -44,9 +45,10 @@ def anchors(path):
             if run[0] == "~" or "`" not in rest:
                 fence = run
                 continue
+        unfenced.append(line)
         if match := HEADING.match(line):
             found.add(anchor(match.group(1)))
-    explicit = {match.group(2) for match in EXPLICIT.finditer(text)}
+    explicit = {match.group(2) for match in EXPLICIT.finditer("\n".join(unfenced))}
     return found | explicit
 
 
@@ -131,6 +133,20 @@ class DocumentAnchors(unittest.TestCase):
             problems = broken_fragments([root / "page.md"])
             self.assertEqual(len(problems), 1, problems)
             self.assertIn("#missing", problems[0])
+
+    def test_fenced_explicit_anchors_are_not_real_anchors(self):
+        with tempfile.TemporaryDirectory() as temp:
+            page = pathlib.Path(temp) / "page.md"
+            page.write_text(
+                "# Top\n\n```html\n<a name=\"code-only\"></a>\n<a id=\"code-id\"></a>\n```\n\n"
+                "<a name=\"real-name\"></a>\n<a id=\"real-id\"></a>\n<a data-id=\"data-only\"></a>\n\n"
+                "[bad](#code-only) [bad](#code-id) [ok](#real-name) [ok](#real-id) [bad](#data-only)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                broken_fragments([page]),
+                [f"{page} -> {page}#{name}" for name in ("code-only", "code-id", "data-only")],
+            )
 
     def test_explicit_named_anchors_are_accepted(self):
         with tempfile.TemporaryDirectory() as temp:

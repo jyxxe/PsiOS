@@ -41,3 +41,8 @@
 ## OCI 私有运行目录（2026-11-28）
 
 Release 资源规格新增可选 `run_max_bytes`，用于声明独立的 `/run` 临时空间。旧规格可继续验证。该字段按字节编码，具体页对齐、临时目录上限和运行身份由适用的 Runtime Profile 校验。此修订对应 AT-STA-013 中的临时挂载要求。[Release 资源规格](schemas/application-release-spec.schema.json)
+
+## 文档锚点兼容（2026-12-02）
+
+- 为第 07 章第 5 节、第 09 章第 9.11 节、第 11 章第 11.8 节标题补充显式命名锚点，使 README 与运行手册中的既有 `#fragment` 链接在 GitHub 与 Forgejo 两种标题 ID 规则下都能定位到同一小节。
+- 规范条文、验收状态和文档版本不变；重新生成完整 Markdown 与 MANIFEST。

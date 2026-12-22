@@ -98,6 +98,8 @@ WorkflowRun 同时具有 `outcome_knowledge=NotStarted/InFlight/Known/Unknown` �
 
 保留关系覆盖 Definition、输入、必要 Task 元数据、结果资产、审批及外部映射。删除 Conversation 不破坏这些引用；删除 Workflow 也不删除独立用户数据或远端 Repo。跨服务备份恢复使用共同恢复清单和对账屏障；缺少某步 Task 不代表可以重新派发，必须先查询提交账本及外部效果。
 
+<a name="118-project-与-workitem"></a>
+
 ## 11.8 Project 与 WorkItem
 
 **V1-WFL-011（必须）**：WorkItem 保存标题/描述、项目与里程碑、优先级、父子/阻塞关系、指派、验收条件、目标资产、文档、Task/WorkflowRun、外部 Issue 和交付证据。依赖图检测循环并显示阻塞原因；指派只改变责任归属，不自动授予文件、密钥或合并权限。

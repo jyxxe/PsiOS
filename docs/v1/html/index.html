@@ -267,6 +267,11 @@
 </ul>
 <h2 id="doc-CHANGELOG-oci-私有运行目录2026-11-28">OCI 私有运行目录（2026-11-28）</h2>
 <p>Release 资源规格新增可选 <code>run_max_bytes</code>，用于声明独立的 <code>/run</code> 临时空间。旧规格可继续验证。该字段按字节编码，具体页对齐、临时目录上限和运行身份由适用的 Runtime Profile 校验。此修订对应 AT-STA-013 中的临时挂载要求。<a href="../schemas/application-release-spec.schema.json">Release 资源规格</a></p>
+<h2 id="doc-CHANGELOG-文档锚点兼容2026-12-02">文档锚点兼容（2026-12-02）</h2>
+<ul>
+<li>为第 07 章第 5 节、第 09 章第 9.11 节、第 11 章第 11.8 节标题补充显式命名锚点，使 README 与运行手册中的既有 <code>#fragment</code> 链接在 GitHub 与 Forgejo 两种标题 ID 规则下都能定位到同一小节。</li>
+<li>规范条文、验收状态和文档版本不变；重新生成完整 Markdown 与 MANIFEST。</li>
+</ul>
 </section>
 <section class="document" id="doc-DIRECTORY" data-title="完整目录与职责"><p class="source-path">DIRECTORY.md</p><h1 id="doc-DIRECTORY-完整目录与职责">完整目录与职责</h1>
 <p>这是一份可离线审查、可追溯的文档包。当前规范在docs，辅助登记表与机器合同按各目录README维护；sources/archive只作历史证据。下面列出每个交付文件，未包括运行Python临时产生的缓存。</p>
@@ -3270,6 +3275,7 @@
 </tr>
 </tbody>
 </table></div>
+<p><a name="5-psios-shell浏览器桌面工作环境"></a></p>
 <h2 id="doc-docs-07-applications-packages-gui-5-psios-shell浏览器桌面工作环境">5. PsiOS Shell：浏览器桌面工作环境</h2>
 <p>2026-11-25 专项修订。以下是用户确定的产品方向及可审查设计要求；具体前端框架、组件和性能预算仍待选型与实测。本文不把已有的本机状态/任务查询界面记为完整桌面已经实现。新增产品验收为 <code>AT-SHL-001</code>～<code>AT-SHL-015</code>，全部 <code>NotRun / NotVerified</code>。</p>
 <h3 id="doc-docs-07-applications-packages-gui-v1-shl-001桌面优先的产品定位">V1-SHL-001：桌面优先的产品定位</h3>
@@ -4179,6 +4185,7 @@
 <p>自主程度可以由未来 Profile 配置成只观察、提出候选、已授权范围内执行或逐阶段审批；这些为设计选项，具体 Schema/默认值仍由 ADR 决定。各层维持独立 Principal、最小沙箱、数据出口与目的约束、可撤销租约、统一根预算、并发/递归深度/唤醒跳数/冷却上限。群聊或恶意 README/PR/Skill 均不能更新授权、绕过人类接管或启动无界循环。节点断线、Router 重启、模型额度耗尽时从已提交任务与检查点恢复；旧写入者须经资源端 fencing，未知外部副作用不得盲重发。三版共享接口，Helium 可采用轻量事件驱动 Router，Neon 可部署长期控制服务，Argon 可接入 KDE 授权会话；均不把模型作为本机诊断和救援依赖。</p>
 <h3 id="doc-docs-09-agents-models-protocols-9105-增量验收计划均-notrun">9.10.5 增量验收计划（均 NotRun）</h3>
 <p>重复/乱序事件不增殖 Task；同一 PR Review 被原 Task/Worker 接续且重新检查成员权限；Agent A→B→A 的循环因根预算和跳数停止；恶意评论诱导越权被 Tool Gateway 拦截；两个 Worker 抢占时旧租约无法写入；Router 死亡和模型离线不重放已确认副作用；已发生外部写入但回执丢失保持 <code>OutcomeUnknown</code> 并对账；撤权按实际 RevocationMode 截断后续能力。M3 测单机，M4 才验证跨节点与 Forgejo/CI 闭环。沿用现有 AT-TSK、AT-AGT、AT-CHAT、AT-WFL、AT-CORE 分类，待正式注册新用例后才分配独立测试 ID。</p>
+<p><a name="911-agent-通用产物接口"></a></p>
 <h2 id="doc-docs-09-agents-models-protocols-911-agent-通用产物接口">9.11 Agent 通用产物接口</h2>
 <p>本节定义原生与第三方 Agent 共用的产物提交、应用化和结果查询能力，使“生成 Artifacts → 安装为 PsiOS 应用”成为标准工作路径。接口独立于模型提供者、Agent 框架及聊天客户端，应用语义见 <a href="#doc-docs-07-applications-packages-gui-6-agent-artifacts-%E4%BD%9C%E4%B8%BA%E5%BA%94%E7%94%A8%E5%AE%89%E8%A3%85">第 07 章第 6 节</a>。这是设计要求，尚未声明新增方法已经可调用。</p>
 <h3 id="doc-docs-09-agents-models-protocols-v1-agt-013共享合同与能力发现">V1-AGT-013：共享合同与能力发现</h3>
@@ -4664,6 +4671,7 @@
 <h2 id="doc-docs-11-workflows-projects-117-版本保留与运行恢复">11.7 版本、保留与运行恢复</h2>
 <p><strong>V1-WFL-010（必须）</strong>：运行固定 Definition 版本、DSL 解释器语义版本、输入快照和相关 Skill/工具版本。修改定义产生新版本，不原地改变在途实例。工作流状态迁移需显式计划，列明旧/新步骤映射、已派发 Task/Operation 处理、审批有效性、预算和回退边界；不兼容时阻塞原运行或创建新 WorkflowRun。</p>
 <p>保留关系覆盖 Definition、输入、必要 Task 元数据、结果资产、审批及外部映射。删除 Conversation 不破坏这些引用；删除 Workflow 也不删除独立用户数据或远端 Repo。跨服务备份恢复使用共同恢复清单和对账屏障；缺少某步 Task 不代表可以重新派发，必须先查询提交账本及外部效果。</p>
+<p><a name="118-project-与-workitem"></a></p>
 <h2 id="doc-docs-11-workflows-projects-118-project-与-workitem">11.8 Project 与 WorkItem</h2>
 <p><strong>V1-WFL-011（必须）</strong>：WorkItem 保存标题/描述、项目与里程碑、优先级、父子/阻塞关系、指派、验收条件、目标资产、文档、Task/WorkflowRun、外部 Issue 和交付证据。依赖图检测循环并显示阻塞原因；指派只改变责任归属，不自动授予文件、密钥或合并权限。</p>
 <p>建议规范生命周期为 <code>Proposed / Ready / InProgress / Blocked / InReview / Verified / Closed / Abandoned</code>，允许项目定义带映射的附加状态。Verified 表示所列验收条件有证据，Closed 表示授权责任者接受结束；代码合并、CI 绿色、部署成功与用户验收分别记录。工作流成功不能自动把缺少验收条件的 WorkItem 标为 Verified。</p>

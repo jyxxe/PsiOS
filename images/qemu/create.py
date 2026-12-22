@@ -163,6 +163,7 @@ def create(base_path, package, key_path, output, firmware, ovmf_dir):
             (seed / "meta-data").write_text(json.dumps({"instance-id": instance_id, "local-hostname": "psios"}) + "\n")
             subprocess.run([*seed_builder, "-quiet", "-volid", "cidata", "-joliet", "-rock",
                             "-output", (instance / "seed.iso").absolute(), "."], cwd=seed, check=True)
+        deb.unlink()
         firmware_inputs = {}
         if firmware == "uefi":
             code = instance / "uefi-code.fd"

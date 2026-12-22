@@ -27,7 +27,7 @@ if name == "dpkg-deb":
     assert sys.argv[1:3] == ["-W", "--showformat"]
     staged = Path(sys.argv[-1])
     assert staged.name == "psios-core.deb"
-    disk = staged.parent.parent / "system.qcow2"
+    disk = staged.parent / "system.qcow2"
     record("metadata after disk" if disk.exists() else "metadata before disk")
     values = {
         b"other package": "other-fixture amd64 1.0",
@@ -78,6 +78,7 @@ class QemuPackageMetadataTests(unittest.TestCase):
         stub.chmod(0o700)
         for name in ("ssh-keygen", "qemu-img", "genisoimage", "dpkg-deb"):
             (tools / name).symlink_to(stub.name)
+        (tools / "mv").symlink_to(shutil.which("mv"))
         self.env = {**os.environ, "PATH": str(tools), "FIXTURE_TOOL_LOG": str(self.tool_log)}
 
     def run_creator(self, package, output):
@@ -102,9 +103,23 @@ class QemuPackageMetadataTests(unittest.TestCase):
                 self.assertEqual(reply.returncode, 1, reply.stderr)
                 self.assertEqual(len(reply.stderr.splitlines()), 1, reply.stderr)
                 self.assertIn(str(package), reply.stderr)
+                self.assertTrue(reply.stderr.startswith(f"create.py: --package {package}"), reply.stderr)
                 self.assertIn(reason, reply.stderr)
                 self.assertEqual(self.tool_log.read_text().splitlines(), ["ssh-keygen", "metadata before disk"])
                 self.assertFalse(output.exists())
+
+    def test_missing_dpkg_deb_is_reported_for_original_path_before_disk_work(self):
+        package = self.root / "chosen input.deb"
+        package.write_bytes(b"valid package")
+        (self.root / "bin" / "dpkg-deb").unlink()
+        output = self.root / "node"
+        reply = self.run_creator(package, output)
+        self.assertEqual(reply.returncode, 1, reply.stderr)
+        self.assertEqual(len(reply.stderr.splitlines()), 1, reply.stderr)
+        self.assertTrue(reply.stderr.startswith(f"create.py: --package {package}"), reply.stderr)
+        self.assertIn("cannot run dpkg-deb", reply.stderr)
+        self.assertEqual(self.tool_log.read_text().splitlines(), ["ssh-keygen"])
+        self.assertFalse(output.exists())
 
     def test_valid_metadata_and_the_staged_package_reach_the_seed_and_manifest(self):
         content = b"valid package"
@@ -119,3 +134,4 @@ class QemuPackageMetadataTests(unittest.TestCase):
         self.assertEqual(manifest["package_version"], "2:1.7+test")
         self.assertEqual(manifest["package_sha256"], hashlib.sha256(content).hexdigest())
         self.assertEqual((output / "seed.iso").read_bytes(), content)
+        self.assertFalse((output / "psios-core.deb").exists())
